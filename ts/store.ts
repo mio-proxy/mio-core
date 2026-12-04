@@ -20,6 +20,7 @@ import type {
   BackupPayload,
   ConnectionItem,
   ConnectivityResult,
+  CoreCapabilities,
   InboundOutboundSummary,
   KernelInfo,
   LogEntry,
@@ -96,6 +97,16 @@ export function getAppBrand(): AppBrandConfig {
 
 export function getAppAssets(): { appIcon: ImageAsset | string; trayIcon: ImageAsset | string } {
   return { appIcon: activeAppIcon, trayIcon: activeTrayIcon };
+}
+
+export function getCoreCapabilities(): CoreCapabilities {
+  return (
+    activeAdapter?.capabilities ?? {
+      hotReloadConfig: false,
+      hotPatchOverrides: false,
+      hotToggleTun: false,
+    }
+  );
 }
 
 function requireAdapter(): ProxyCoreAdapter {
@@ -760,18 +771,202 @@ export async function stopService(): Promise<void> {
 }
 
 export async function toggleService(): Promise<void> {
-  if (serviceStatus() === "running" || serviceStatus() === "starting") {
+  if (
+    serviceStatus() === "running" ||
+    serviceStatus() === "starting" ||
+    serviceStatus() === "restarting"
+  ) {
     await stopService();
   } else {
     await startService();
   }
 }
 
-async function restartIfRunning(): Promise<void> {
-  if (serviceStatus() === "running") {
-    await stopService();
-    await startService();
+async function cleanupToStoppedState(): Promise<void> {
+  uptimeBaselineSecs = null;
+  activeRuntimeEndpoint = null;
+  stopCorePolling();
+  batch(() => {
+    serviceStatus.set("stopped");
+    uptimeSeconds.set(0);
+    availableModes.set(["rule", "global", "direct"]);
+    groups.set([]);
+    connections.set([]);
+    trafficStats.update((prev) => ({
+      ...prev,
+      uploadSpeed: 0,
+      downloadSpeed: 0,
+      uploadTotal: 0,
+      downloadTotal: 0,
+      memoryBytes: 0,
+      goroutines: 0,
+      uploadHistory: emptyHistory(),
+      downloadHistory: emptyHistory(),
+    }));
+    connectivityResults.set(DEFAULT_CONNECTIVITY_TARGETS.map((item) => ({ ...item })));
+  });
+}
+
+/**
+ * Carton-style fast seamless restart: keeps the Dashboard on Metrics view (`"restarting"`),
+ * avoids clearing OS system proxy mid-swap, skips kernel re-detection and remote sync,
+ * and rolls back automatically on failure when `rollbackPrefs` is supplied.
+ */
+async function fastRestartCore(options?: {
+  rollbackPrefs?: AppPreferences;
+  reason?: string;
+}): Promise<boolean> {
+  const adapter = requireAdapter();
+  const status = serviceStatus();
+  if (status !== "running") {
+    return false;
   }
+
+  const paths = await ensureAppDirs();
+  let kernel = kernelInfo();
+  if (!kernel.installed || !kernel.path) {
+    kernel = await adapter.detectKernel(paths.root);
+    kernelInfo.set(kernel);
+  }
+  const prof = selectedProfile();
+  if (!kernel.installed || kernel.supported === false || !prof) {
+    return false;
+  }
+
+  const t0 = Date.now();
+  serviceStatus.set("restarting");
+  groupTestSession++;
+  testingNodeRefCounts.clear();
+  inFlightNodeTests.clear();
+  stopCorePolling();
+  appendAppLog(
+    "info",
+    `Fast-restarting ${activeBrand.kernelName}${options?.reason ? ` (${options.reason})` : ""}...`,
+  );
+
+  const rawContent = await readProfileContent(prof);
+  try {
+    const prepared = await adapter.prepareRuntimeConfig(rawContent, preferences());
+    await adapter.stopCore().catch(() => false);
+    lastCoreLogId = 0;
+    lastConnectionsRaw = null;
+    activeRuntimeEndpoint = prepared;
+
+    await adapter.startCore({
+      binPath: kernel.path,
+      dataDir: paths.root,
+      prepared,
+      logLevel: preferences().coreLogLevel,
+      tunEnabled: preferences().tunEnabled,
+    });
+
+    ioSummary.set({ inboundCount: prepared.inboundCount, outboundCount: prepared.outboundCount });
+    serviceStatus.set("running");
+    if (windowVisible()) {
+      startCorePolling();
+    }
+
+    if (preferences().systemProxyEnabled) {
+      await adapter.setSystemProxy(true, preferences().mixedPort).catch(() => undefined);
+    }
+
+    const modeCfg = await adapter.fetchModeConfig();
+    if (modeCfg?.modeList.length) {
+      availableModes.set(modeCfg.modeList);
+    }
+    await refreshGroups();
+    appendAppLog(
+      "info",
+      `${activeBrand.kernelName} fast-restarted in ${Math.max(1, Date.now() - t0)}ms`,
+    );
+    return true;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    lastStartError.set(msg);
+    appendAppLog("error", `Fast restart failed: ${msg}`);
+
+    if (options?.rollbackPrefs) {
+      const prev = options.rollbackPrefs;
+      preferences.set(prev);
+      await persistPreferences();
+      try {
+        const fallbackPrepared = await adapter.prepareRuntimeConfig(rawContent, prev);
+        await adapter.stopCore().catch(() => false);
+        lastCoreLogId = 0;
+        lastConnectionsRaw = null;
+        activeRuntimeEndpoint = fallbackPrepared;
+        await adapter.startCore({
+          binPath: kernel.path,
+          dataDir: paths.root,
+          prepared: fallbackPrepared,
+          logLevel: prev.coreLogLevel,
+          tunEnabled: prev.tunEnabled,
+        });
+        ioSummary.set({
+          inboundCount: fallbackPrepared.inboundCount,
+          outboundCount: fallbackPrepared.outboundCount,
+        });
+        serviceStatus.set("running");
+        if (windowVisible()) {
+          startCorePolling();
+        }
+        if (prev.systemProxyEnabled) {
+          await adapter.setSystemProxy(true, prev.mixedPort).catch(() => undefined);
+        }
+        await refreshGroups();
+        appendAppLog("warn", t("tunRestartFailedRestored"));
+        addToast("warning", t("startFailed"), t("tunRestartFailedRestored"));
+        return false;
+      } catch {
+        // Fall through to full stopped cleanup if even fallback cannot start
+      }
+    }
+
+    await adapter.stopCore().catch(() => false);
+    if (preferences().systemProxyEnabled) {
+      await adapter.setSystemProxy(false, preferences().mixedPort).catch(() => undefined);
+    }
+    await cleanupToStoppedState();
+    addToast("error", t("startFailed"), msg);
+    return false;
+  }
+}
+
+async function applyLiveConfigReload(options?: { rollbackPrefs?: AppPreferences }): Promise<boolean> {
+  const adapter = requireAdapter();
+  if (serviceStatus() !== "running") return false;
+
+  if (adapter.capabilities.hotReloadConfig && adapter.hotReloadConfig && activeRuntimeEndpoint) {
+    const prof = selectedProfile();
+    if (!prof) return false;
+    try {
+      const paths = await ensureAppDirs();
+      const rawContent = await readProfileContent(prof);
+      const prepared = await adapter.prepareRuntimeConfig(rawContent, preferences(), {
+        host: activeRuntimeEndpoint.apiHost,
+        port: activeRuntimeEndpoint.apiPort,
+        secret: activeRuntimeEndpoint.apiSecret,
+      });
+      await adapter.hotReloadConfig({ dataDir: paths.root, prepared });
+      activeRuntimeEndpoint = prepared;
+      ioSummary.set({ inboundCount: prepared.inboundCount, outboundCount: prepared.outboundCount });
+      if (preferences().systemProxyEnabled) {
+        await adapter.setSystemProxy(true, preferences().mixedPort).catch(() => undefined);
+      }
+      const modeCfg = await adapter.fetchModeConfig();
+      if (modeCfg?.modeList.length) {
+        availableModes.set(modeCfg.modeList);
+      }
+      await refreshGroups();
+      appendAppLog("info", `${t("hotReloadSuccess")} (${prof.name})`);
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      appendAppLog("warn", `Hot-reload failed, falling back to fast restart: ${msg}`);
+    }
+  }
+
+  return fastRestartCore(options);
 }
 
 export async function updatePreferences(
@@ -831,22 +1026,64 @@ export async function updatePreferences(
     try {
       await adapter.setOutboundMode(patch.outboundMode);
     } catch {
-      await restartIfRunning();
+      await fastRestartCore({ rollbackPrefs: prev, reason: "mode" });
     }
   }
 
   if (options?.restartCore && serviceStatus() === "running") {
     if (patch.tunEnabled !== undefined) {
-      await stopService();
-      const ok = await startService();
-      if (!ok) {
-        preferences.set(prev);
-        await persistPreferences();
-        await startService();
+      if (adapter.capabilities.hotToggleTun && adapter.hotPatchConfig) {
+        try {
+          await adapter.hotPatchConfig({ tunEnabled: patch.tunEnabled });
+          appendAppLog(
+            "info",
+            `${activeBrand.kernelName} TUN ${patch.tunEnabled ? "enabled" : "disabled"} via hot-patch`,
+          );
+          return;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          preferences.set(prev);
+          await persistPreferences();
+          appendAppLog("error", `TUN hot-patch failed: ${msg}`);
+          addToast("error", t("switchTun"), msg);
+          return;
+        }
       }
+      await fastRestartCore({ rollbackPrefs: prev, reason: `tun=${String(patch.tunEnabled)}` });
       return;
     }
-    await restartIfRunning();
+
+    if (
+      patch.mixedPort !== undefined ||
+      patch.allowLan !== undefined ||
+      patch.coreLogLevel !== undefined
+    ) {
+      if (adapter.capabilities.hotPatchOverrides && adapter.hotPatchConfig) {
+        try {
+          await adapter.hotPatchConfig({
+            mixedPort: patch.mixedPort,
+            allowLan: patch.allowLan,
+            coreLogLevel: patch.coreLogLevel,
+          });
+          if (activeRuntimeEndpoint && patch.mixedPort !== undefined) {
+            activeRuntimeEndpoint = { ...activeRuntimeEndpoint, mixedPort: patch.mixedPort };
+          }
+          appendAppLog("info", `${activeBrand.kernelName} runtime overrides applied via hot-patch`);
+          return;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          preferences.set(prev);
+          await persistPreferences();
+          appendAppLog("error", `Override hot-patch failed: ${msg}`);
+          addToast("error", t("cardOverride"), msg);
+          return;
+        }
+      }
+      await fastRestartCore({ rollbackPrefs: prev, reason: "overrides" });
+      return;
+    }
+
+    await fastRestartCore({ rollbackPrefs: prev });
   }
 }
 
@@ -984,7 +1221,7 @@ export async function selectProfile(id: string): Promise<void> {
   await persistPreferences();
   await refreshSummaryFromSelectedProfile();
   if (serviceStatus() === "running") {
-    await restartIfRunning();
+    await applyLiveConfigReload();
   }
 }
 
@@ -1024,7 +1261,7 @@ export async function saveProfile(input: {
     await persistProfilesIndex();
     await refreshSummaryFromSelectedProfile();
     if (formatted !== undefined && selectedProfile()?.id === updated.id && serviceStatus() === "running") {
-      await restartIfRunning();
+      await applyLiveConfigReload();
     }
     return updated;
   }
@@ -1096,7 +1333,7 @@ export async function deleteProfile(id: string): Promise<void> {
     await persistPreferences();
     await refreshSummaryFromSelectedProfile();
     if (serviceStatus() === "running") {
-      if (nextId) await restartIfRunning();
+      if (nextId) await applyLiveConfigReload();
       else await stopService();
     }
   }
@@ -1143,7 +1380,7 @@ export async function syncRemoteProfile(
   }
 
   if (changed && !opts?.skipRestart && selectedProfile()?.id === existing.id && serviceStatus() === "running") {
-    await restartIfRunning();
+    await applyLiveConfigReload();
   }
   return changed;
 }

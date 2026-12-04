@@ -79,6 +79,8 @@ export function AppShell() {
         return t("statusRunning");
       case "starting":
         return t("statusStarting");
+      case "restarting":
+        return t("statusRestarting");
       case "stopping":
         return t("statusStopping");
       default:
@@ -104,7 +106,7 @@ export function AppShell() {
   };
 
   const isRunning = () => status() === "running";
-  const isBusy = () => status() === "starting" || status() === "stopping";
+  const isBusy = () => status() === "starting" || status() === "restarting" || status() === "stopping";
   const kernelSupported = () => kernel().installed && kernel().supported !== false;
 
   return (

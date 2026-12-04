@@ -28,6 +28,7 @@ import {
   connections,
   connectivityResults,
   getAppBrand,
+  getCoreCapabilities,
   ioSummary,
   kernelInfo,
   lastStartError,
@@ -72,9 +73,14 @@ export function DashboardPage() {
   const activeConns = () => connections().filter((c) => c.active).length;
 
   const isRunning = () => serviceStatus() === "running";
-  const isBusy = () => serviceStatus() === "starting" || serviceStatus() === "stopping";
-  const showStartupSelector = () => !isRunning();
-  const showDashboardMetrics = () => isRunning();
+  const isBusy = () => {
+    const s = serviceStatus();
+    return s === "starting" || s === "restarting" || s === "stopping";
+  };
+  const showDashboardMetrics = () => serviceStatus() === "running" || serviceStatus() === "restarting";
+  const showStartupSelector = () => !showDashboardMetrics();
+  const canEditOverrides = () =>
+    (showStartupSelector() || getCoreCapabilities().hotPatchOverrides) && !isBusy();
 
   const commitPortEdit = () => {
     const parsed = Number(portDraft().trim());
@@ -405,7 +411,7 @@ export function DashboardPage() {
               />
               <CircularIconButton
                 accessibilityLabel={t("resetOverrides")}
-                disabled={!showStartupSelector() || isBusy()}
+                disabled={!canEditOverrides()}
                 icon={<RotateCcwIcon size={14} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
                 onPress={() => void resetRuntimeOverrides()}
               />
@@ -418,7 +424,7 @@ export function DashboardPage() {
                 {t("mixedPort")}
               </Text>
               <View class="flex-row items-center gap-2 shrink-0">
-                {editingPort() && showStartupSelector() ? (
+                {editingPort() && canEditOverrides() ? (
                   <View class="flex-row items-center gap-1.5">
                     <Input
                       value={portDraft()}
@@ -450,7 +456,7 @@ export function DashboardPage() {
                     </View>
                     <CircularIconButton
                       accessibilityLabel={t("profilesEdit")}
-                      disabled={!showStartupSelector() || isBusy()}
+                      disabled={!canEditOverrides()}
                       icon={<EditIcon size={13} color={dark() ? "#98989D" : "#515156"} />}
                       onPress={() => {
                         portDraft.set(String(prefs().mixedPort));
@@ -463,7 +469,7 @@ export function DashboardPage() {
                 <AppleSegmented<ProxyScope>
                   size="sm"
                   class="w-[158px]"
-                  disabled={!showStartupSelector() || isBusy()}
+                  disabled={!canEditOverrides()}
                   value={prefs().allowLan ? "lan" : "local"}
                   options={[
                     { value: "local", label: t("scopeLocal") },
@@ -478,7 +484,7 @@ export function DashboardPage() {
               <Text class="text-[12.5px] text-[#515156] dark:text-[#98989D]">{t("logLevel")}</Text>
               <AppleSelect
                 class="w-[116px]"
-                disabled={!showStartupSelector() || isBusy()}
+                disabled={!canEditOverrides()}
                 value={prefs().coreLogLevel}
                 items={LOG_LEVEL_ITEMS}
                 accessibilityLabel={t("logLevel")}

@@ -11,6 +11,12 @@ pub struct MihomoOverrides {
     pub outbound_mode: String,
     pub tun_enabled: bool,
     pub preferred_api_port: Option<u16>,
+    #[serde(default)]
+    pub locked_api_host: Option<String>,
+    #[serde(default)]
+    pub locked_api_port: Option<u16>,
+    #[serde(default)]
+    pub locked_api_secret: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -190,15 +196,33 @@ pub fn apply_mihomo_overrides(raw: &str, ov: &MihomoOverrides) -> Result<MihomoP
 
     let preferred = ov.preferred_api_port.unwrap_or(9090);
     let existing_ctrl = map_get_str(map, "external-controller").unwrap_or("");
-    let (api_host, api_port) = if existing_ctrl.trim().is_empty() {
-        (
-            "127.0.0.1".to_string(),
-            find_free_loopback_port(preferred, &[ov.mixed_port]),
-        )
+    let (api_host, api_port, api_secret) = if let Some(locked_port) = ov.locked_api_port.filter(|&p| p > 0) {
+        let host = ov
+            .locked_api_host
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("127.0.0.1")
+            .to_string();
+        let secret = ov.locked_api_secret.clone().unwrap_or_default();
+        if secret.is_empty() {
+            map.remove(s_key("secret"));
+        } else {
+            map.insert(s_key("secret"), Value::String(secret.clone()));
+        }
+        (host, locked_port, secret)
     } else {
-        parse_controller(existing_ctrl, preferred)
+        let (host, port) = if existing_ctrl.trim().is_empty() {
+            (
+                "127.0.0.1".to_string(),
+                find_free_loopback_port(preferred, &[ov.mixed_port]),
+            )
+        } else {
+            parse_controller(existing_ctrl, preferred)
+        };
+        let secret = map_get_str(map, "secret").unwrap_or("").to_string();
+        (host, port, secret)
     };
-    let api_secret = map_get_str(map, "secret").unwrap_or("").to_string();
     map.insert(
         s_key("external-controller"),
         Value::String(format!("{api_host}:{api_port}")),
@@ -279,6 +303,9 @@ rules:
                 outbound_mode: "global".into(),
                 tun_enabled: true,
                 preferred_api_port: Some(19090),
+                locked_api_host: None,
+                locked_api_port: None,
+                locked_api_secret: None,
             },
         )
         .unwrap();
@@ -289,5 +316,32 @@ rules:
         assert!(prep.runtime_yaml.contains("mode: global"));
         assert!(prep.runtime_yaml.contains("enable: true"));
         assert_eq!(prep.outbound_count, 2);
+    }
+
+    #[test]
+    fn locked_api_preserves_live_controller_during_hot_reload() {
+        let bound = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let active_port = bound.local_addr().unwrap().port();
+        let sample = "mixed-port: 7890\nmode: rule\n";
+        let prep = apply_mihomo_overrides(
+            sample,
+            &MihomoOverrides {
+                mixed_port: 7891,
+                allow_lan: false,
+                core_log_level: "info".into(),
+                outbound_mode: "rule".into(),
+                tun_enabled: false,
+                preferred_api_port: Some(active_port),
+                locked_api_host: Some("127.0.0.1".into()),
+                locked_api_port: Some(active_port),
+                locked_api_secret: Some("live-secret".into()),
+            },
+        )
+        .unwrap();
+
+        assert_eq!(prep.api_port, active_port);
+        assert_eq!(prep.api_secret, "live-secret");
+        assert!(prep.runtime_yaml.contains(&format!("127.0.0.1:{active_port}")));
+        assert!(prep.runtime_yaml.contains("live-secret"));
     }
 }

@@ -4,7 +4,7 @@ export type ThemeMode = "system" | "light" | "dark";
 export type WindowBackdropMode = "window" | "hud" | "none";
 export type AccentColor = "blue" | "graphite" | "purple" | "orange" | "green";
 export type LanguageCode = "zh-CN" | "en";
-export type ServiceStatus = "stopped" | "starting" | "running" | "stopping";
+export type ServiceStatus = "stopped" | "starting" | "running" | "restarting" | "stopping";
 export type LogLevel = "trace" | "debug" | "info" | "warn" | "error" | "fatal" | "panic";
 export type LogSource = "core" | "app";
 export type LogSourceFilter = "all" | "core" | "app";
@@ -221,11 +221,38 @@ export interface AppBrandConfig {
   subtitleEn: string;
 }
 
+export interface CoreCapabilities {
+  /** Supports hot-reloading a newly prepared runtime config via PUT /configs?force=true without restarting process. */
+  hotReloadConfig: boolean;
+  /** Supports live-patching mixedPort / allowLan / coreLogLevel via PATCH /configs while running. */
+  hotPatchOverrides: boolean;
+  /** Supports live-toggling TUN via PATCH /configs when already elevated. */
+  hotToggleTun: boolean;
+}
+
+export interface LockedApiEndpoint {
+  host: string;
+  port: number;
+  secret: string;
+}
+
 export interface ProxyCoreAdapter {
+  capabilities: CoreCapabilities;
   sampleProfileContent(): string;
   formatProfileContent(raw: string): string;
   inspectProfile(raw: string): Promise<ProfileInspectSummary>;
-  prepareRuntimeConfig(rawContent: string, prefs: AppPreferences): Promise<PreparedRuntime>;
+  prepareRuntimeConfig(
+    rawContent: string,
+    prefs: AppPreferences,
+    lockedApi?: LockedApiEndpoint,
+  ): Promise<PreparedRuntime>;
+  hotReloadConfig?(params: { dataDir: string; prepared: PreparedRuntime }): Promise<void>;
+  hotPatchConfig?(patch: {
+    mixedPort?: number;
+    allowLan?: boolean;
+    coreLogLevel?: LogLevel;
+    tunEnabled?: boolean;
+  }): Promise<void>;
 
   getPrivilegeStatus(): PrivilegeStatus;
   relaunchElevated(): Promise<boolean>;

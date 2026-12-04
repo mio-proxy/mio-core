@@ -369,6 +369,7 @@ export function StatusDot(props: { status: ServiceStatus }) {
       case "running":
         return "bg-[#34C759] dark:bg-[#30D158]";
       case "starting":
+      case "restarting":
       case "stopping":
         return "bg-[#FF9500] dark:bg-[#FF9F0A]";
       default:
@@ -383,7 +384,9 @@ export function StatusDot(props: { status: ServiceStatus }) {
       )}
       <View
         class={`w-2 h-2 rounded-full ${colorCls()} ${
-          props.status === "starting" || props.status === "stopping" ? "animate-pulse" : ""
+          props.status === "starting" || props.status === "restarting" || props.status === "stopping"
+            ? "animate-pulse"
+            : ""
         }`}
       />
     </View>
