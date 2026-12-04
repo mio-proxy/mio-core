@@ -1,0 +1,293 @@
+use mio_os::net::find_free_loopback_port;
+use serde::{Deserialize, Serialize};
+use yaml_serde::{Mapping, Number, Value};
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MihomoOverrides {
+    pub mixed_port: u16,
+    pub allow_lan: bool,
+    pub core_log_level: String,
+    pub outbound_mode: String,
+    pub tun_enabled: bool,
+    pub preferred_api_port: Option<u16>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MihomoPreparedConfig {
+    pub runtime_yaml: String,
+    pub api_host: String,
+    pub api_port: u16,
+    pub api_secret: String,
+    pub mixed_port: u16,
+    pub inbound_count: usize,
+    pub outbound_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MihomoSummary {
+    pub valid: bool,
+    pub error: Option<String>,
+    pub inbound_count: usize,
+    pub outbound_count: usize,
+    pub mixed_port: u16,
+    pub allow_lan: bool,
+    pub core_log_level: String,
+}
+
+fn s_key(k: &str) -> Value {
+    Value::String(k.to_string())
+}
+
+fn map_get_str<'a>(map: &'a Mapping, key: &str) -> Option<&'a str> {
+    map.get(s_key(key)).and_then(|v| v.as_str())
+}
+
+fn map_get_u16(map: &Mapping, key: &str) -> Option<u16> {
+    let val = map.get(s_key(key))?;
+    if let Some(n) = val.as_u64() {
+        u16::try_from(n).ok().filter(|&p| p > 0)
+    } else if let Some(s) = val.as_str() {
+        s.trim().parse::<u16>().ok().filter(|&p| p > 0)
+    } else {
+        None
+    }
+}
+
+fn parse_controller(raw: &str, preferred_port: u16) -> (String, u16) {
+    let cleaned = raw.trim().trim_start_matches("http://").trim_start_matches("https://");
+    if let Some(colon) = cleaned.rfind(':')
+        && let Ok(port) = cleaned[colon + 1..].parse::<u16>()
+        && port > 0
+    {
+        let mut host = cleaned[..colon].trim().to_string();
+        if host.is_empty() || host == "0.0.0.0" || host == "::" || host == "[::]" {
+            host = "127.0.0.1".to_string();
+        }
+        return (host, port);
+    }
+    ("127.0.0.1".to_string(), find_free_loopback_port(preferred_port, &[]))
+}
+
+fn count_outbound_nodes_and_groups(map: &Mapping) -> (usize, usize) {
+    let mut inbounds = 0usize;
+    for key in ["mixed-port", "port", "socks-port", "redir-port", "tproxy-port"] {
+        if map_get_u16(map, key).is_some() {
+            inbounds += 1;
+        }
+    }
+    if inbounds == 0 {
+        inbounds = 1;
+    }
+    let proxies = map
+        .get(s_key("proxies"))
+        .and_then(|v| v.as_sequence())
+        .map(|s| s.len())
+        .unwrap_or(0);
+    let providers = map
+        .get(s_key("proxy-providers"))
+        .and_then(|v| v.as_mapping())
+        .map(|m| m.len())
+        .unwrap_or(0);
+    let groups = map
+        .get(s_key("proxy-groups"))
+        .and_then(|v| v.as_sequence())
+        .map(|s| s.len())
+        .unwrap_or(0);
+    (inbounds, proxies + providers + groups)
+}
+
+pub fn inspect_mihomo_config(raw: &str) -> MihomoSummary {
+    let doc: Value = match yaml_serde::from_str(raw) {
+        Ok(v) => v,
+        Err(e) => {
+            return MihomoSummary {
+                valid: false,
+                error: Some(format!("Invalid YAML/JSON: {e}")),
+                inbound_count: 0,
+                outbound_count: 0,
+                mixed_port: 7890,
+                allow_lan: false,
+                core_log_level: "info".to_string(),
+            };
+        }
+    };
+    let Some(map) = doc.as_mapping() else {
+        return MihomoSummary {
+            valid: false,
+            error: Some("Root YAML value must be a mapping/object".to_string()),
+            inbound_count: 0,
+            outbound_count: 0,
+            mixed_port: 7890,
+            allow_lan: false,
+            core_log_level: "info".to_string(),
+        };
+    };
+
+    let (inbound_count, outbound_count) = count_outbound_nodes_and_groups(map);
+    let mixed_port = map_get_u16(map, "mixed-port")
+        .or_else(|| map_get_u16(map, "port"))
+        .unwrap_or(7890);
+    let allow_lan = map
+        .get(s_key("allow-lan"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let core_log_level = match map_get_str(map, "log-level")
+        .unwrap_or("info")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "debug" | "info" | "warning" | "error" | "silent" => {
+            let raw = map_get_str(map, "log-level").unwrap_or("info").to_ascii_lowercase();
+            if raw == "warning" { "warn".to_string() } else { raw }
+        }
+        _ => "info".to_string(),
+    };
+
+    MihomoSummary {
+        valid: true,
+        error: None,
+        inbound_count,
+        outbound_count,
+        mixed_port,
+        allow_lan,
+        core_log_level,
+    }
+}
+
+pub fn apply_mihomo_overrides(raw: &str, ov: &MihomoOverrides) -> Result<MihomoPreparedConfig, String> {
+    let mut doc: Value =
+        yaml_serde::from_str(raw).map_err(|e| format!("Invalid mihomo YAML/JSON config: {e}"))?;
+    let map = doc
+        .as_mapping_mut()
+        .ok_or_else(|| "Root config must be a YAML mapping".to_string())?;
+
+    let mihomo_level = match ov.core_log_level.to_ascii_lowercase().as_str() {
+        "trace" | "debug" => "debug",
+        "warn" | "warning" => "warning",
+        "error" | "fatal" | "panic" => "error",
+        _ => "info",
+    };
+    let mihomo_mode = match ov.outbound_mode.trim().to_ascii_lowercase().as_str() {
+        "global" => "global",
+        "direct" => "direct",
+        _ => "rule",
+    };
+
+    map.insert(
+        s_key("mixed-port"),
+        Value::Number(Number::from(ov.mixed_port)),
+    );
+    map.insert(s_key("allow-lan"), Value::Bool(ov.allow_lan));
+    map.insert(
+        s_key("bind-address"),
+        Value::String(if ov.allow_lan { "*" } else { "127.0.0.1" }.to_string()),
+    );
+    map.insert(s_key("mode"), Value::String(mihomo_mode.to_string()));
+    map.insert(s_key("log-level"), Value::String(mihomo_level.to_string()));
+
+    let preferred = ov.preferred_api_port.unwrap_or(9090);
+    let existing_ctrl = map_get_str(map, "external-controller").unwrap_or("");
+    let (api_host, api_port) = if existing_ctrl.trim().is_empty() {
+        (
+            "127.0.0.1".to_string(),
+            find_free_loopback_port(preferred, &[ov.mixed_port]),
+        )
+    } else {
+        parse_controller(existing_ctrl, preferred)
+    };
+    let api_secret = map_get_str(map, "secret").unwrap_or("").to_string();
+    map.insert(
+        s_key("external-controller"),
+        Value::String(format!("{api_host}:{api_port}")),
+    );
+
+    // TUN section: clean mihomo defaults when enabled; disabled otherwise
+    let mut tun_map = map
+        .get(s_key("tun"))
+        .and_then(|v| v.as_mapping())
+        .cloned()
+        .unwrap_or_default();
+    tun_map.insert(s_key("enable"), Value::Bool(ov.tun_enabled));
+    if ov.tun_enabled {
+        if !tun_map.contains_key(s_key("stack")) {
+            tun_map.insert(s_key("stack"), Value::String("system".to_string()));
+        }
+        if !tun_map.contains_key(s_key("auto-route")) {
+            tun_map.insert(s_key("auto-route"), Value::Bool(true));
+        }
+        if !tun_map.contains_key(s_key("auto-detect-interface")) {
+            tun_map.insert(s_key("auto-detect-interface"), Value::Bool(true));
+        }
+        if !tun_map.contains_key(s_key("dns-hijack")) {
+            tun_map.insert(
+                s_key("dns-hijack"),
+                Value::Sequence(vec![Value::String("any:53".to_string())]),
+            );
+        }
+    }
+    map.insert(s_key("tun"), Value::Mapping(tun_map));
+
+    let (inbound_count, outbound_count) = count_outbound_nodes_and_groups(map);
+    let runtime_yaml =
+        yaml_serde::to_string(&doc).map_err(|e| format!("Failed serializing mihomo YAML: {e}"))?;
+
+    Ok(MihomoPreparedConfig {
+        runtime_yaml,
+        api_host,
+        api_port,
+        api_secret,
+        mixed_port: ov.mixed_port,
+        inbound_count,
+        outbound_count,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn patches_yaml_with_ports_mode_and_tun() {
+        let sample = r#"
+mixed-port: 7890
+mode: rule
+proxies:
+  - name: demo
+    type: ss
+    server: 1.2.3.4
+    port: 443
+    cipher: aes-128-gcm
+    password: secret
+proxy-groups:
+  - name: Proxy
+    type: select
+    proxies:
+      - demo
+      - DIRECT
+rules:
+  - MATCH,Proxy
+"#;
+        let prep = apply_mihomo_overrides(
+            sample,
+            &MihomoOverrides {
+                mixed_port: 17890,
+                allow_lan: true,
+                core_log_level: "warn".into(),
+                outbound_mode: "global".into(),
+                tun_enabled: true,
+                preferred_api_port: Some(19090),
+            },
+        )
+        .unwrap();
+
+        assert_eq!(prep.mixed_port, 17890);
+        assert!(prep.api_port >= 19090);
+        assert!(prep.runtime_yaml.contains("log-level: warning"));
+        assert!(prep.runtime_yaml.contains("mode: global"));
+        assert!(prep.runtime_yaml.contains("enable: true"));
+        assert_eq!(prep.outbound_count, 2);
+    }
+}

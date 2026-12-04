@@ -1,0 +1,1308 @@
+use crate::kernel::query_binary_version;
+use crate::proto::{
+    ClashMode, ClashModeStatus as ProtoClashModeStatus, CloseConnectionRequest, Connection,
+    ConnectionEvent, ConnectionEvents, Empty, Group, Groups, Log, SelectOutboundRequest, Status,
+    SubscribeConnectionsRequest, SubscribeStatusRequest, UrlTestRequest, Version,
+    log_level_to_str,
+};
+use crate::version::validate_singbox_version;
+use mio_os::privilege::is_elevated;
+use mio_os::process::{
+    ClashModeStatus, CoreLogEntry, CoreStatePoll, GroupItemSnapshot, GroupSnapshot, JobHandle,
+    attach_kill_on_close_job, cmd_no_window, now_hms, parse_log_line, strip_ansi,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, VecDeque};
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+use std::process::{Child, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+use tokio::sync::Notify;
+use tonic::metadata::MetadataValue;
+use tonic::transport::Channel;
+
+const MAX_LOG_ENTRIES: usize = 900;
+const SUBSCRIBE_INTERVAL_NS: i64 = 1_000_000_000;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartSingBoxRequest {
+    pub bin_path: String,
+    pub data_dir: String,
+    pub runtime_json: String,
+    pub api_host: String,
+    pub api_port: u16,
+    pub api_secret: String,
+    pub log_level: String,
+    pub tun_enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UiConnectionMetadata {
+    network: String,
+    #[serde(rename = "type")]
+    conn_type: String,
+    #[serde(rename = "sourceIP")]
+    source_ip: String,
+    #[serde(rename = "destinationIP")]
+    destination_ip: String,
+    source_port: String,
+    destination_port: String,
+    host: String,
+    dns_mode: String,
+    process_path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UiConnectionItem {
+    id: String,
+    metadata: UiConnectionMetadata,
+    upload: i64,
+    download: i64,
+    start: String,
+    chains: Vec<String>,
+    rule: String,
+    rule_payload: String,
+    active: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    closed_at: Option<String>,
+}
+
+struct TelemetryState {
+    upload_speed: f64,
+    download_speed: f64,
+    upload_total: f64,
+    download_total: f64,
+    memory_bytes: f64,
+    goroutines: i32,
+    groups: Vec<GroupSnapshot>,
+    clash_mode: Option<ClashModeStatus>,
+    connections_json: Option<String>,
+    logs: VecDeque<CoreLogEntry>,
+    next_log_id: u32,
+    unexpected_exit: Option<String>,
+    recent_stderr: VecDeque<String>,
+}
+
+impl Default for TelemetryState {
+    fn default() -> Self {
+        Self {
+            upload_speed: 0.0,
+            download_speed: 0.0,
+            upload_total: 0.0,
+            download_total: 0.0,
+            memory_bytes: 0.0,
+            goroutines: 0,
+            groups: Vec::new(),
+            clash_mode: None,
+            connections_json: None,
+            logs: VecDeque::with_capacity(MAX_LOG_ENTRIES),
+            next_log_id: 1,
+            unexpected_exit: None,
+            recent_stderr: VecDeque::with_capacity(16),
+        }
+    }
+}
+
+impl TelemetryState {
+    fn push_log(&mut self, timestamp: String, level: &str, message: String) {
+        let trimmed = message.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let id = self.next_log_id;
+        self.next_log_id = self.next_log_id.wrapping_add(1).max(1);
+        if self.logs.len() >= MAX_LOG_ENTRIES {
+            self.logs.pop_front();
+        }
+        self.logs.push_back(CoreLogEntry {
+            id,
+            timestamp: if timestamp.is_empty() {
+                now_hms()
+            } else {
+                timestamp
+            },
+            level: mio_os::process::normalize_log_level(level).to_string(),
+            message: trimmed.to_string(),
+        });
+    }
+
+    fn push_stderr(&mut self, line: &str) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if self.recent_stderr.len() >= 15 {
+            self.recent_stderr.pop_front();
+        }
+        self.recent_stderr.push_back(trimmed.to_string());
+    }
+}
+
+struct SingBoxManager {
+    child: Option<Child>,
+    job: Option<JobHandle>,
+    pid: u32,
+    started_at: Option<Instant>,
+    endpoint_uri: String,
+    api_secret: String,
+    channel: Option<Channel>,
+    stop_flag: Arc<AtomicBool>,
+    running: Arc<AtomicBool>,
+    connections_active: Arc<AtomicBool>,
+    connections_notify: Arc<Notify>,
+    groups_notify: Arc<Notify>,
+    telemetry: Arc<Mutex<TelemetryState>>,
+}
+
+impl SingBoxManager {
+    fn new() -> Self {
+        Self {
+            child: None,
+            job: None,
+            pid: 0,
+            started_at: None,
+            endpoint_uri: String::new(),
+            api_secret: String::new(),
+            channel: None,
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            running: Arc::new(AtomicBool::new(false)),
+            connections_active: Arc::new(AtomicBool::new(false)),
+            connections_notify: Arc::new(Notify::new()),
+            groups_notify: Arc::new(Notify::new()),
+            telemetry: Arc::new(Mutex::new(TelemetryState::default())),
+        }
+    }
+}
+
+fn tokio_rt() -> &'static tokio::runtime::Runtime {
+    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(3)
+            .enable_all()
+            .thread_name("mio-singbox-grpc")
+            .build()
+            .expect("Failed creating sing-box gRPC Tokio runtime")
+    })
+}
+
+fn global_mgr() -> &'static Mutex<SingBoxManager> {
+    static INSTANCE: OnceLock<Mutex<SingBoxManager>> = OnceLock::new();
+    INSTANCE.get_or_init(|| Mutex::new(SingBoxManager::new()))
+}
+
+fn log_threshold(level: &str) -> i32 {
+    match level.trim().to_ascii_lowercase().as_str() {
+        "panic" => 0,
+        "fatal" => 1,
+        "error" | "err" => 2,
+        "warn" | "warning" => 3,
+        "info" => 4,
+        "debug" => 5,
+        "trace" => 6,
+        _ => 4,
+    }
+}
+
+fn attach_auth<T>(req: &mut tonic::Request<T>, secret: &str) {
+    let s = secret.trim();
+    if !s.is_empty()
+        && let Ok(val) = MetadataValue::try_from(format!("Bearer {s}"))
+    {
+        req.metadata_mut().insert("authorization", val);
+    }
+}
+
+fn grpc_req<T>(msg: T, secret: &str) -> tonic::Request<T> {
+    let mut req = tonic::Request::new(msg);
+    attach_auth(&mut req, secret);
+    req
+}
+
+fn map_groups(proto_groups: Groups) -> Vec<GroupSnapshot> {
+    proto_groups
+        .group
+        .into_iter()
+        .map(|g: Group| GroupSnapshot {
+            name: g.tag,
+            group_type: g.r#type,
+            selectable: g.selectable,
+            now: g.selected,
+            expanded: g.is_expand,
+            items: g
+                .items
+                .into_iter()
+                .map(|it| GroupItemSnapshot {
+                    name: it.tag,
+                    item_type: it.r#type,
+                    delay: it.url_test_delay,
+                    url_test_time: it.url_test_time,
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+fn split_host_port(raw: &str) -> (String, String) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return (String::new(), String::new());
+    }
+    if let Some(rest) = trimmed.strip_prefix('[')
+        && let Some((host, port_part)) = rest.split_once("]:")
+    {
+        return (host.to_string(), port_part.to_string());
+    }
+    if let Some((host, port)) = trimmed.rsplit_once(':')
+        && port.chars().all(|c| c.is_ascii_digit())
+    {
+        return (host.to_string(), port.to_string());
+    }
+    (trimmed.to_string(), String::new())
+}
+
+fn format_unix_ms_iso_like(ms: i64) -> String {
+    if ms <= 0 {
+        return String::new();
+    }
+    // RFC3339-sortable numeric timestamp string preserving chronological sort order
+    format!("{ms:016}")
+}
+
+fn to_ui_connection(c: &Connection, active: bool, closed_at_ms: i64) -> UiConnectionItem {
+    let (source_ip, source_port) = split_host_port(&c.source);
+    let (destination_ip, destination_port) = split_host_port(&c.destination);
+    let process_path = c
+        .process_info
+        .as_ref()
+        .map(|p| p.process_path.clone())
+        .unwrap_or_default();
+
+    let host_fallback = destination_ip.clone();
+    UiConnectionItem {
+        id: c.id.clone(),
+        metadata: UiConnectionMetadata {
+            network: c.network.clone(),
+            conn_type: if !c.inbound_type.is_empty() {
+                format!("{}/{}", c.inbound_type, c.inbound)
+            } else {
+                c.inbound.clone()
+            },
+            source_ip,
+            destination_ip,
+            source_port,
+            destination_port,
+            host: if !c.domain.is_empty() {
+                c.domain.clone()
+            } else {
+                host_fallback
+            },
+            dns_mode: c.protocol.clone(),
+            process_path,
+        },
+        upload: c.uplink_total,
+        download: c.downlink_total,
+        start: format_unix_ms_iso_like(c.created_at),
+        chains: c.chain_list.clone(),
+        rule: c.rule.clone(),
+        rule_payload: String::new(),
+        active,
+        closed_at: if !active && closed_at_ms > 0 {
+            Some(format_unix_ms_iso_like(closed_at_ms))
+        } else {
+            None
+        },
+    }
+}
+
+pub fn is_fresh_url_test_result(
+    baseline_time: i64,
+    baseline_delay: i32,
+    item_time: i64,
+    item_delay: i32,
+) -> bool {
+    item_time > baseline_time || item_delay != baseline_delay
+}
+
+pub fn set_connections_active(active: bool) {
+    if let Ok(mgr) = global_mgr().lock() {
+        let prev = mgr.connections_active.swap(active, Ordering::SeqCst);
+        if prev != active {
+            mgr.connections_notify.notify_waiters();
+        }
+    }
+}
+
+pub fn stop_core() -> Result<bool, String> {
+    let (mut child_opt, running_flag, stop_flag, conn_notify, groups_notify) = {
+        let mut mgr = global_mgr()
+            .lock()
+            .map_err(|_| "sing-box lock poisoned".to_string())?;
+        mgr.stop_flag.store(true, Ordering::SeqCst);
+        mgr.running.store(false, Ordering::SeqCst);
+        mgr.started_at = None;
+        mgr.pid = 0;
+        mgr.endpoint_uri.clear();
+        mgr.api_secret.clear();
+        mgr.channel = None;
+        mgr.job = None;
+        if let Ok(mut t) = mgr.telemetry.lock() {
+            t.upload_speed = 0.0;
+            t.download_speed = 0.0;
+            t.memory_bytes = 0.0;
+            t.goroutines = 0;
+            t.groups.clear();
+            t.clash_mode = None;
+            t.connections_json = None;
+            t.unexpected_exit = None;
+        }
+        (
+            mgr.child.take(),
+            mgr.running.clone(),
+            mgr.stop_flag.clone(),
+            mgr.connections_notify.clone(),
+            mgr.groups_notify.clone(),
+        )
+    };
+
+    running_flag.store(false, Ordering::SeqCst);
+    stop_flag.store(true, Ordering::SeqCst);
+    conn_notify.notify_waiters();
+    groups_notify.notify_waiters();
+
+    if let Some(ref mut child) = child_opt {
+        let _ = child.kill();
+        let _ = child.wait();
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
+async fn connect_channel(uri: &str) -> Result<Channel, String> {
+    let ep = tonic::transport::Endpoint::from_shared(uri.to_string())
+        .map_err(|e| format!("Invalid gRPC URI '{uri}': {e}"))?
+        .connect_timeout(Duration::from_secs(2))
+        .tcp_nodelay(true);
+    ep.connect()
+        .await
+        .map_err(|e| format!("gRPC connect failed: {e}"))
+}
+
+async fn fetch_version(channel: Channel, secret: &str) -> Result<Version, String> {
+    let mut grpc = tonic::client::Grpc::new(channel);
+    grpc.ready()
+        .await
+        .map_err(|e| format!("gRPC not ready: {e}"))?;
+    let path = http::uri::PathAndQuery::from_static("/daemon.StartedService/GetVersion");
+    let codec = tonic::codec::ProstCodec::<Empty, Version>::default();
+    let mut req = grpc_req(Empty {}, secret);
+    req.set_timeout(Duration::from_secs(2));
+    grpc.unary(req, path, codec)
+        .await
+        .map(|r| r.into_inner())
+        .map_err(|e| format!("GetVersion failed: {e}"))
+}
+
+pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
+    if req.tun_enabled && !is_elevated() {
+        return Err(
+            "ELEVATION_REQUIRED: TUN mode requires Administrator privileges on this OS."
+                .to_string(),
+        );
+    }
+
+    let bin_path = Path::new(&req.bin_path);
+    if !bin_path.is_file() {
+        return Err(format!("sing-box binary not found: {}", req.bin_path));
+    }
+
+    // KernelVersionGuard: enforce sing-box >= 1.14.0
+    if let Some(ver) = query_binary_version(bin_path) {
+        validate_singbox_version(&ver)?;
+    } else {
+        return Err("Unable to query sing-box binary version".to_string());
+    }
+
+    let _ = stop_core();
+
+    let data_dir = Path::new(&req.data_dir);
+    std::fs::create_dir_all(data_dir).map_err(|e| format!("Failed creating data dir: {e}"))?;
+    let runtime_cfg = data_dir.join("runtime-config.json");
+    std::fs::write(&runtime_cfg, &req.runtime_json)
+        .map_err(|e| format!("Failed writing runtime-config.json: {e}"))?;
+
+    let mut cmd = cmd_no_window(bin_path);
+    cmd.args(["run", "-c"])
+        .arg(&runtime_cfg)
+        .current_dir(data_dir)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed spawning sing-box: {e}"))?;
+    let job_handle = attach_kill_on_close_job(&child);
+    let pid = child.id();
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    let endpoint_uri = format!("http://{}:{}", req.api_host, req.api_port);
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let running_flag = Arc::new(AtomicBool::new(true));
+    let grpc_logs_connected = Arc::new(AtomicBool::new(false));
+    let telemetry = Arc::new(Mutex::new(TelemetryState::default()));
+
+    let (connections_active, connections_notify, groups_notify) = {
+        let mut mgr = global_mgr()
+            .lock()
+            .map_err(|_| "sing-box lock poisoned".to_string())?;
+        mgr.child = Some(child);
+        mgr.job = job_handle;
+        mgr.pid = pid;
+        mgr.started_at = Some(Instant::now());
+        mgr.endpoint_uri = endpoint_uri.clone();
+        mgr.api_secret = req.api_secret.clone();
+        mgr.stop_flag = stop_flag.clone();
+        mgr.running = running_flag.clone();
+        mgr.telemetry = telemetry.clone();
+        (
+            mgr.connections_active.clone(),
+            mgr.connections_notify.clone(),
+            mgr.groups_notify.clone(),
+        )
+    };
+
+    if let Some(out) = stdout {
+        let tel = telemetry.clone();
+        let gl = grpc_logs_connected.clone();
+        std::thread::spawn(move || {
+            let reader = BufReader::new(out);
+            for line in reader.lines().map_while(Result::ok) {
+                if !gl.load(Ordering::Relaxed)
+                    && let Ok(mut guard) = tel.lock()
+                {
+                    let (ts, lvl, msg) = parse_log_line(&line, "info", &now_hms());
+                    guard.push_log(ts, &lvl, msg);
+                }
+            }
+        });
+    }
+
+    if let Some(err) = stderr {
+        let tel = telemetry.clone();
+        let gl = grpc_logs_connected.clone();
+        std::thread::spawn(move || {
+            let reader = BufReader::new(err);
+            for line in reader.lines().map_while(Result::ok) {
+                if let Ok(mut guard) = tel.lock() {
+                    let clean = strip_ansi(&line);
+                    guard.push_stderr(&clean);
+                    if !gl.load(Ordering::Relaxed) {
+                        let (ts, lvl, msg) = parse_log_line(&clean, "warn", &now_hms());
+                        guard.push_log(ts, &lvl, msg);
+                    }
+                }
+            }
+        });
+    }
+
+    // Wait up to 30s (35s TUN) for native gRPC GetVersion readiness
+    let ready_timeout = if req.tun_enabled {
+        Duration::from_secs(35)
+    } else {
+        Duration::from_secs(30)
+    };
+    let deadline = Instant::now() + ready_timeout;
+    let rt = tokio_rt();
+    let mut connected_channel: Option<Channel> = None;
+
+    while Instant::now() < deadline {
+        if stop_flag.load(Ordering::Relaxed) {
+            return Err("Start cancelled".to_string());
+        }
+
+        // Check immediate process crash
+        {
+            let mut mgr = global_mgr()
+                .lock()
+                .map_err(|_| "sing-box lock poisoned".to_string())?;
+            if let Some(ref mut ch) = mgr.child
+                && let Ok(Some(status)) = ch.try_wait()
+            {
+                let recent = mgr
+                    .telemetry
+                    .lock()
+                    .map(|t| t.recent_stderr.iter().cloned().collect::<Vec<_>>().join(" | "))
+                    .unwrap_or_default();
+                drop(mgr);
+                let _ = stop_core();
+                return Err(if recent.is_empty() {
+                    format!("sing-box exited immediately ({status})")
+                } else {
+                    recent
+                });
+            }
+        }
+
+        if let Ok(ch) = rt.block_on(connect_channel(&endpoint_uri))
+            && rt.block_on(fetch_version(ch.clone(), &req.api_secret)).is_ok()
+        {
+            connected_channel = Some(ch);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(120));
+    }
+
+    let Some(channel) = connected_channel else {
+        let recent = telemetry
+            .lock()
+            .map(|t| t.recent_stderr.iter().cloned().collect::<Vec<_>>().join(" | "))
+            .unwrap_or_default();
+        let _ = stop_core();
+        return Err(if recent.is_empty() {
+            format!(
+                "sing-box native gRPC API ({endpoint_uri}) did not become ready within {}s",
+                ready_timeout.as_secs()
+            )
+        } else {
+            recent
+        });
+    };
+
+    if let Ok(mut mgr) = global_mgr().lock() {
+        mgr.channel = Some(channel.clone());
+    }
+
+    // Monitor unexpected exit
+    {
+        let sf = stop_flag.clone();
+        let rf = running_flag.clone();
+        let tel = telemetry.clone();
+        std::thread::spawn(move || {
+            while !sf.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(350));
+                let mut exit_msg: Option<String> = None;
+                if let Ok(mut mgr) = global_mgr().try_lock() {
+                    if mgr.pid != pid {
+                        break;
+                    }
+                    if let Some(ref mut ch) = mgr.child {
+                        match ch.try_wait() {
+                            Ok(Some(status)) => {
+                                mgr.child = None;
+                                mgr.pid = 0;
+                                mgr.started_at = None;
+                                rf.store(false, Ordering::SeqCst);
+                                if !sf.load(Ordering::Relaxed) {
+                                    let recent = tel
+                                        .lock()
+                                        .map(|t| {
+                                            t.recent_stderr
+                                                .iter()
+                                                .rev()
+                                                .take(3)
+                                                .cloned()
+                                                .collect::<Vec<_>>()
+                                                .into_iter()
+                                                .rev()
+                                                .collect::<Vec<_>>()
+                                                .join(" | ")
+                                        })
+                                        .unwrap_or_default();
+                                    exit_msg = Some(if recent.is_empty() {
+                                        format!("sing-box exited unexpectedly ({status})")
+                                    } else {
+                                        recent
+                                    });
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(_) => break,
+                        }
+                    } else {
+                        break;
+                    }
+                }
+                if let Some(msg) = exit_msg {
+                    if let Ok(mut guard) = tel.lock() {
+                        guard.unexpected_exit = Some(msg);
+                    }
+                    break;
+                }
+            }
+        });
+    }
+
+    // Spawn 5 native gRPC stream tasks on shared Tokio runtime:
+    // 1. SubscribeStatus (traffic + memory + goroutines)
+    {
+        let ch = channel.clone();
+        let secret = req.api_secret.clone();
+        let sf = stop_flag.clone();
+        let rf = running_flag.clone();
+        let tel = telemetry.clone();
+        rt.spawn(async move {
+            while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
+                let mut grpc = tonic::client::Grpc::new(ch.clone());
+                if grpc.ready().await.is_ok() {
+                    let path = http::uri::PathAndQuery::from_static(
+                        "/daemon.StartedService/SubscribeStatus",
+                    );
+                    let codec = tonic::codec::ProstCodec::<SubscribeStatusRequest, Status>::default();
+                    let req = grpc_req(
+                        SubscribeStatusRequest {
+                            interval: SUBSCRIBE_INTERVAL_NS,
+                        },
+                        &secret,
+                    );
+                    if let Ok(resp) = grpc.server_streaming(req, path, codec).await {
+                        let mut stream = resp.into_inner();
+                        while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
+                            match stream.message().await {
+                                Ok(Some(st)) => {
+                                    if let Ok(mut g) = tel.lock() {
+                                        g.memory_bytes = st.memory as f64;
+                                        g.goroutines = st.goroutines;
+                                        if st.traffic_available {
+                                            g.upload_speed = st.uplink as f64;
+                                            g.download_speed = st.downlink as f64;
+                                            g.upload_total = st.uplink_total as f64;
+                                            g.download_total = st.downlink_total as f64;
+                                        }
+                                    }
+                                }
+                                _ => break,
+                            }
+                        }
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+        });
+    }
+
+    // 2. SubscribeGroups (groups + URLTest delay completion notifications)
+    {
+        let ch = channel.clone();
+        let secret = req.api_secret.clone();
+        let sf = stop_flag.clone();
+        let rf = running_flag.clone();
+        let tel = telemetry.clone();
+        let gn = groups_notify.clone();
+        rt.spawn(async move {
+            while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
+                let mut grpc = tonic::client::Grpc::new(ch.clone());
+                if grpc.ready().await.is_ok() {
+                    let path = http::uri::PathAndQuery::from_static(
+                        "/daemon.StartedService/SubscribeGroups",
+                    );
+                    let codec = tonic::codec::ProstCodec::<Empty, Groups>::default();
+                    let req = grpc_req(Empty {}, &secret);
+                    if let Ok(resp) = grpc.server_streaming(req, path, codec).await {
+                        let mut stream = resp.into_inner();
+                        while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
+                            match stream.message().await {
+                                Ok(Some(gs)) => {
+                                    let mapped = map_groups(gs);
+                                    if let Ok(mut g) = tel.lock() {
+                                        g.groups = mapped;
+                                    }
+                                    gn.notify_waiters();
+                                }
+                                _ => break,
+                            }
+                        }
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+        });
+    }
+
+    // 3. SubscribeClashMode
+    {
+        let ch = channel.clone();
+        let secret = req.api_secret.clone();
+        let sf = stop_flag.clone();
+        let rf = running_flag.clone();
+        let tel = telemetry.clone();
+        rt.spawn(async move {
+            let mut grpc = tonic::client::Grpc::new(ch.clone());
+            if grpc.ready().await.is_ok() {
+                let path = http::uri::PathAndQuery::from_static(
+                    "/daemon.StartedService/GetClashModeStatus",
+                );
+                let codec = tonic::codec::ProstCodec::<Empty, ProtoClashModeStatus>::default();
+                if let Ok(resp) = grpc.unary(grpc_req(Empty {}, &secret), path, codec).await {
+                    let st = resp.into_inner();
+                    if let Ok(mut g) = tel.lock() {
+                        g.clash_mode = Some(ClashModeStatus {
+                            mode_list: st.mode_list,
+                            current_mode: st.current_mode,
+                        });
+                    }
+                }
+            }
+            while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
+                let mut grpc = tonic::client::Grpc::new(ch.clone());
+                if grpc.ready().await.is_ok() {
+                    let path = http::uri::PathAndQuery::from_static(
+                        "/daemon.StartedService/SubscribeClashMode",
+                    );
+                    let codec = tonic::codec::ProstCodec::<Empty, ClashMode>::default();
+                    if let Ok(resp) = grpc
+                        .server_streaming(grpc_req(Empty {}, &secret), path, codec)
+                        .await
+                    {
+                        let mut stream = resp.into_inner();
+                        while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
+                            match stream.message().await {
+                                Ok(Some(cm)) => {
+                                    if let Ok(mut g) = tel.lock()
+                                        && let Some(ref mut cur) = g.clash_mode
+                                    {
+                                        cur.current_mode = cm.mode;
+                                    }
+                                }
+                                _ => break,
+                            }
+                        }
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(400)).await;
+            }
+        });
+    }
+
+    // 4. SubscribeLog
+    {
+        let ch = channel.clone();
+        let secret = req.api_secret.clone();
+        let threshold = log_threshold(&req.log_level);
+        let sf = stop_flag.clone();
+        let rf = running_flag.clone();
+        let tel = telemetry.clone();
+        let gl = grpc_logs_connected;
+        rt.spawn(async move {
+            while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
+                let mut grpc = tonic::client::Grpc::new(ch.clone());
+                if grpc.ready().await.is_ok() {
+                    let path = http::uri::PathAndQuery::from_static(
+                        "/daemon.StartedService/SubscribeLog",
+                    );
+                    let codec = tonic::codec::ProstCodec::<Empty, Log>::default();
+                    if let Ok(resp) = grpc
+                        .server_streaming(grpc_req(Empty {}, &secret), path, codec)
+                        .await
+                    {
+                        gl.store(true, Ordering::SeqCst);
+                        let mut stream = resp.into_inner();
+                        while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
+                            match stream.message().await {
+                                Ok(Some(batch)) => {
+                                    if let Ok(mut g) = tel.lock() {
+                                        for msg in batch.messages {
+                                            if msg.level > threshold {
+                                                continue;
+                                            }
+                                            let lvl = log_level_to_str(msg.level);
+                                            let clean = strip_ansi(&msg.message);
+                                            let (ts, norm_lvl, text) =
+                                                parse_log_line(&clean, lvl, &now_hms());
+                                            g.push_log(ts, &norm_lvl, text);
+                                        }
+                                    }
+                                }
+                                _ => break,
+                            }
+                        }
+                        gl.store(false, Ordering::SeqCst);
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(350)).await;
+            }
+        });
+    }
+
+    // 5. SubscribeConnections (P1-1: active only when user is on ConnectionsPage)
+    {
+        let ch = channel;
+        let secret = req.api_secret;
+        let sf = stop_flag;
+        let rf = running_flag;
+        let tel = telemetry;
+        let active_flag = connections_active;
+        let notify = connections_notify;
+        rt.spawn(async move {
+            while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
+                if !active_flag.load(Ordering::Relaxed) {
+                    notify.notified().await;
+                    continue;
+                }
+
+                let mut active_map: HashMap<String, Connection> = HashMap::new();
+                let mut closed_list: VecDeque<UiConnectionItem> = VecDeque::with_capacity(120);
+                let mut grpc = tonic::client::Grpc::new(ch.clone());
+                if grpc.ready().await.is_ok() {
+                    let path = http::uri::PathAndQuery::from_static(
+                        "/daemon.StartedService/SubscribeConnections",
+                    );
+                    let codec =
+                        tonic::codec::ProstCodec::<SubscribeConnectionsRequest, ConnectionEvents>::default();
+                    let req = grpc_req(
+                        SubscribeConnectionsRequest {
+                            interval: SUBSCRIBE_INTERVAL_NS,
+                        },
+                        &secret,
+                    );
+                    if let Ok(resp) = grpc.server_streaming(req, path, codec).await {
+                        let mut stream = resp.into_inner();
+                        while !sf.load(Ordering::Relaxed)
+                            && rf.load(Ordering::Relaxed)
+                            && active_flag.load(Ordering::Relaxed)
+                        {
+                            let next_msg = tokio::select! {
+                                m = stream.message() => m,
+                                _ = notify.notified() => break,
+                            };
+                            match next_msg {
+                                Ok(Some(evts)) => {
+                                    if evts.reset {
+                                        active_map.clear();
+                                        closed_list.clear();
+                                    }
+                                    for ev in evts.events {
+                                        apply_connection_event(
+                                            ev,
+                                            &mut active_map,
+                                            &mut closed_list,
+                                        );
+                                    }
+                                    let mut items: Vec<UiConnectionItem> = active_map
+                                        .values()
+                                        .map(|c| to_ui_connection(c, true, 0))
+                                        .collect();
+                                    items.sort_by(|a, b| {
+                                        b.start.cmp(&a.start).then_with(|| b.id.cmp(&a.id))
+                                    });
+                                    for closed in closed_list.iter().rev() {
+                                        items.push(closed.clone());
+                                    }
+                                    let json = serde_json::json!({ "connections": items }).to_string();
+                                    if let Ok(mut g) = tel.lock() {
+                                        g.connections_json = Some(json);
+                                    }
+                                }
+                                _ => break,
+                            }
+                        }
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        });
+    }
+
+    Ok(())
+}
+
+fn apply_connection_event(
+    ev: ConnectionEvent,
+    active_map: &mut HashMap<String, Connection>,
+    closed_list: &mut VecDeque<UiConnectionItem>,
+) {
+    match ev.r#type {
+        // CONNECTION_EVENT_NEW = 0
+        0 => {
+            if let Some(c) = ev.connection
+                && c.closed_at <= 0
+            {
+                active_map.insert(c.id.clone(), c);
+            }
+        }
+        // CONNECTION_EVENT_UPDATE = 1
+        1 => {
+            if let Some(entry) = active_map.get_mut(&ev.id) {
+                entry.uplink = ev.uplink_delta;
+                entry.downlink = ev.downlink_delta;
+                entry.uplink_total += ev.uplink_delta;
+                entry.downlink_total += ev.downlink_delta;
+            }
+        }
+        // CONNECTION_EVENT_CLOSED = 2
+        2 => {
+            if let Some(mut c) = active_map.remove(&ev.id) {
+                c.closed_at = ev.closed_at;
+                if closed_list.len() >= 120 {
+                    closed_list.pop_front();
+                }
+                closed_list.push_back(to_ui_connection(&c, false, ev.closed_at));
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn poll_core_state(after_log_id: u32) -> Result<CoreStatePoll, String> {
+    let (running, pid, uptime_secs, telemetry_arc) = {
+        let mgr = global_mgr()
+            .lock()
+            .map_err(|_| "sing-box lock poisoned".to_string())?;
+        let running = mgr.running.load(Ordering::Relaxed);
+        let uptime_secs = mgr
+            .started_at
+            .map(|t| t.elapsed().as_secs() as u32)
+            .unwrap_or(0);
+        (running, mgr.pid, uptime_secs, mgr.telemetry.clone())
+    };
+
+    let mut guard = telemetry_arc
+        .lock()
+        .map_err(|_| "Telemetry lock poisoned".to_string())?;
+    let new_logs: Vec<CoreLogEntry> = guard
+        .logs
+        .iter()
+        .filter(|entry| entry.id > after_log_id)
+        .cloned()
+        .collect();
+    let unexpected_exit = guard.unexpected_exit.take();
+
+    Ok(CoreStatePoll {
+        running,
+        pid,
+        uptime_secs,
+        unexpected_exit,
+        upload_speed: guard.upload_speed,
+        download_speed: guard.download_speed,
+        upload_total: guard.upload_total,
+        download_total: guard.download_total,
+        memory_bytes: guard.memory_bytes,
+        goroutines: guard.goroutines,
+        connections_json: guard.connections_json.clone(),
+        new_logs,
+    })
+}
+
+fn active_channel_and_secret() -> Result<(Channel, String, Arc<Mutex<TelemetryState>>, Arc<Notify>), String> {
+    let mgr = global_mgr()
+        .lock()
+        .map_err(|_| "sing-box lock poisoned".to_string())?;
+    if !mgr.running.load(Ordering::Relaxed) {
+        return Err("sing-box core is not running".to_string());
+    }
+    let ch = mgr
+        .channel
+        .clone()
+        .ok_or_else(|| "gRPC channel not connected".to_string())?;
+    Ok((
+        ch,
+        mgr.api_secret.clone(),
+        mgr.telemetry.clone(),
+        mgr.groups_notify.clone(),
+    ))
+}
+
+pub fn get_groups() -> Result<Vec<GroupSnapshot>, String> {
+    let mgr = global_mgr()
+        .lock()
+        .map_err(|_| "sing-box lock poisoned".to_string())?;
+    let guard = mgr
+        .telemetry
+        .lock()
+        .map_err(|_| "Telemetry lock poisoned".to_string())?;
+    Ok(guard.groups.clone())
+}
+
+pub fn get_clash_mode() -> Result<ClashModeStatus, String> {
+    let mgr = global_mgr()
+        .lock()
+        .map_err(|_| "sing-box lock poisoned".to_string())?;
+    let guard = mgr
+        .telemetry
+        .lock()
+        .map_err(|_| "Telemetry lock poisoned".to_string())?;
+    Ok(guard.clash_mode.clone().unwrap_or(ClashModeStatus {
+        mode_list: vec!["rule".into(), "global".into(), "direct".into()],
+        current_mode: "rule".into(),
+    }))
+}
+
+pub fn set_clash_mode(mode: &str) -> Result<(), String> {
+    let (ch, secret, tel, _) = active_channel_and_secret()?;
+    let target_mode = mode.trim().to_string();
+    tokio_rt().block_on(async move {
+        let mut grpc = tonic::client::Grpc::new(ch);
+        grpc.ready()
+            .await
+            .map_err(|e| format!("gRPC not ready: {e}"))?;
+        let path = http::uri::PathAndQuery::from_static("/daemon.StartedService/SetClashMode");
+        let codec = tonic::codec::ProstCodec::<ClashMode, Empty>::default();
+        grpc.unary(
+            grpc_req(ClashMode { mode: target_mode.clone() }, &secret),
+            path,
+            codec,
+        )
+        .await
+        .map_err(|e| format!("SetClashMode failed: {e}"))?;
+        if let Ok(mut g) = tel.lock()
+            && let Some(ref mut cm) = g.clash_mode
+        {
+            cm.current_mode = target_mode;
+        }
+        Ok(())
+    })
+}
+
+pub fn select_outbound(group_tag: &str, outbound_tag: &str) -> Result<(), String> {
+    let (ch, secret, _, _) = active_channel_and_secret()?;
+    let g = group_tag.to_string();
+    let o = outbound_tag.to_string();
+    tokio_rt().block_on(async move {
+        let mut grpc = tonic::client::Grpc::new(ch);
+        grpc.ready()
+            .await
+            .map_err(|e| format!("gRPC not ready: {e}"))?;
+        let path = http::uri::PathAndQuery::from_static("/daemon.StartedService/SelectOutbound");
+        let codec = tonic::codec::ProstCodec::<SelectOutboundRequest, Empty>::default();
+        grpc.unary(
+            grpc_req(
+                SelectOutboundRequest {
+                    group_tag: g,
+                    outbound_tag: o,
+                },
+                &secret,
+            ),
+            path,
+            codec,
+        )
+        .await
+        .map_err(|e| format!("SelectOutbound failed: {e}"))?;
+        Ok(())
+    })
+}
+
+pub fn url_test(outbound_tag: &str, timeout_ms: u32) -> Result<i32, String> {
+    let (ch, secret, tel, gn) = active_channel_and_secret()?;
+    let tag = outbound_tag.trim().to_string();
+    if tag.is_empty() {
+        return Ok(0);
+    }
+
+    // Record baseline url_test_time & delay for this tag from current SubscribeGroups snapshot
+    let (baseline_time, baseline_delay) = {
+        let g = tel
+            .lock()
+            .map_err(|_| "Telemetry lock poisoned".to_string())?;
+        let mut found = (0i64, 0i32);
+        'outer: for grp in &g.groups {
+            for item in &grp.items {
+                if item.name.eq_ignore_ascii_case(&tag) {
+                    found = (item.url_test_time, item.delay);
+                    break 'outer;
+                }
+            }
+        }
+        found
+    };
+
+    tokio_rt().block_on(async move {
+        let mut grpc = tonic::client::Grpc::new(ch);
+        grpc.ready()
+            .await
+            .map_err(|e| format!("gRPC not ready: {e}"))?;
+        let path = http::uri::PathAndQuery::from_static("/daemon.StartedService/URLTest");
+        let codec = tonic::codec::ProstCodec::<UrlTestRequest, Empty>::default();
+        grpc.unary(
+            grpc_req(
+                UrlTestRequest {
+                    outbound_tag: tag.clone(),
+                },
+                &secret,
+            ),
+            path,
+            codec,
+        )
+        .await
+        .map_err(|e| format!("URLTest failed: {e}"))?;
+
+        let wait_deadline =
+            tokio::time::Instant::now() + Duration::from_millis(timeout_ms.max(1000) as u64);
+
+        loop {
+            {
+                if let Ok(g) = tel.lock() {
+                    for grp in &g.groups {
+                        for item in &grp.items {
+                            if item.name.eq_ignore_ascii_case(&tag)
+                                && is_fresh_url_test_result(
+                                    baseline_time,
+                                    baseline_delay,
+                                    item.url_test_time,
+                                    item.delay,
+                                )
+                            {
+                                return Ok(item.delay);
+                            }
+                        }
+                    }
+                }
+            }
+            let now = tokio::time::Instant::now();
+            if now >= wait_deadline {
+                return Ok(0);
+            }
+            let _ = tokio::time::timeout(wait_deadline - now, gn.notified()).await;
+        }
+    })
+}
+
+pub fn close_connection(id: &str) -> Result<(), String> {
+    let (ch, secret, _, _) = active_channel_and_secret()?;
+    let conn_id = id.to_string();
+    tokio_rt().block_on(async move {
+        let mut grpc = tonic::client::Grpc::new(ch);
+        grpc.ready()
+            .await
+            .map_err(|e| format!("gRPC not ready: {e}"))?;
+        let path = http::uri::PathAndQuery::from_static("/daemon.StartedService/CloseConnection");
+        let codec = tonic::codec::ProstCodec::<CloseConnectionRequest, Empty>::default();
+        grpc.unary(
+            grpc_req(CloseConnectionRequest { id: conn_id }, &secret),
+            path,
+            codec,
+        )
+        .await
+        .map_err(|e| format!("CloseConnection failed: {e}"))?;
+        Ok(())
+    })
+}
+
+pub fn close_all_connections() -> Result<(), String> {
+    let (ch, secret, _, _) = active_channel_and_secret()?;
+    tokio_rt().block_on(async move {
+        let mut grpc = tonic::client::Grpc::new(ch);
+        grpc.ready()
+            .await
+            .map_err(|e| format!("gRPC not ready: {e}"))?;
+        let path =
+            http::uri::PathAndQuery::from_static("/daemon.StartedService/CloseAllConnections");
+        let codec = tonic::codec::ProstCodec::<Empty, Empty>::default();
+        grpc.unary(grpc_req(Empty {}, &secret), path, codec)
+            .await
+            .map_err(|e| format!("CloseAllConnections failed: {e}"))?;
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mio_os::net::find_free_loopback_port;
+
+    #[test]
+    fn checks_fresh_url_test_results_monotonically() {
+        assert!(!is_fresh_url_test_result(1700, 120, 1700, 120));
+        assert!(is_fresh_url_test_result(1700, 120, 1701, 120));
+        assert!(is_fresh_url_test_result(1700, 120, 1700, 0));
+    }
+
+    #[test]
+    fn live_singbox_1_14_grpc_smoke() {
+        let info = crate::kernel::detect_kernel("");
+        if !info.installed || !info.supported {
+            eprintln!("Skipping live sing-box 1.14+ gRPC smoke test (installed={}, supported={})", info.installed, info.supported);
+            return;
+        }
+
+        let api_port = find_free_loopback_port(19191, &[]);
+        let mixed_port = find_free_loopback_port(19291, &[api_port]);
+        let work_dir = std::env::temp_dir().join(format!("mio-grpc-smoke-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&work_dir);
+        std::fs::create_dir_all(&work_dir).unwrap();
+
+        let runtime_json = serde_json::json!({
+            "log": { "level": "info" },
+            "inbounds": [
+                { "type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": mixed_port }
+            ],
+            "outbounds": [
+                { "type": "direct", "tag": "direct-a" },
+                { "type": "direct", "tag": "direct-b" },
+                { "type": "selector", "tag": "Proxy", "outbounds": ["direct-a", "direct-b"] }
+            ],
+            "services": [
+                {
+                    "type": "api",
+                    "tag": "mio-test-api",
+                    "listen": "127.0.0.1",
+                    "listen_port": api_port
+                }
+            ],
+            "experimental": {
+                "clash_api": {
+                    "external_controller": "",
+                    "default_mode": "rule"
+                }
+            }
+        })
+        .to_string();
+
+        start_core(StartSingBoxRequest {
+            bin_path: info.path.clone(),
+            data_dir: work_dir.to_string_lossy().into_owned(),
+            runtime_json,
+            api_host: "127.0.0.1".to_string(),
+            api_port,
+            api_secret: String::new(),
+            log_level: "info".to_string(),
+            tun_enabled: false,
+        })
+        .expect("sing-box 1.14+ should start with native gRPC api service");
+
+        // Give SubscribeGroups + SubscribeClashMode a brief moment to deliver initial snapshot
+        for _ in 0..20 {
+            if !get_groups().unwrap_or_default().is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        let groups = get_groups().expect("get_groups");
+        let proxy_grp = groups.iter().find(|g| g.name == "Proxy").expect("Proxy group present");
+        assert_eq!(proxy_grp.items.len(), 2);
+
+        let mode_before = get_clash_mode().expect("get_clash_mode");
+        assert_eq!(mode_before.current_mode, "rule");
+
+        set_clash_mode("global").expect("set_clash_mode");
+        assert_eq!(get_clash_mode().unwrap().current_mode, "global");
+
+        select_outbound("Proxy", "direct-b").expect("select_outbound");
+        let mut saw_direct_b = false;
+        for _ in 0..30 {
+            let groups_after = get_groups().expect("get_groups after select");
+            if let Some(proxy_after) = groups_after.iter().find(|g| g.name == "Proxy")
+                && proxy_after.now == "direct-b"
+            {
+                saw_direct_b = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(saw_direct_b, "SubscribeGroups should push direct-b after select_outbound");
+
+        let poll = poll_core_state(0).expect("poll_core_state");
+        assert!(poll.running);
+        assert!(poll.pid > 0);
+
+        let stopped = stop_core().expect("stop_core");
+        assert!(stopped);
+        let _ = std::fs::remove_dir_all(&work_dir);
+    }
+}

@@ -1,0 +1,275 @@
+export type NavTab = "dashboard" | "groups" | "profiles" | "connections" | "logs" | "settings";
+
+export type ThemeMode = "system" | "light" | "dark";
+export type WindowBackdropMode = "window" | "hud" | "none";
+export type AccentColor = "blue" | "graphite" | "purple" | "orange" | "green";
+export type LanguageCode = "zh-CN" | "en";
+export type ServiceStatus = "stopped" | "starting" | "running" | "stopping";
+export type LogLevel = "trace" | "debug" | "info" | "warn" | "error" | "fatal" | "panic";
+export type LogSource = "core" | "app";
+export type LogSourceFilter = "all" | "core" | "app";
+export type KernelChannel = "stable" | "prerelease";
+export type OutboundMode = string;
+export type ProxyScope = "local" | "lan";
+export type ConnectionFilter = "all" | "active" | "closed";
+export type ProfileType = "local" | "remote";
+export type ConfigFormat = "json" | "yaml";
+
+export interface AppPreferences {
+  language: LanguageCode;
+  theme: ThemeMode;
+  windowBackdrop: WindowBackdropMode;
+  accentColor: AccentColor;
+  launchAtStartup: boolean;
+  silentStart: boolean;
+  minimizeToTray: boolean;
+  autoConnect: boolean;
+  coreLogLevel: LogLevel;
+  mixedPort: number;
+  allowLan: boolean;
+  systemProxyEnabled: boolean;
+  tunEnabled: boolean;
+  outboundMode: OutboundMode;
+  autoDisconnectOnSwitch: boolean;
+  useProxyForRemoteUpdates: boolean;
+  selectedProfileId: string | null;
+  kernelChannel: KernelChannel;
+  downloadMirror: string;
+  subscriptionUserAgent: string;
+  autoCheckAppUpdate: boolean;
+}
+
+export interface ProfileRuntimeOverrides {
+  mixedPort: number;
+  allowLan: boolean;
+  coreLogLevel: LogLevel;
+}
+
+export interface ProfileItem {
+  id: string;
+  name: string;
+  type: ProfileType;
+  url?: string;
+  autoUpdate?: boolean;
+  autoUpdateIntervalMinutes?: number;
+  runtimeOverrides?: ProfileRuntimeOverrides;
+  createdAt: string;
+  updatedAt: string;
+  fileName: string;
+}
+
+export interface KernelInfo {
+  installed: boolean;
+  version: string;
+  path: string;
+  source: "managed" | "system" | "none";
+  supported?: boolean;
+  versionError?: string | null;
+}
+
+export interface OutboundNode {
+  name: string;
+  type: string;
+  udp: boolean;
+  delay: number; // -1 untested, 0 timeout/error, >0 ms
+  testing?: boolean;
+}
+
+export interface OutboundGroup {
+  name: string;
+  type: string;
+  now: string;
+  selectable: boolean;
+  nodes: OutboundNode[];
+  expanded: boolean;
+  testing?: boolean;
+}
+
+export interface ConnectionMetadata {
+  network: string;
+  type: string;
+  sourceIP: string;
+  destinationIP: string;
+  sourcePort: string;
+  destinationPort: string;
+  host: string;
+  dnsMode: string;
+  processPath: string;
+}
+
+export interface ConnectionItem {
+  id: string;
+  metadata: ConnectionMetadata;
+  upload: number;
+  download: number;
+  start: string;
+  chains: string[];
+  rule: string;
+  rulePayload: string;
+  active: boolean;
+  closedAt?: string;
+}
+
+export interface LogEntry {
+  id: number;
+  timestamp: string;
+  level: LogLevel;
+  message: string;
+  source: LogSource;
+}
+
+export interface ConnectivityResult {
+  id: string;
+  labelKey: string;
+  url: string;
+  latencyMs: number | null;
+  testing: boolean;
+}
+
+export interface ToastItem {
+  id: number;
+  kind: "info" | "success" | "warning" | "error";
+  title: string;
+  message: string;
+}
+
+export interface TrafficStats {
+  uploadSpeed: number;
+  downloadSpeed: number;
+  uploadTotal: number;
+  downloadTotal: number;
+  memoryBytes: number;
+  goroutines: number;
+  uploadHistory: number[];
+  downloadHistory: number[];
+}
+
+export interface InboundOutboundSummary {
+  inboundCount: number;
+  outboundCount: number;
+}
+
+export interface BackupPayload {
+  version: number;
+  exportedAt: string;
+  preferences: AppPreferences;
+  profiles: Array<ProfileItem & { content: string }>;
+}
+
+export interface PrivilegeStatus {
+  isElevated: boolean;
+  platform: string;
+  arch: string;
+  canUseTun: boolean;
+  supportsUacRelaunch: boolean;
+}
+
+export interface CoreStatePoll {
+  running: boolean;
+  pid: number;
+  uptimeSecs: number;
+  unexpectedExit: string | null;
+  uploadSpeed: number;
+  downloadSpeed: number;
+  uploadTotal: number;
+  downloadTotal: number;
+  memoryBytes: number;
+  goroutines: number;
+  connectionsJson: string | null;
+  newLogs: Array<{
+    id: number;
+    timestamp: string;
+    level: string;
+    message: string;
+  }>;
+}
+
+export interface ProfileInspectSummary {
+  valid: boolean;
+  error?: string;
+  inboundCount: number;
+  outboundCount: number;
+  mixedPort: number;
+  allowLan: boolean;
+  coreLogLevel: LogLevel;
+}
+
+export interface PreparedRuntime {
+  runtimeContent: string;
+  apiHost: string;
+  apiPort: number;
+  apiSecret: string;
+  mixedPort: number;
+  inboundCount: number;
+  outboundCount: number;
+}
+
+export interface AppBrandConfig {
+  appName: string;
+  appId: string;
+  appSlug: string;
+  version: string;
+  kernelName: string;
+  configFormat: ConfigFormat;
+  defaultAccent: AccentColor;
+  defaultMixedPort: number;
+  defaultApiPort: number;
+  defaultSubscriptionUa: string;
+  minKernelLabel?: string;
+  githubUrl: string;
+  subtitleZh: string;
+  subtitleEn: string;
+}
+
+export interface ProxyCoreAdapter {
+  sampleProfileContent(): string;
+  formatProfileContent(raw: string): string;
+  inspectProfile(raw: string): Promise<ProfileInspectSummary>;
+  prepareRuntimeConfig(rawContent: string, prefs: AppPreferences): Promise<PreparedRuntime>;
+
+  getPrivilegeStatus(): PrivilegeStatus;
+  relaunchElevated(): Promise<boolean>;
+  openDirectory(path: string): Promise<void>;
+  trimWorkingSet(): boolean;
+
+  getSystemProxy(): Promise<{ enabled: boolean; server: string }>;
+  setSystemProxy(enabled: boolean, port: number): Promise<void>;
+  cleanupStaleSystemProxy(expectedPort: number): Promise<boolean>;
+  openProxyTerminal(port: number, title: string): Promise<void>;
+
+  detectKernel(dataDir: string): Promise<KernelInfo>;
+  checkConfig(binPath: string, dataDir: string, content: string): Promise<{ ok: boolean; message: string }>;
+  installLatestKernel(dataDir: string, channel: KernelChannel, mirror: string): Promise<KernelInfo>;
+  installCustomKernelPath(dataDir: string, sourcePath: string): Promise<KernelInfo>;
+  writeBinaryChunk(filePath: string, base64Data: string, append: boolean): Promise<void>;
+  installCustomKernelStaged(dataDir: string, stagedPath: string, originalName: string): Promise<KernelInfo>;
+  uninstallKernel(dataDir: string): Promise<KernelInfo>;
+
+  startCore(params: {
+    binPath: string;
+    dataDir: string;
+    prepared: PreparedRuntime;
+    logLevel: LogLevel;
+    tunEnabled: boolean;
+  }): Promise<void>;
+  stopCore(): Promise<boolean>;
+  pollCoreState(afterLogId: number): CoreStatePoll;
+  setConnectionsActive(active: boolean): void;
+
+  fetchGroups(): Promise<OutboundGroup[]>;
+  selectOutbound(groupName: string, nodeName: string): Promise<void>;
+  testNodeDelay(tag: string, timeoutMs?: number): Promise<number>;
+  fetchModeConfig(): Promise<{ mode: string; modeList: string[] } | null>;
+  setOutboundMode(mode: string): Promise<void>;
+  closeConnection(id: string): Promise<void>;
+  closeAllConnections(): Promise<void>;
+
+  buildWebUiUrl(host: string, port: number, secret: string): string;
+
+  probeConnectivity(
+    targets: Array<{ id: string; url: string }>,
+    proxyPort?: number,
+    timeoutMs?: number,
+  ): Promise<Array<{ id: string; latencyMs: number | null }>>;
+  fetchUrlText(url: string, proxyPort?: number, timeoutMs?: number, userAgent?: string): Promise<string>;
+}

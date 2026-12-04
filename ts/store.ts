@@ -1,0 +1,1591 @@
+import fs from "fs/promises";
+import os from "os";
+import path from "path";
+import process from "process";
+import { Clipboard, Picker, batch, computed, effect, openUrl, setColorScheme, signal, type ImageAsset } from "nsh";
+import { AlertDialog } from "nsh/base";
+import { Application } from "nsh/desktop";
+import {
+  buildDefaultPreferences,
+  collectUniqueLeafTargets,
+  recalculateEffectiveDelays,
+  shouldRefreshRemoteProfile,
+} from "./config";
+import { DEFAULT_CONNECTIVITY_TARGETS, probeAllTargets } from "./connectivity";
+import { translate, type TranslationKey } from "./i18n";
+import { runNativeUpdaterPrompt } from "./updater";
+import type {
+  AppBrandConfig,
+  AppPreferences,
+  BackupPayload,
+  ConnectionItem,
+  ConnectivityResult,
+  InboundOutboundSummary,
+  KernelInfo,
+  LogEntry,
+  LogLevel,
+  LogSource,
+  NavTab,
+  OutboundGroup,
+  OutboundMode,
+  PreparedRuntime,
+  PrivilegeStatus,
+  ProfileItem,
+  ProfileRuntimeOverrides,
+  ProfileType,
+  ProxyCoreAdapter,
+  ServiceStatus,
+  ToastItem,
+  TrafficStats,
+} from "./types";
+
+const HISTORY_LEN = 48;
+const MAX_UI_LOGS = 1000;
+const VALID_LOG_LEVELS = new Set<LogLevel>(["trace", "debug", "info", "warn", "error", "fatal", "panic"]);
+
+function emptyHistory(): number[] {
+  return Array.from({ length: HISTORY_LEN }, () => 0);
+}
+
+function normalizeLogLevel(raw: string): LogLevel {
+  const lower = raw.toLowerCase() as LogLevel;
+  return VALID_LOG_LEVELS.has(lower) ? lower : "info";
+}
+
+function nowHms(): string {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  const step = 0x8000;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += step) {
+    const sub = bytes.subarray(i, Math.min(i + step, bytes.length));
+    parts.push(String.fromCharCode(...sub));
+  }
+  return btoa(parts.join(""));
+}
+
+const DEFAULT_BRAND: AppBrandConfig = {
+  appName: "MioBox",
+  appId: "com.mioproxy.miobox",
+  appSlug: "miobox",
+  version: "1.0.0",
+  kernelName: "sing-box",
+  configFormat: "json",
+  defaultAccent: "blue",
+  defaultMixedPort: 7890,
+  defaultApiPort: 9091,
+  defaultSubscriptionUa: "sing-box miobox",
+  minKernelLabel: "1.14.0",
+  githubUrl: "https://github.com/mio-proxy/miobox",
+  subtitleZh: "Mio Proxy · Apple 风格原生桌面客户端",
+  subtitleEn: "Native Apple HIG desktop client by Mio Proxy",
+};
+
+let activeBrand: AppBrandConfig = DEFAULT_BRAND;
+let activeAdapter: ProxyCoreAdapter | null = null;
+let activeAppIcon: ImageAsset | string = "";
+let activeTrayIcon: ImageAsset | string = "";
+
+export function getAppBrand(): AppBrandConfig {
+  return activeBrand;
+}
+
+export function getAppAssets(): { appIcon: ImageAsset | string; trayIcon: ImageAsset | string } {
+  return { appIcon: activeAppIcon, trayIcon: activeTrayIcon };
+}
+
+function requireAdapter(): ProxyCoreAdapter {
+  if (!activeAdapter) {
+    throw new Error("ProxyCoreAdapter has not been configured");
+  }
+  return activeAdapter;
+}
+
+export interface AppPaths {
+  root: string;
+  profilesDir: string;
+  binDir: string;
+  preferencesFile: string;
+  profilesIndexFile: string;
+}
+
+export function getAppPaths(): AppPaths {
+  let root = process.dataDir ?? "";
+  if (!root) {
+    const slug = activeBrand.appSlug || "miobox";
+    if (process.platform === "windows") {
+      const base = process.env.LOCALAPPDATA || process.env.USERPROFILE || ".";
+      root = path.join(base, slug);
+    } else if (process.platform === "macos") {
+      root = path.join(os.homedir(), "Library", "Application Support", slug);
+    } else {
+      root = path.join(os.homedir(), ".config", slug);
+    }
+  }
+  return {
+    root,
+    profilesDir: path.join(root, "profiles"),
+    binDir: path.join(root, "bin"),
+    preferencesFile: path.join(root, "preferences.json"),
+    profilesIndexFile: path.join(root, "profiles.json"),
+  };
+}
+
+export async function ensureAppDirs(): Promise<AppPaths> {
+  const p = getAppPaths();
+  try {
+    await fs.mkdir(p.root, { recursive: true });
+    await fs.mkdir(p.profilesDir, { recursive: true });
+    await fs.mkdir(p.binDir, { recursive: true });
+  } catch {
+    // Headless test runs may run without filesystem permissions
+  }
+  return p;
+}
+
+// Reactive State Signals
+export const activeTab = signal<NavTab>("dashboard");
+export const windowVisible = signal<boolean>(true);
+export const serviceStatus = signal<ServiceStatus>("stopped");
+export const uptimeSeconds = signal<number>(0);
+
+export const preferences = signal<AppPreferences>(buildDefaultPreferences(DEFAULT_BRAND));
+export const profiles = signal<ProfileItem[]>([]);
+export const kernelInfo = signal<KernelInfo>({
+  installed: false,
+  version: "",
+  path: "",
+  source: "none",
+  supported: true,
+  versionError: null,
+});
+export const kernelBusy = signal<boolean>(false);
+export const kernelBusyMessage = signal<string>("");
+
+export const trafficStats = signal<TrafficStats>({
+  uploadSpeed: 0,
+  downloadSpeed: 0,
+  uploadTotal: 0,
+  downloadTotal: 0,
+  memoryBytes: 0,
+  goroutines: 0,
+  uploadHistory: emptyHistory(),
+  downloadHistory: emptyHistory(),
+});
+
+export const ioSummary = signal<InboundOutboundSummary>({ inboundCount: 0, outboundCount: 0 });
+export const connectivityResults = signal<ConnectivityResult[]>(
+  DEFAULT_CONNECTIVITY_TARGETS.map((t) => ({ ...t })),
+);
+
+export const groups = signal<OutboundGroup[]>([]);
+export const connections = signal<ConnectionItem[]>([]);
+export const logs = signal<LogEntry[]>([]);
+export const toasts = signal<ToastItem[]>([]);
+export const privilegeStatus = signal<PrivilegeStatus>({
+  isElevated: false,
+  platform: process.platform,
+  arch: process.arch,
+  canUseTun: false,
+  supportsUacRelaunch: process.platform === "windows",
+});
+export const lastStartError = signal<string>("");
+export const availableModes = signal<string[]>(["rule", "global", "direct"]);
+
+export const selectedProfile = computed<ProfileItem | null>(() => {
+  const list = profiles();
+  const id = preferences().selectedProfileId;
+  return list.find((p) => p.id === id) ?? list[0] ?? null;
+});
+
+export const t = (key: TranslationKey, vars?: Record<string, string>): string => {
+  return translate(preferences().language, key, activeBrand, vars);
+};
+
+export function configureMioApp(opts: {
+  brand: AppBrandConfig;
+  adapter: ProxyCoreAdapter;
+  appIcon: ImageAsset | string;
+  trayIcon: ImageAsset | string;
+}): void {
+  activeBrand = opts.brand;
+  activeAdapter = opts.adapter;
+  activeAppIcon = opts.appIcon;
+  activeTrayIcon = opts.trayIcon;
+  preferences.set(buildDefaultPreferences(opts.brand));
+  privilegeStatus.set(opts.adapter.getPrivilegeStatus());
+}
+
+let toastSeq = 1;
+let uiLogSeq = 1;
+let lastCoreLogId = 0;
+let lastConnectionsRaw: string | null = null;
+let activeRuntimeEndpoint: PreparedRuntime | null = null;
+let uptimeBaselineSecs: number | null = null;
+let pollTimer: ReturnType<typeof setInterval> | null = null;
+let autoUpdateTimer: ReturnType<typeof setInterval> | null = null;
+let trayTrimTimer: ReturnType<typeof setTimeout> | null = null;
+let initialized = false;
+let connectionsSyncWired = false;
+
+export function appendLogsBatch(
+  entries: Array<{ timestamp?: string; level: string; message: string; source: LogSource }>,
+): void {
+  if (entries.length === 0) return;
+  const mapped: LogEntry[] = entries.map((e) => ({
+    id: uiLogSeq++,
+    timestamp: e.timestamp || nowHms(),
+    level: normalizeLogLevel(e.level),
+    message: e.message,
+    source: e.source,
+  }));
+  logs.update((prev) => {
+    const next = [...prev, ...mapped];
+    return next.length > MAX_UI_LOGS ? next.slice(next.length - MAX_UI_LOGS) : next;
+  });
+}
+
+export function appendAppLog(level: LogLevel, message: string): void {
+  appendLogsBatch([{ timestamp: nowHms(), level, message, source: "app" }]);
+}
+
+export function addToast(kind: ToastItem["kind"], title: string, message = ""): void {
+  const id = toastSeq++;
+  toasts.update((prev) => [...prev.slice(-3), { id, kind, title, message }]);
+  setTimeout(() => {
+    toasts.update((prev) => prev.filter((item) => item.id !== id));
+  }, 4200);
+}
+
+export function dismissToast(id: number): void {
+  toasts.update((prev) => prev.filter((item) => item.id !== id));
+}
+
+function stopCorePolling(): void {
+  if (pollTimer !== null) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+}
+
+function pollOnce(): void {
+  if (serviceStatus() !== "running" || !activeAdapter) return;
+  try {
+    const snap = activeAdapter.pollCoreState(lastCoreLogId);
+    if (snap.newLogs.length > 0) {
+      lastCoreLogId = snap.newLogs[snap.newLogs.length - 1]!.id;
+      appendLogsBatch(
+        snap.newLogs.map((l) => ({
+          timestamp: l.timestamp,
+          level: l.level,
+          message: l.message,
+          source: "core" as const,
+        })),
+      );
+    }
+
+    if (snap.unexpectedExit) {
+      groupTestSession++;
+      testingNodeRefCounts.clear();
+      inFlightNodeTests.clear();
+      uptimeBaselineSecs = null;
+      activeRuntimeEndpoint = null;
+      stopCorePolling();
+      batch(() => {
+        serviceStatus.set("stopped");
+        uptimeSeconds.set(0);
+      });
+      if (preferences().systemProxyEnabled) {
+        activeAdapter.setSystemProxy(false, preferences().mixedPort).catch(() => undefined);
+      }
+      appendAppLog("error", `${t("startFailed")}: ${snap.unexpectedExit}`);
+      addToast("error", t("startFailed"), snap.unexpectedExit);
+      return;
+    }
+
+    if (uptimeBaselineSecs === null) {
+      uptimeBaselineSecs = snap.uptimeSecs;
+    }
+    const nextUptime = Math.max(0, snap.uptimeSecs - uptimeBaselineSecs);
+    if (nextUptime !== uptimeSeconds()) {
+      uptimeSeconds.set(nextUptime);
+    }
+
+    trafficStats.update((prev) => ({
+      ...prev,
+      uploadSpeed: snap.uploadSpeed >= 0 ? snap.uploadSpeed : prev.uploadSpeed,
+      downloadSpeed: snap.downloadSpeed >= 0 ? snap.downloadSpeed : prev.downloadSpeed,
+      uploadTotal: snap.uploadTotal >= 0 ? snap.uploadTotal : prev.uploadTotal,
+      downloadTotal: snap.downloadTotal >= 0 ? snap.downloadTotal : prev.downloadTotal,
+      memoryBytes: snap.memoryBytes,
+      goroutines: snap.goroutines,
+      uploadHistory:
+        snap.uploadSpeed >= 0 ? [...prev.uploadHistory.slice(1), snap.uploadSpeed] : prev.uploadHistory,
+      downloadHistory:
+        snap.downloadSpeed >= 0
+          ? [...prev.downloadHistory.slice(1), snap.downloadSpeed]
+          : prev.downloadHistory,
+    }));
+
+    if (
+      activeTab() === "connections" &&
+      snap.connectionsJson &&
+      snap.connectionsJson !== lastConnectionsRaw
+    ) {
+      lastConnectionsRaw = snap.connectionsJson;
+      try {
+        const parsed = JSON.parse(snap.connectionsJson) as { connections?: ConnectionItem[] };
+        if (Array.isArray(parsed.connections)) {
+          connections.set(
+            parsed.connections.map((c) => ({
+              ...c,
+              active: c.active ?? true,
+              chains: Array.isArray(c.chains) ? c.chains : [],
+              metadata: {
+                network: c.metadata?.network ?? "tcp",
+                type: c.metadata?.type ?? "",
+                sourceIP: c.metadata?.sourceIP ?? "",
+                destinationIP: c.metadata?.destinationIP ?? "",
+                sourcePort: String(c.metadata?.sourcePort ?? ""),
+                destinationPort: String(c.metadata?.destinationPort ?? ""),
+                host: c.metadata?.host ?? "",
+                dnsMode: c.metadata?.dnsMode ?? "",
+                processPath: c.metadata?.processPath ?? "",
+              },
+            })),
+          );
+        }
+      } catch {
+        // Ignore malformed snapshot frame
+      }
+    }
+  } catch {
+    // Ignore transient poll error
+  }
+}
+
+function startCorePolling(): void {
+  stopCorePolling();
+  pollTimer = setInterval(pollOnce, 500);
+}
+
+function startAutoUpdateTimer(): void {
+  stopAutoUpdateTimer();
+  autoUpdateTimer = setInterval(() => {
+    if (!windowVisible()) return;
+    void refreshDueRemoteProfiles();
+  }, 60_000);
+}
+
+function stopAutoUpdateTimer(): void {
+  if (autoUpdateTimer !== null) {
+    clearInterval(autoUpdateTimer);
+    autoUpdateTimer = null;
+  }
+}
+
+export function onWindowVisibilityChanged(visible: boolean): void {
+  if (trayTrimTimer !== null) {
+    clearTimeout(trayTrimTimer);
+    trayTrimTimer = null;
+  }
+
+  if (!visible) {
+    stopCorePolling();
+    stopAutoUpdateTimer();
+    trayTrimTimer = setTimeout(() => {
+      trayTrimTimer = null;
+      if (!windowVisible()) {
+        activeAdapter?.trimWorkingSet();
+      }
+    }, 350);
+  } else {
+    if (serviceStatus() === "running") {
+      pollOnce();
+      startCorePolling();
+    }
+    startAutoUpdateTimer();
+  }
+}
+
+async function persistPreferences(): Promise<void> {
+  const paths = await ensureAppDirs();
+  await fs.writeFile(paths.preferencesFile, JSON.stringify(preferences(), null, 2)).catch(() => undefined);
+}
+
+async function persistProfilesIndex(): Promise<void> {
+  const paths = await ensureAppDirs();
+  await fs.writeFile(paths.profilesIndexFile, JSON.stringify(profiles(), null, 2)).catch(() => undefined);
+}
+
+export async function readProfileContent(profile: ProfileItem | null): Promise<string> {
+  const sample = activeAdapter?.sampleProfileContent() ?? "{}";
+  if (!profile) return "";
+  try {
+    const paths = await ensureAppDirs();
+    const fullPath = path.join(paths.profilesDir, profile.fileName);
+    if (!(await fs.exists(fullPath))) return sample;
+    return await fs.readFile(fullPath, "utf8");
+  } catch {
+    return sample;
+  }
+}
+
+async function refreshSummaryFromSelectedProfile(): Promise<void> {
+  const prof = selectedProfile();
+  if (!prof || !activeAdapter) {
+    ioSummary.set({ inboundCount: 0, outboundCount: 0 });
+    return;
+  }
+  try {
+    const raw = await readProfileContent(prof);
+    const info = await activeAdapter.inspectProfile(raw);
+    ioSummary.set({ inboundCount: info.inboundCount, outboundCount: info.outboundCount });
+  } catch {
+    ioSummary.set({ inboundCount: 0, outboundCount: 0 });
+  }
+}
+
+export async function initializeApp(): Promise<void> {
+  if (initialized) return;
+  initialized = true;
+
+  const adapter = requireAdapter();
+  const paths = await ensureAppDirs();
+  const defaults = buildDefaultPreferences(activeBrand);
+
+  // Wire P1-1 connection tracking pause/resume reactively
+  if (!connectionsSyncWired) {
+    connectionsSyncWired = true;
+    effect(() => {
+      const shouldStream =
+        serviceStatus() === "running" && activeTab() === "connections" && windowVisible();
+      adapter.setConnectionsActive(shouldStream);
+    });
+  }
+
+  // Load preferences
+  try {
+    if (await fs.exists(paths.preferencesFile)) {
+      const raw = await fs.readFile(paths.preferencesFile, "utf8");
+      const loaded = JSON.parse(raw) as Partial<AppPreferences> & { windowBackdrop?: string };
+      const sanitizedBackdrop =
+        loaded.windowBackdrop === "window" || loaded.windowBackdrop === "hud" || loaded.windowBackdrop === "none"
+          ? loaded.windowBackdrop
+          : defaults.windowBackdrop;
+      preferences.set({ ...defaults, ...loaded, windowBackdrop: sanitizedBackdrop });
+    } else {
+      preferences.set(defaults);
+    }
+  } catch {
+    preferences.set(defaults);
+  }
+  privilegeStatus.set(adapter.getPrivilegeStatus());
+  setColorScheme(preferences().theme);
+
+  // P1-3: Clean up stale OS system proxy left from previous ungraceful shutdown
+  try {
+    const cleaned = await adapter.cleanupStaleSystemProxy(preferences().mixedPort);
+    if (cleaned) {
+      appendAppLog("warn", t("appStartupStaleProxyCleaned"));
+    }
+  } catch {
+    // Ignore probe errors
+  }
+
+  // Load profiles list
+  try {
+    if (await fs.exists(paths.profilesIndexFile)) {
+      const raw = await fs.readFile(paths.profilesIndexFile, "utf8");
+      const parsed = JSON.parse(raw) as ProfileItem[];
+      if (Array.isArray(parsed)) {
+        profiles.set(parsed);
+      }
+    }
+  } catch {
+    profiles.set([]);
+  }
+
+  // Create default sample profile when empty
+  const ext = activeBrand.configFormat === "yaml" ? "yaml" : "json";
+  if (profiles().length === 0) {
+    const now = new Date().toISOString();
+    const sampleId = "default-profile";
+    const sampleFile = `default-profile.${ext}`;
+    const sampleBody = adapter.sampleProfileContent();
+    await fs.writeFile(path.join(paths.profilesDir, sampleFile), sampleBody).catch(() => undefined);
+    const item: ProfileItem = {
+      id: sampleId,
+      name: preferences().language === "en" ? "Default Sample" : "默认示例配置",
+      type: "local",
+      createdAt: now,
+      updatedAt: now,
+      fileName: sampleFile,
+    };
+    profiles.set([item]);
+    preferences.update((p) => ({ ...p, selectedProfileId: sampleId }));
+    await persistProfilesIndex();
+    await persistPreferences();
+  } else if (!selectedProfile()) {
+    preferences.update((p) => ({ ...p, selectedProfileId: profiles()[0]?.id ?? null }));
+    await persistPreferences();
+  }
+
+  const activeProf = selectedProfile();
+  if (activeProf) {
+    const overrides = await loadOrInitProfileOverrides(activeProf);
+    preferences.update((p) => ({
+      ...p,
+      mixedPort: overrides.mixedPort,
+      allowLan: overrides.allowLan,
+      coreLogLevel: overrides.coreLogLevel,
+    }));
+  }
+
+  if (preferences().silentStart) {
+    windowVisible.set(false);
+  }
+
+  const info = await adapter.detectKernel(paths.root);
+  kernelInfo.set(info);
+  if (info.installed && info.supported === false && info.versionError) {
+    appendAppLog("warn", info.versionError);
+  }
+  await refreshSummaryFromSelectedProfile();
+  startAutoUpdateTimer();
+
+  if (preferences().autoConnect && info.installed && info.supported !== false && selectedProfile()) {
+    void startService();
+  }
+
+  // P2: Optional quiet startup check via NSH native updater
+  if (preferences().autoCheckAppUpdate) {
+    setTimeout(() => {
+      void checkAppUpdate(true);
+    }, 2500);
+  }
+}
+
+export async function shutdownCleanup(): Promise<void> {
+  uptimeBaselineSecs = null;
+  activeRuntimeEndpoint = null;
+  stopCorePolling();
+  stopAutoUpdateTimer();
+  if (activeAdapter) {
+    if (serviceStatus() === "running") {
+      await activeAdapter.stopCore().catch(() => undefined);
+    }
+    if (preferences().systemProxyEnabled) {
+      await activeAdapter.setSystemProxy(false, preferences().mixedPort).catch(() => undefined);
+    }
+  }
+}
+
+export async function startService(): Promise<boolean> {
+  const adapter = requireAdapter();
+  const status = serviceStatus();
+  if (status === "starting" || status === "running" || status === "stopping") return false;
+
+  const paths = await ensureAppDirs();
+  lastStartError.set("");
+  const kernel = await adapter.detectKernel(paths.root);
+  kernelInfo.set(kernel);
+
+  if (!kernel.installed) {
+    const missingMsg = t("kernelMissing");
+    lastStartError.set(missingMsg);
+    appendAppLog("warn", missingMsg);
+    addToast("warning", missingMsg, t("settingsSectionKernel"));
+    return false;
+  }
+
+  // P0/P1 KernelVersionGuard check
+  if (kernel.supported === false) {
+    const errMsg =
+      kernel.versionError ||
+      t("kernelUnsupported", { min: activeBrand.minKernelLabel ?? "1.14.0" });
+    lastStartError.set(errMsg);
+    appendAppLog("error", errMsg);
+    addToast("error", t("startFailed"), errMsg);
+    return false;
+  }
+
+  const prof = selectedProfile();
+  if (!prof) {
+    const noneMsg = t("profileNoMatch");
+    lastStartError.set(noneMsg);
+    addToast("warning", t("profileNone"), noneMsg);
+    return false;
+  }
+
+  serviceStatus.set("starting");
+  appendAppLog("info", `Starting ${activeBrand.kernelName} (${prof.name})...`);
+  try {
+    const needsRefresh = shouldRefreshRemoteProfile(prof);
+    if (needsRefresh && !preferences().useProxyForRemoteUpdates) {
+      try {
+        await syncRemoteProfile(prof.id, { silent: true, forceProxy: false, skipRestart: true });
+      } catch (syncErr) {
+        const msg = syncErr instanceof Error ? syncErr.message : String(syncErr);
+        appendAppLog("warn", `${t("profilesAutoUpdateFailed")}: ${msg}`);
+        addToast("warning", t("profilesAutoUpdateFailed"), msg);
+      }
+    }
+
+    const latestProf = selectedProfile() ?? prof;
+    const content = await readProfileContent(latestProf);
+    const prepared = await adapter.prepareRuntimeConfig(content, preferences());
+    lastCoreLogId = 0;
+    lastConnectionsRaw = null;
+    activeRuntimeEndpoint = prepared;
+
+    await adapter.startCore({
+      binPath: kernel.path,
+      dataDir: paths.root,
+      prepared,
+      logLevel: preferences().coreLogLevel,
+      tunEnabled: preferences().tunEnabled,
+    });
+
+    uptimeBaselineSecs = null;
+    uptimeSeconds.set(0);
+    ioSummary.set({ inboundCount: prepared.inboundCount, outboundCount: prepared.outboundCount });
+    serviceStatus.set("running");
+    if (windowVisible()) {
+      startCorePolling();
+    }
+    appendAppLog(
+      "info",
+      `${activeBrand.kernelName} ready (API ${prepared.apiHost}:${prepared.apiPort}, mixed ${prepared.mixedPort})`,
+    );
+
+    if (preferences().systemProxyEnabled) {
+      try {
+        await adapter.setSystemProxy(true, preferences().mixedPort);
+      } catch (proxyErr) {
+        const msg = proxyErr instanceof Error ? proxyErr.message : String(proxyErr);
+        preferences.update((p) => ({ ...p, systemProxyEnabled: false }));
+        await persistPreferences();
+        addToast("error", t("switchSystemProxy"), msg);
+      }
+    }
+
+    const modeCfg = await adapter.fetchModeConfig();
+    if (modeCfg?.modeList.length) {
+      availableModes.set(modeCfg.modeList);
+    }
+    if (modeCfg?.mode && modeCfg.mode !== preferences().outboundMode) {
+      preferences.update((p) => ({ ...p, outboundMode: modeCfg.mode }));
+      await persistPreferences();
+    }
+
+    await refreshGroups();
+    setTimeout(() => {
+      if (serviceStatus() === "running") {
+        void testConnectivityAll();
+      }
+    }, 450);
+
+    if (needsRefresh && preferences().useProxyForRemoteUpdates) {
+      const targetId = latestProf.id;
+      setTimeout(() => {
+        if (serviceStatus() === "running" && selectedProfile()?.id === targetId) {
+          void syncRemoteProfile(targetId, { silent: true, forceProxy: true }).catch(() => undefined);
+        }
+      }, 800);
+    }
+
+    return true;
+  } catch (err) {
+    uptimeBaselineSecs = null;
+    activeRuntimeEndpoint = null;
+    stopCorePolling();
+    uptimeSeconds.set(0);
+    serviceStatus.set("stopped");
+    const msg = err instanceof Error ? err.message : String(err);
+    lastStartError.set(msg);
+    if (msg.startsWith("ELEVATION_REQUIRED")) {
+      appendAppLog("warn", "TUN mode requires Administrator elevation");
+      void promptElevationForTun();
+      return false;
+    }
+    appendAppLog("error", `${t("startFailed")}: ${msg}`);
+    addToast("error", t("startFailed"), msg);
+    return false;
+  }
+}
+
+export async function stopService(): Promise<void> {
+  const adapter = requireAdapter();
+  const status = serviceStatus();
+  if (status === "stopped" || status === "stopping") return;
+  serviceStatus.set("stopping");
+  groupTestSession++;
+  testingNodeRefCounts.clear();
+  inFlightNodeTests.clear();
+  uptimeBaselineSecs = null;
+  stopCorePolling();
+  try {
+    await adapter.stopCore();
+    if (preferences().systemProxyEnabled) {
+      await adapter.setSystemProxy(false, preferences().mixedPort).catch(() => undefined);
+    }
+    appendAppLog("info", `${activeBrand.kernelName} stopped`);
+  } finally {
+    activeRuntimeEndpoint = null;
+    batch(() => {
+      serviceStatus.set("stopped");
+      uptimeSeconds.set(0);
+      availableModes.set(["rule", "global", "direct"]);
+      groups.set([]);
+      connections.set([]);
+      trafficStats.update((prev) => ({
+        ...prev,
+        uploadSpeed: 0,
+        downloadSpeed: 0,
+        uploadTotal: 0,
+        downloadTotal: 0,
+        memoryBytes: 0,
+        goroutines: 0,
+        uploadHistory: emptyHistory(),
+        downloadHistory: emptyHistory(),
+      }));
+      connectivityResults.set(DEFAULT_CONNECTIVITY_TARGETS.map((item) => ({ ...item })));
+    });
+  }
+}
+
+export async function toggleService(): Promise<void> {
+  if (serviceStatus() === "running" || serviceStatus() === "starting") {
+    await stopService();
+  } else {
+    await startService();
+  }
+}
+
+async function restartIfRunning(): Promise<void> {
+  if (serviceStatus() === "running") {
+    await stopService();
+    await startService();
+  }
+}
+
+export async function updatePreferences(
+  patch: Partial<AppPreferences>,
+  options?: { restartCore?: boolean },
+): Promise<void> {
+  const adapter = requireAdapter();
+  const prev = preferences();
+  const next = { ...prev, ...patch };
+  preferences.set(next);
+
+  if (patch.theme && patch.theme !== prev.theme) {
+    setColorScheme(patch.theme);
+  }
+  if (typeof patch.launchAtStartup === "boolean" && patch.launchAtStartup !== prev.launchAtStartup) {
+    Application.setLaunchAtLogin(patch.launchAtStartup).catch((err: unknown) => {
+      addToast("warning", t("generalLaunchAtStartup"), err instanceof Error ? err.message : String(err));
+    });
+  }
+
+  await persistPreferences();
+
+  if (
+    patch.mixedPort !== undefined ||
+    patch.allowLan !== undefined ||
+    patch.coreLogLevel !== undefined
+  ) {
+    const active = selectedProfile();
+    if (active) {
+      const nextOverrides: ProfileRuntimeOverrides = {
+        mixedPort: next.mixedPort,
+        allowLan: next.allowLan,
+        coreLogLevel: next.coreLogLevel,
+      };
+      profiles.update((list) =>
+        list.map((p) => (p.id === active.id ? { ...p, runtimeOverrides: nextOverrides } : p)),
+      );
+      await persistProfilesIndex();
+    }
+  }
+
+  if (typeof patch.systemProxyEnabled === "boolean" || typeof patch.mixedPort === "number") {
+    if (serviceStatus() === "running") {
+      try {
+        await adapter.setSystemProxy(next.systemProxyEnabled, next.mixedPort);
+      } catch (proxyErr) {
+        const msg = proxyErr instanceof Error ? proxyErr.message : String(proxyErr);
+        preferences.set(prev);
+        await persistPreferences();
+        addToast("error", t("switchSystemProxy"), msg);
+        return;
+      }
+    }
+  }
+
+  if (patch.outboundMode && patch.outboundMode !== prev.outboundMode && serviceStatus() === "running") {
+    try {
+      await adapter.setOutboundMode(patch.outboundMode);
+    } catch {
+      await restartIfRunning();
+    }
+  }
+
+  if (options?.restartCore && serviceStatus() === "running") {
+    if (patch.tunEnabled !== undefined) {
+      await stopService();
+      const ok = await startService();
+      if (!ok) {
+        preferences.set(prev);
+        await persistPreferences();
+        await startService();
+      }
+      return;
+    }
+    await restartIfRunning();
+  }
+}
+
+export async function relaunchAsAdmin(): Promise<void> {
+  const adapter = requireAdapter();
+  try {
+    const launched = await adapter.relaunchElevated();
+    if (!launched) {
+      addToast("info", t("privilegeRelaunchCancelled"));
+      return;
+    }
+    await shutdownCleanup();
+    process.exit(0);
+  } catch (err) {
+    addToast("error", t("privilegeRelaunchAdmin"), err instanceof Error ? err.message : String(err));
+  }
+}
+
+export async function promptElevationForTun(): Promise<void> {
+  const adapter = requireAdapter();
+  const priv = adapter.getPrivilegeStatus();
+  privilegeStatus.set(priv);
+  if (priv.isElevated) return;
+
+  if (!priv.supportsUacRelaunch) {
+    addToast("warning", t("switchTun"), t("tunWarning"));
+    return;
+  }
+
+  const res = await AlertDialog.show({
+    title: t("privilegeTunRequiredTitle"),
+    description: t("privilegeTunRequiredDesc"),
+    actions: [
+      { id: "cancel", label: t("cancel"), role: "cancel" },
+      { id: "relaunch", label: t("privilegeRelaunchAdmin"), role: "default" },
+    ],
+  });
+  if (res.action === "relaunch") {
+    preferences.update((p) => ({ ...p, tunEnabled: true }));
+    await persistPreferences();
+    await relaunchAsAdmin();
+  }
+}
+
+export async function requestTunToggle(checked: boolean): Promise<void> {
+  const adapter = requireAdapter();
+  const priv = adapter.getPrivilegeStatus();
+  privilegeStatus.set(priv);
+  if (checked && !priv.isElevated) {
+    await promptElevationForTun();
+    return;
+  }
+  await updatePreferences({ tunEnabled: checked }, { restartCore: true });
+}
+
+export async function openDataDirectory(): Promise<void> {
+  const adapter = requireAdapter();
+  const paths = await ensureAppDirs();
+  await adapter.openDirectory(paths.root);
+}
+
+async function loadOrInitProfileOverrides(profile: ProfileItem): Promise<ProfileRuntimeOverrides> {
+  if (profile.runtimeOverrides) {
+    return profile.runtimeOverrides;
+  }
+  let defaults: ProfileRuntimeOverrides = {
+    mixedPort: activeBrand.defaultMixedPort,
+    allowLan: false,
+    coreLogLevel: "info",
+  };
+  if (activeAdapter) {
+    try {
+      const content = await readProfileContent(profile);
+      const inspected = await activeAdapter.inspectProfile(content);
+      if (inspected.valid) {
+        defaults = {
+          mixedPort: inspected.mixedPort,
+          allowLan: inspected.allowLan,
+          coreLogLevel: inspected.coreLogLevel,
+        };
+      }
+    } catch {
+      // Keep base defaults on malformed profile
+    }
+  }
+  profiles.update((list) =>
+    list.map((p) => (p.id === profile.id ? { ...p, runtimeOverrides: defaults } : p)),
+  );
+  await persistProfilesIndex();
+  return defaults;
+}
+
+export async function resetRuntimeOverrides(): Promise<void> {
+  const prof = selectedProfile();
+  let defaults: ProfileRuntimeOverrides = {
+    mixedPort: activeBrand.defaultMixedPort,
+    allowLan: false,
+    coreLogLevel: "info",
+  };
+  if (prof && activeAdapter) {
+    try {
+      const content = await readProfileContent(prof);
+      const inspected = await activeAdapter.inspectProfile(content);
+      if (inspected.valid) {
+        defaults = {
+          mixedPort: inspected.mixedPort,
+          allowLan: inspected.allowLan,
+          coreLogLevel: inspected.coreLogLevel,
+        };
+      }
+    } catch {
+      // Keep base defaults
+    }
+    profiles.update((list) =>
+      list.map((p) => (p.id === prof.id ? { ...p, runtimeOverrides: defaults } : p)),
+    );
+    await persistProfilesIndex();
+  }
+  await updatePreferences(defaults, { restartCore: true });
+  addToast("success", t("resetOverrides"), t("actionSuccess"));
+}
+
+export async function selectProfile(id: string): Promise<void> {
+  const prof = profiles().find((p) => p.id === id);
+  if (!prof) return;
+  lastStartError.set("");
+  const overrides = await loadOrInitProfileOverrides(prof);
+  preferences.update((p) => ({
+    ...p,
+    selectedProfileId: id,
+    mixedPort: overrides.mixedPort,
+    allowLan: overrides.allowLan,
+    coreLogLevel: overrides.coreLogLevel,
+  }));
+  await persistPreferences();
+  await refreshSummaryFromSelectedProfile();
+  if (serviceStatus() === "running") {
+    await restartIfRunning();
+  }
+}
+
+export async function saveProfile(input: {
+  id?: string;
+  name: string;
+  type: ProfileType;
+  url?: string;
+  autoUpdate?: boolean;
+  autoUpdateIntervalMinutes?: number;
+  content?: string;
+}): Promise<ProfileItem> {
+  const adapter = requireAdapter();
+  const paths = await ensureAppDirs();
+  const formatted =
+    input.content !== undefined ? adapter.formatProfileContent(input.content) : undefined;
+  const now = new Date().toISOString();
+  const existing = input.id ? profiles().find((p) => p.id === input.id) : undefined;
+
+  if (existing) {
+    const updated: ProfileItem = {
+      ...existing,
+      name: input.name.trim(),
+      type: input.type,
+      url: input.type === "remote" ? input.url?.trim() : undefined,
+      autoUpdate: input.type === "remote" ? (input.autoUpdate ?? existing.autoUpdate ?? true) : undefined,
+      autoUpdateIntervalMinutes:
+        input.type === "remote"
+          ? (input.autoUpdateIntervalMinutes ?? existing.autoUpdateIntervalMinutes ?? 60)
+          : undefined,
+      updatedAt: formatted !== undefined ? now : existing.updatedAt,
+    };
+    if (formatted !== undefined) {
+      await fs.writeFile(path.join(paths.profilesDir, updated.fileName), formatted).catch(() => undefined);
+    }
+    profiles.update((list) => list.map((p) => (p.id === updated.id ? updated : p)));
+    await persistProfilesIndex();
+    await refreshSummaryFromSelectedProfile();
+    if (formatted !== undefined && selectedProfile()?.id === updated.id && serviceStatus() === "running") {
+      await restartIfRunning();
+    }
+    return updated;
+  }
+
+  const ext = activeBrand.configFormat === "yaml" ? "yaml" : "json";
+  const id = `prof-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const fileName = `${id}.${ext}`;
+  const bodyToWrite = formatted ?? adapter.sampleProfileContent();
+  const inspected = await adapter.inspectProfile(bodyToWrite);
+  const created: ProfileItem = {
+    id,
+    name: input.name.trim(),
+    type: input.type,
+    url: input.type === "remote" ? input.url?.trim() : undefined,
+    autoUpdate: input.type === "remote" ? (input.autoUpdate ?? true) : undefined,
+    autoUpdateIntervalMinutes:
+      input.type === "remote" ? (input.autoUpdateIntervalMinutes ?? 60) : undefined,
+    runtimeOverrides: inspected.valid
+      ? {
+          mixedPort: inspected.mixedPort,
+          allowLan: inspected.allowLan,
+          coreLogLevel: inspected.coreLogLevel,
+        }
+      : { mixedPort: activeBrand.defaultMixedPort, allowLan: false, coreLogLevel: "info" },
+    createdAt: now,
+    updatedAt: now,
+    fileName,
+  };
+  await fs.writeFile(path.join(paths.profilesDir, fileName), bodyToWrite).catch(() => undefined);
+  profiles.update((list) => [...list, created]);
+  if (!preferences().selectedProfileId) {
+    preferences.update((p) => ({ ...p, selectedProfileId: created.id }));
+    await persistPreferences();
+  }
+  await persistProfilesIndex();
+  await refreshSummaryFromSelectedProfile();
+  return created;
+}
+
+export async function openProfileInExternalEditor(profile: ProfileItem): Promise<void> {
+  const adapter = requireAdapter();
+  const paths = await ensureAppDirs();
+  const fullPath = path.join(paths.profilesDir, profile.fileName);
+  await adapter.openDirectory(fullPath);
+}
+
+export async function copyProfileAsLocal(profile: ProfileItem): Promise<ProfileItem> {
+  const content = await readProfileContent(profile);
+  const created = await saveProfile({
+    name: `${profile.name} (${preferences().language === "en" ? "Local" : "本地"})`,
+    type: "local",
+    content,
+  });
+  addToast("success", created.name, t("profilesCopiedAsLocalOk"));
+  return created;
+}
+
+export async function deleteProfile(id: string): Promise<void> {
+  const existing = profiles().find((p) => p.id === id);
+  if (!existing) return;
+  const paths = await ensureAppDirs();
+  await fs.unlink(path.join(paths.profilesDir, existing.fileName)).catch(() => undefined);
+  const remaining = profiles().filter((p) => p.id !== id);
+  profiles.set(remaining);
+  await persistProfilesIndex();
+  if (preferences().selectedProfileId === id) {
+    const nextId = remaining[0]?.id ?? null;
+    preferences.update((p) => ({ ...p, selectedProfileId: nextId }));
+    await persistPreferences();
+    await refreshSummaryFromSelectedProfile();
+    if (serviceStatus() === "running") {
+      if (nextId) await restartIfRunning();
+      else await stopService();
+    }
+  }
+}
+
+export async function fetchRemoteSubscription(url: string, useProxy = false): Promise<string> {
+  const adapter = requireAdapter();
+  const proxyPort = useProxy && serviceStatus() === "running" ? preferences().mixedPort : undefined;
+  const ua = preferences().subscriptionUserAgent.trim() || activeBrand.defaultSubscriptionUa;
+  const text = await adapter.fetchUrlText(url.trim(), proxyPort, 15000, ua);
+  return adapter.formatProfileContent(text);
+}
+
+export async function syncRemoteProfile(
+  id: string,
+  opts?: { silent?: boolean; forceProxy?: boolean; skipRestart?: boolean },
+): Promise<boolean> {
+  const existing = profiles().find((p) => p.id === id);
+  if (!existing || existing.type !== "remote" || !existing.url) return false;
+
+  const prevContent = await readProfileContent(existing);
+  const useProxy = opts?.forceProxy ?? preferences().useProxyForRemoteUpdates;
+  const content = await fetchRemoteSubscription(existing.url, useProxy);
+  const changed = content !== prevContent;
+  const now = new Date().toISOString();
+
+  if (changed) {
+    const paths = await ensureAppDirs();
+    await fs.writeFile(path.join(paths.profilesDir, existing.fileName), content).catch(() => undefined);
+  }
+
+  profiles.update((list) =>
+    list.map((p) => (p.id === existing.id ? { ...p, updatedAt: now } : p)),
+  );
+  await persistProfilesIndex();
+
+  if (changed) {
+    await refreshSummaryFromSelectedProfile();
+  }
+
+  appendAppLog("info", `Synced remote profile "${existing.name}" (${changed ? "updated" : "unchanged"})`);
+  if (!opts?.silent) {
+    addToast("success", existing.name, t("profilesSyncedOk"));
+  }
+
+  if (changed && !opts?.skipRestart && selectedProfile()?.id === existing.id && serviceStatus() === "running") {
+    await restartIfRunning();
+  }
+  return changed;
+}
+
+let remoteRefreshBusy = false;
+async function refreshDueRemoteProfiles(): Promise<void> {
+  if (remoteRefreshBusy) return;
+  remoteRefreshBusy = true;
+  try {
+    const due = profiles().filter((p) => shouldRefreshRemoteProfile(p));
+    for (const p of due) {
+      await syncRemoteProfile(p.id, { silent: true }).catch(() => undefined);
+    }
+  } finally {
+    remoteRefreshBusy = false;
+  }
+}
+
+export async function validateProfileContent(
+  content: string,
+): Promise<{ ok: boolean; message: string }> {
+  const adapter = requireAdapter();
+  const inspected = await adapter.inspectProfile(content);
+  if (!inspected.valid) {
+    return { ok: false, message: inspected.error || t("profilesInvalidSyntax") };
+  }
+  const kernel = kernelInfo();
+  if (kernel.installed) {
+    const paths = await ensureAppDirs();
+    return adapter.checkConfig(kernel.path, paths.root, content);
+  }
+  return { ok: true, message: t("profilesValidOk") };
+}
+
+export async function inspectAndFormatDraft(raw: string): Promise<string> {
+  const adapter = requireAdapter();
+  return adapter.formatProfileContent(raw);
+}
+
+export function getSampleProfileText(): string {
+  return activeAdapter?.sampleProfileContent() ?? "{}";
+}
+
+export async function refreshGroups(): Promise<void> {
+  if (serviceStatus() !== "running" || !activeAdapter) return;
+  try {
+    const prevMap = new Map(groups().map((g) => [g.name, g.expanded]));
+    const next = await activeAdapter.fetchGroups();
+    const expandedList = next.map((g, idx) => ({
+      ...g,
+      expanded: prevMap.has(g.name) ? Boolean(prevMap.get(g.name)) : idx === 0,
+    }));
+    groups.set(recalculateEffectiveDelays(expandedList));
+  } catch {
+    // Ignore transient fetch errors
+  }
+}
+
+let groupTestSession = 0;
+const testingNodeRefCounts = new Map<string, number>();
+const inFlightNodeTests = new Map<string, Promise<number>>();
+
+function syncTestingFlagsOnGroups(): void {
+  groups.update((list) =>
+    list.map((g) => ({
+      ...g,
+      nodes: g.nodes.map((n) => {
+        const shouldTest = (testingNodeRefCounts.get(n.name.toLowerCase()) ?? 0) > 0;
+        return Boolean(n.testing) === shouldTest ? n : { ...n, testing: shouldTest };
+      }),
+    })),
+  );
+}
+
+function acquireTestingNodes(tags: readonly string[]): void {
+  for (const tag of tags) {
+    const key = tag.toLowerCase();
+    testingNodeRefCounts.set(key, (testingNodeRefCounts.get(key) ?? 0) + 1);
+  }
+  syncTestingFlagsOnGroups();
+}
+
+function releaseTestingNodes(tags: readonly string[]): void {
+  for (const tag of tags) {
+    const key = tag.toLowerCase();
+    const next = (testingNodeRefCounts.get(key) ?? 0) - 1;
+    if (next <= 0) {
+      testingNodeRefCounts.delete(key);
+    } else {
+      testingNodeRefCounts.set(key, next);
+    }
+  }
+  syncTestingFlagsOnGroups();
+}
+
+async function runDeduplicatedNodeTests(
+  targetTags: readonly string[],
+  session: number,
+  concurrency = 10,
+): Promise<void> {
+  const adapter = requireAdapter();
+  if (targetTags.length === 0 || serviceStatus() !== "running" || session !== groupTestSession) {
+    return;
+  }
+
+  acquireTestingNodes(targetTags);
+  let cursor = 0;
+  const workerCount = Math.min(concurrency, targetTags.length);
+
+  const runOne = async (tag: string) => {
+    const key = tag.toLowerCase();
+    let probe = inFlightNodeTests.get(key);
+    if (!probe) {
+      probe = adapter.testNodeDelay(tag, 5000).finally(() => {
+        inFlightNodeTests.delete(key);
+      });
+      inFlightNodeTests.set(key, probe);
+    }
+    let delay = 0;
+    try {
+      delay = await probe;
+    } catch {
+      delay = 0;
+    } finally {
+      if (session === groupTestSession) {
+        releaseTestingNodes([tag]);
+        groups.update((list) => recalculateEffectiveDelays(list, new Map([[tag, delay]])));
+      }
+    }
+  };
+
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (cursor < targetTags.length) {
+      if (session !== groupTestSession || serviceStatus() !== "running") return;
+      const idx = cursor++;
+      const tag = targetTags[idx];
+      if (!tag) continue;
+      await runOne(tag);
+    }
+  });
+
+  await Promise.all(workers);
+}
+
+export async function testSingleNodeDelay(_groupName: string, nodeName: string): Promise<void> {
+  if (serviceStatus() !== "running") return;
+  const session = groupTestSession;
+  const allGroups = groups();
+  const isSubGroup = allGroups.some((g) => g.name.toLowerCase() === nodeName.toLowerCase());
+  const targets = isSubGroup ? collectUniqueLeafTargets(allGroups, [nodeName]) : [nodeName];
+  await runDeduplicatedNodeTests(targets, session, 10);
+}
+
+export async function selectGroupNode(groupName: string, nodeName: string): Promise<void> {
+  const adapter = requireAdapter();
+  const group = groups().find((g) => g.name === groupName);
+  if (group && !group.selectable) {
+    await testSingleNodeDelay(groupName, nodeName);
+    return;
+  }
+  await adapter.selectOutbound(groupName, nodeName);
+  groups.update((list) =>
+    recalculateEffectiveDelays(list.map((g) => (g.name === groupName ? { ...g, now: nodeName } : g))),
+  );
+  if (preferences().autoDisconnectOnSwitch) {
+    await adapter.closeAllConnections().catch(() => undefined);
+  }
+}
+
+export async function testGroupNodes(groupName: string): Promise<void> {
+  if (serviceStatus() !== "running") return;
+  const session = groupTestSession;
+  const targets = collectUniqueLeafTargets(groups(), [groupName]);
+  if (targets.length === 0) return;
+
+  groups.update((list) => list.map((g) => (g.name === groupName ? { ...g, testing: true } : g)));
+  try {
+    await runDeduplicatedNodeTests(targets, session, 10);
+  } finally {
+    if (session === groupTestSession) {
+      groups.update((list) => list.map((g) => (g.name === groupName ? { ...g, testing: false } : g)));
+    }
+  }
+}
+
+export async function testAllGroupNodes(): Promise<void> {
+  if (serviceStatus() !== "running") return;
+  const session = groupTestSession;
+  const uniqueTargets = collectUniqueLeafTargets(groups());
+  if (uniqueTargets.length === 0) return;
+
+  groups.update((list) => list.map((g) => ({ ...g, testing: true })));
+  try {
+    await runDeduplicatedNodeTests(uniqueTargets, session, 10);
+  } finally {
+    if (session === groupTestSession) {
+      groups.update((list) => list.map((g) => ({ ...g, testing: false })));
+    }
+  }
+}
+
+export function toggleGroupExpanded(groupName: string): void {
+  groups.update((list) => list.map((g) => (g.name === groupName ? { ...g, expanded: !g.expanded } : g)));
+}
+
+export function setAllGroupsExpanded(expanded: boolean): void {
+  groups.update((list) => list.map((g) => ({ ...g, expanded })));
+}
+
+export async function testConnectivityAll(): Promise<void> {
+  const adapter = requireAdapter();
+  const list = connectivityResults();
+  connectivityResults.update((items) => items.map((item) => ({ ...item, testing: true })));
+  const activePort = serviceStatus() === "running" ? preferences().mixedPort : undefined;
+  try {
+    const resultMap = await probeAllTargets(adapter, list, activePort, 4500);
+    connectivityResults.update((items) =>
+      items.map((item) => ({
+        ...item,
+        latencyMs: resultMap.get(item.id) ?? null,
+        testing: false,
+      })),
+    );
+  } catch {
+    connectivityResults.update((items) =>
+      items.map((item) => ({
+        ...item,
+        latencyMs: null,
+        testing: false,
+      })),
+    );
+  }
+}
+
+export async function closeConnectionById(id: string): Promise<void> {
+  await requireAdapter().closeConnection(id);
+}
+
+export async function closeAllConnectionsAction(): Promise<void> {
+  await requireAdapter().closeAllConnections();
+}
+
+export function clearLogsAction(): void {
+  logs.set([]);
+}
+
+export async function updateKernelLatest(): Promise<void> {
+  const adapter = requireAdapter();
+  if (kernelBusy()) return;
+  kernelBusy.set(true);
+  kernelBusyMessage.set(t("kernelChecking"));
+  try {
+    const paths = await ensureAppDirs();
+    kernelBusyMessage.set(t("kernelInstalling"));
+    const info = await adapter.installLatestKernel(
+      paths.root,
+      preferences().kernelChannel,
+      preferences().downloadMirror,
+    );
+    kernelInfo.set(info);
+    appendAppLog("info", t("kernelInstallOk", { version: info.version }));
+    addToast("success", t("kernelInstallOk", { version: info.version }), info.path);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    appendAppLog("error", `Kernel update failed: ${msg}`);
+    addToast("error", t("settingsSectionKernel"), msg);
+  } finally {
+    kernelBusy.set(false);
+    kernelBusyMessage.set("");
+  }
+}
+
+export async function installCustomKernelPicked(): Promise<void> {
+  const adapter = requireAdapter();
+  const picked = await Picker.pickFiles({ multiple: false });
+  const first = picked[0];
+  if (!first?.file) return;
+  kernelBusy.set(true);
+  kernelBusyMessage.set(t("kernelInstalling"));
+  try {
+    const paths = await ensureAppDirs();
+    const buf = new Uint8Array(await first.file.arrayBuffer());
+    const stagedPath = path.join(paths.root, `staged-${Date.now()}.bin`);
+    const chunkSize = 1536 * 1024;
+    for (let offset = 0, idx = 0; offset < buf.byteLength; offset += chunkSize, idx++) {
+      const slice = buf.subarray(offset, Math.min(offset + chunkSize, buf.byteLength));
+      await adapter.writeBinaryChunk(stagedPath, uint8ToBase64(slice), idx > 0);
+    }
+    const info = await adapter.installCustomKernelStaged(paths.root, stagedPath, first.file.name);
+    kernelInfo.set(info);
+    appendAppLog("info", t("kernelInstallOk", { version: info.version }));
+    addToast("success", t("kernelInstallOk", { version: info.version }), info.path);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    appendAppLog("error", `Kernel import failed: ${msg}`);
+    addToast("error", t("kernelInstallCustom"), msg);
+  } finally {
+    kernelBusy.set(false);
+    kernelBusyMessage.set("");
+  }
+}
+
+export async function installCustomKernelPath(filePath: string): Promise<void> {
+  const adapter = requireAdapter();
+  kernelBusy.set(true);
+  kernelBusyMessage.set(t("kernelInstalling"));
+  try {
+    const paths = await ensureAppDirs();
+    const info = await adapter.installCustomKernelPath(paths.root, filePath);
+    kernelInfo.set(info);
+    appendAppLog("info", t("kernelInstallOk", { version: info.version }));
+    addToast("success", t("kernelInstallOk", { version: info.version }), info.path);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    appendAppLog("error", `Kernel import failed: ${msg}`);
+    addToast("error", t("kernelInstallCustom"), msg);
+  } finally {
+    kernelBusy.set(false);
+    kernelBusyMessage.set("");
+  }
+}
+
+export async function uninstallKernelAction(): Promise<void> {
+  const adapter = requireAdapter();
+  if (serviceStatus() === "running") {
+    await stopService();
+  }
+  const paths = await ensureAppDirs();
+  const next = await adapter.uninstallKernel(paths.root);
+  kernelInfo.set(next);
+  appendAppLog("info", t("kernelUninstall"));
+  addToast("info", t("kernelUninstall"), t("actionSuccess"));
+}
+
+export async function copyToClipboard(text: string): Promise<void> {
+  await Clipboard.writeText(text);
+  addToast("info", t("copied"));
+}
+
+export async function openTerminalWithCurrentProxy(): Promise<void> {
+  await requireAdapter().openProxyTerminal(
+    preferences().mixedPort,
+    `${activeBrand.appName} Proxy`,
+  );
+}
+
+export async function openWebUIInBrowser(): Promise<void> {
+  const adapter = requireAdapter();
+  const ep = activeRuntimeEndpoint;
+  const host = ep?.apiHost || "127.0.0.1";
+  const port = ep?.apiPort || activeBrand.defaultApiPort;
+  const secret = ep?.apiSecret || "";
+  await openUrl(adapter.buildWebUiUrl(host, port, secret));
+}
+
+export async function checkAppUpdate(quiet = false): Promise<void> {
+  try {
+    if (!quiet) {
+      appendAppLog("info", `Checking ${activeBrand.appName} updates...`);
+    }
+    await runNativeUpdaterPrompt({
+      quiet,
+      locale: preferences().language,
+    });
+  } catch (err) {
+    if (!quiet) {
+      const msg = err instanceof Error ? err.message : String(err);
+      appendAppLog("warn", `Update check notice: ${msg}`);
+      addToast("info", t("settingsSectionUpdate"), msg);
+    }
+  }
+}
+
+export async function exportBackupToClipboardOrFile(): Promise<void> {
+  const list = profiles();
+  const fullProfiles = await Promise.all(
+    list.map(async (p) => ({
+      ...p,
+      content: await readProfileContent(p),
+    })),
+  );
+  const payload: BackupPayload = {
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    preferences: preferences(),
+    profiles: fullProfiles,
+  };
+  const paths = await ensureAppDirs();
+  const exportPath = path.join(paths.root, `${activeBrand.appSlug}-backup-${Date.now()}.json`);
+  const json = JSON.stringify(payload, null, 2);
+  await fs.writeFile(exportPath, json);
+  await Clipboard.writeText(json).catch(() => undefined);
+  addToast("success", t("dataExport"), exportPath);
+}
+
+export async function importBackupFromPicker(): Promise<void> {
+  const picked = await Picker.pickFiles({ multiple: false });
+  const file = picked[0]?.file;
+  if (!file) return;
+  try {
+    const raw = await file.text();
+    const data = JSON.parse(raw) as BackupPayload;
+    if (!data || !Array.isArray(data.profiles)) {
+      throw new Error("Invalid backup format");
+    }
+    for (const p of data.profiles) {
+      await saveProfile({
+        name: p.name,
+        type: p.type,
+        url: p.url,
+        content: p.content,
+      });
+    }
+    if (data.preferences) {
+      await updatePreferences(data.preferences);
+    }
+    addToast("success", t("dataImport"), t("actionSuccess"));
+  } catch (err) {
+    addToast("error", t("dataImport"), err instanceof Error ? err.message : String(err));
+  }
+}
+
+export async function resetAllDataAction(): Promise<void> {
+  await stopService();
+  const paths = await ensureAppDirs();
+  for (const p of profiles()) {
+    await fs.unlink(path.join(paths.profilesDir, p.fileName)).catch(() => undefined);
+  }
+  await fs.unlink(paths.preferencesFile).catch(() => undefined);
+  await fs.unlink(paths.profilesIndexFile).catch(() => undefined);
+  preferences.set(buildDefaultPreferences(activeBrand));
+  profiles.set([]);
+  setColorScheme("system");
+  initialized = false;
+  await initializeApp();
+  addToast("info", t("dataReset"), t("actionSuccess"));
+}
+
+export async function setOutboundModeAction(mode: OutboundMode): Promise<void> {
+  await updatePreferences({ outboundMode: mode });
+}
+
+export function getAppDataRootPath(): string {
+  return getAppPaths().root;
+}
