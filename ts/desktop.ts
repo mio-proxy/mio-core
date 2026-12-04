@@ -63,6 +63,7 @@ export function setupDesktopIntegration(): () => void {
   });
 
   let prevVisible: boolean | null = null;
+
   effect(() => {
     const visible = windowVisible();
     if (prevVisible === null) {
@@ -75,6 +76,10 @@ export function setupDesktopIntegration(): () => void {
       onWindowVisibilityChanged(visible);
     }
   });
+
+  let menuBarHidden = false;
+  let lastTraySignature = "";
+  let trayTimer: ReturnType<typeof setTimeout> | null = null;
 
   effect(() => {
     const brand = getAppBrand();
@@ -142,79 +147,112 @@ export function setupDesktopIntegration(): () => void {
     ];
     if (process.platform === "macos") {
       Menu.setApplicationMenu(menuItems);
-    } else {
+    } else if (!menuBarHidden) {
+      menuBarHidden = true;
       Menu.setApplicationMenu(null);
       Menu.setMenuBar("autoHide");
     }
 
     const firstGroup = groupList[0];
-    const trayMenu: (MenuItem | false | null | undefined)[] = [
-      {
-        label: `${brand.appName} — ${isRunning ? t("statusRunning") : t("statusStopped")}`,
-        disabled: true,
-      },
-      {
-        label: isRunning ? t("actionStop") : t("actionStart"),
-        onSelect: () => void toggleService(),
-      },
-      {
-        label: t("switchSystemProxy"),
-        checked: prefs.systemProxyEnabled,
-        onSelect: () => void updatePreferences({ systemProxyEnabled: !prefs.systemProxyEnabled }),
-      },
-      { type: "separator" },
-      {
-        label: t("cardMode"),
-        submenu: [
-          { label: t("modeRule"), checked: prefs.outboundMode === "rule", onSelect: () => void setOutboundModeAction("rule") },
-          { label: t("modeGlobal"), checked: prefs.outboundMode === "global", onSelect: () => void setOutboundModeAction("global") },
-          { label: t("modeDirect"), checked: prefs.outboundMode === "direct", onSelect: () => void setOutboundModeAction("direct") },
-        ],
-      },
-      allProfiles.length > 0 && {
-        label: t("navProfiles"),
-        submenu: allProfiles.map((p) => ({
-          label: p.name,
-          checked: prof?.id === p.id,
-          onSelect: () => void selectProfile(p.id),
-        })),
-      },
-      firstGroup && {
-        label: `${firstGroup.name}: ${firstGroup.now}`,
-        submenu: firstGroup.nodes.slice(0, 20).map((n) => ({
-          label: n.delay > 0 ? `${n.name} (${n.delay}ms)` : n.name,
-          checked: firstGroup.now === n.name,
-          onSelect: () => void selectGroupNode(firstGroup.name, n.name),
-        })),
-      },
-      { type: "separator" },
-      {
-        label: t("trayShowWindow"),
-        onSelect: () => {
-          windowVisible.set(true);
-        },
-      },
-      {
-        label: t("trayQuit"),
-        onSelect: () => {
-          Application.quit();
-        },
-      },
-    ];
+    const groupNodesSig = firstGroup
+      ? `${firstGroup.name}|${firstGroup.now}|${firstGroup.nodes
+          .slice(0, 20)
+          .map((n) => `${n.name}:${n.delay}`)
+          .join(",")}`
+      : "";
+    const profilesSig = allProfiles.map((p) => `${p.id}:${p.name}`).join("|");
+    const traySig = `${brand.appName}|${isRunning}|${lang}|${prefs.systemProxyEnabled}|${prefs.outboundMode}|${prof?.id ?? ""}|${profilesSig}|${groupNodesSig}`;
+    if (traySig === lastTraySignature) {
+      return;
+    }
 
-    if (trayIcon) {
-      Tray.set({
-        icon: trayIcon,
-        tooltip: `${brand.appName} (${isRunning ? t("statusRunning") : t("statusStopped")})`,
-        menu: trayMenu,
-        onClick: () => {
-          windowVisible.set(true);
+    const applyTrayUpdate = () => {
+      lastTraySignature = traySig;
+      const trayMenu: (MenuItem | false | null | undefined)[] = [
+        {
+          label: `${brand.appName} — ${isRunning ? t("statusRunning") : t("statusStopped")}`,
+          disabled: true,
         },
-      });
+        {
+          label: isRunning ? t("actionStop") : t("actionStart"),
+          onSelect: () => void toggleService(),
+        },
+        {
+          label: t("switchSystemProxy"),
+          checked: prefs.systemProxyEnabled,
+          onSelect: () => void updatePreferences({ systemProxyEnabled: !prefs.systemProxyEnabled }),
+        },
+        { type: "separator" },
+        {
+          label: t("cardMode"),
+          submenu: [
+            { label: t("modeRule"), checked: prefs.outboundMode === "rule", onSelect: () => void setOutboundModeAction("rule") },
+            { label: t("modeGlobal"), checked: prefs.outboundMode === "global", onSelect: () => void setOutboundModeAction("global") },
+            { label: t("modeDirect"), checked: prefs.outboundMode === "direct", onSelect: () => void setOutboundModeAction("direct") },
+          ],
+        },
+        allProfiles.length > 0 && {
+          label: t("navProfiles"),
+          submenu: allProfiles.map((p) => ({
+            label: p.name,
+            checked: prof?.id === p.id,
+            onSelect: () => void selectProfile(p.id),
+          })),
+        },
+        firstGroup && {
+          label: `${firstGroup.name}: ${firstGroup.now}`,
+          submenu: firstGroup.nodes.slice(0, 20).map((n) => ({
+            label: n.delay > 0 ? `${n.name} (${n.delay}ms)` : n.name,
+            checked: firstGroup.now === n.name,
+            onSelect: () => void selectGroupNode(firstGroup.name, n.name),
+          })),
+        },
+        { type: "separator" },
+        {
+          label: t("trayShowWindow"),
+          onSelect: () => {
+            windowVisible.set(true);
+          },
+        },
+        {
+          label: t("trayQuit"),
+          onSelect: () => {
+            Application.quit();
+          },
+        },
+      ];
+
+      if (trayIcon) {
+        Tray.set({
+          icon: trayIcon,
+          tooltip: `${brand.appName} (${isRunning ? t("statusRunning") : t("statusStopped")})`,
+          menu: trayMenu,
+          onClick: () => {
+            windowVisible.set(true);
+          },
+        });
+      }
+    };
+
+    if (trayTimer !== null) {
+      clearTimeout(trayTimer);
+      trayTimer = null;
+    }
+    if (!lastTraySignature) {
+      applyTrayUpdate();
+    } else {
+      trayTimer = setTimeout(() => {
+        trayTimer = null;
+        applyTrayUpdate();
+      }, 120);
     }
   });
 
   return () => {
+    if (trayTimer !== null) {
+      clearTimeout(trayTimer);
+      trayTimer = null;
+    }
     stopReopen();
     stopSecond();
     stopQuit();

@@ -1,4 +1,4 @@
-import { List, Text, View, computed, signal } from "nsh";
+import { List, Text, View, computed, effect, signal, type ListRef } from "nsh";
 import { Input } from "nsh/base";
 import { Menu } from "nsh/desktop";
 import {
@@ -55,14 +55,33 @@ export function LogsPage() {
   const selectedIds = signal<Set<number>>(new Set());
   const anchorId = signal<number | null>(null);
   const dark = () => isDark();
+  let listRef: ListRef | null = null;
+  let scrollTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const scrollToLatest = () => {
+    if (paused() || !listRef) return;
+    listRef.scrollToEnd({ animated: false });
+    if (scrollTimer !== null) clearTimeout(scrollTimer);
+    scrollTimer = setTimeout(() => {
+      scrollTimer = null;
+      if (!paused() && listRef) {
+        listRef.scrollToEnd({ animated: false });
+      }
+    }, 32);
+  };
 
   const setAutoScroll = (enabled: boolean) => {
     if (!enabled) {
+      if (scrollTimer !== null) {
+        clearTimeout(scrollTimer);
+        scrollTimer = null;
+      }
       pausedSnapshot.set([...logs()]);
       paused.set(true);
     } else {
       pausedSnapshot.set(null);
       paused.set(false);
+      scrollToLatest();
     }
   };
 
@@ -77,6 +96,15 @@ export function LogsPage() {
       if (q && !entry.message.toLowerCase().includes(q)) return false;
       return true;
     });
+  });
+
+  effect(() => {
+    const isPaused = paused();
+    const items = filteredLogs();
+    const lastId = items.length > 0 ? items[items.length - 1]!.id : 0;
+    if (!isPaused && lastId > 0) {
+      scrollToLatest();
+    }
   });
 
   const copySelectedLogs = () => {
@@ -179,9 +207,18 @@ export function LogsPage() {
         }}
       >
         <List
+          ref={(node) => {
+            listRef = node;
+            if (!paused() && filteredLogs().length > 0) {
+              scrollToLatest();
+            }
+          }}
           class="flex-1 min-h-0"
           contentClass="p-2.5 gap-1"
           initialScrollAtEnd={!paused()}
+          maintainVisibleContentPosition={
+            !paused() ? { autoscrollToBottomThreshold: 120, animated: false } : undefined
+          }
           each={filteredLogs()}
           keyExtractor={(entry) => String(entry.id)}
           empty={

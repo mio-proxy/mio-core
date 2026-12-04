@@ -1549,19 +1549,6 @@ function acquireTestingNodes(tags: readonly string[]): void {
   syncTestingFlagsOnGroups();
 }
 
-function releaseTestingNodes(tags: readonly string[]): void {
-  for (const tag of tags) {
-    const key = tag.toLowerCase();
-    const next = (testingNodeRefCounts.get(key) ?? 0) - 1;
-    if (next <= 0) {
-      testingNodeRefCounts.delete(key);
-    } else {
-      testingNodeRefCounts.set(key, next);
-    }
-  }
-  syncTestingFlagsOnGroups();
-}
-
 async function runDeduplicatedNodeTests(
   targetTags: readonly string[],
   session: number,
@@ -1575,6 +1562,49 @@ async function runDeduplicatedNodeTests(
   acquireTestingNodes(targetTags);
   let cursor = 0;
   const workerCount = Math.min(concurrency, targetTags.length);
+  const pendingDelays = new Map<string, number>();
+  const pendingRelease: string[] = [];
+  let flushTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const flushPending = () => {
+    if (flushTimer !== null) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+    if (session !== groupTestSession || (pendingDelays.size === 0 && pendingRelease.length === 0)) {
+      pendingDelays.clear();
+      pendingRelease.length = 0;
+      return;
+    }
+    for (const tag of pendingRelease) {
+      const key = tag.toLowerCase();
+      const next = (testingNodeRefCounts.get(key) ?? 0) - 1;
+      if (next <= 0) {
+        testingNodeRefCounts.delete(key);
+      } else {
+        testingNodeRefCounts.set(key, next);
+      }
+    }
+    pendingRelease.length = 0;
+    const delayPatch = pendingDelays.size > 0 ? new Map(pendingDelays) : undefined;
+    pendingDelays.clear();
+
+    groups.update((list) => {
+      const withDelays = delayPatch ? recalculateEffectiveDelays(list, delayPatch) : list;
+      return withDelays.map((g) => ({
+        ...g,
+        nodes: g.nodes.map((n) => {
+          const shouldTest = (testingNodeRefCounts.get(n.name.toLowerCase()) ?? 0) > 0;
+          return Boolean(n.testing) === shouldTest ? n : { ...n, testing: shouldTest };
+        }),
+      }));
+    });
+  };
+
+  const scheduleFlush = () => {
+    if (flushTimer !== null) return;
+    flushTimer = setTimeout(flushPending, 80);
+  };
 
   const runOne = async (tag: string) => {
     const key = tag.toLowerCase();
@@ -1592,8 +1622,9 @@ async function runDeduplicatedNodeTests(
       delay = 0;
     } finally {
       if (session === groupTestSession) {
-        releaseTestingNodes([tag]);
-        groups.update((list) => recalculateEffectiveDelays(list, new Map([[tag, delay]])));
+        pendingRelease.push(tag);
+        pendingDelays.set(tag, delay);
+        scheduleFlush();
       }
     }
   };
@@ -1608,7 +1639,11 @@ async function runDeduplicatedNodeTests(
     }
   });
 
-  await Promise.all(workers);
+  try {
+    await Promise.all(workers);
+  } finally {
+    flushPending();
+  }
 }
 
 export async function testSingleNodeDelay(_groupName: string, nodeName: string): Promise<void> {
