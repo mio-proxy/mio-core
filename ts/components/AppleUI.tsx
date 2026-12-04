@@ -380,7 +380,7 @@ export function StatusDot(props: { status: ServiceStatus }) {
   return (
     <View class="relative w-3 h-3 items-center justify-center shrink-0">
       {props.status === "running" && (
-        <View class="absolute w-3 h-3 rounded-full bg-[#34C759]/35 dark:bg-[#30D158]/35 animate-ping" />
+        <View class="absolute w-3 h-3 rounded-full bg-[#34C759]/25 dark:bg-[#30D158]/25" />
       )}
       <View
         class={`w-2 h-2 rounded-full ${colorCls()} ${
