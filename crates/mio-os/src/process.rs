@@ -389,4 +389,33 @@ mod tests {
         assert_eq!(lvl, "error");
         assert_eq!(msg, "dial tcp timeout");
     }
+
+    #[test]
+    #[ignore]
+    fn bench_parse_and_strip_logs() {
+        let samples = [
+            ("compact-fatal", "FATAL[0000] decode config at C:\\Users\\bf\\AppData\\Roaming\\Carton\\runtime.json: unknown field"),
+            ("ansi-fatal", "\x1b[31mFATAL\x1b[0m[0000] decode config at C:\\Users\\bf\\runtime.json: unknown field"),
+            ("structured-error", "ERROR 2026-05-31T21:30:40+08:00 main router: outbound unavailable"),
+            ("plain-info", "startup complete"),
+            ("ansi-debug", " \x1b[37mDEBUG\x1b[0m [0001] dns: lookup succeed for example.com: 69.63.220.57"),
+            ("clean-typical", "dns: lookup succeed for dm.89330595.xyz: 69.63.220.57"),
+            ("clean-long", "connection 2338118782: outbound/proxy: connected to server-hk-01 via relay-us-02 with latency 42ms"),
+        ];
+        let iters = 100_000_u32;
+        println!("=== Rust mio-os Log Micro-Benchmark ({iters} iters/sample) ===");
+        for (name, msg) in samples {
+            for _ in 0..5_000 {
+                let clean = strip_ansi(msg);
+                std::hint::black_box(parse_log_line(&clean, "info", "21:30:40"));
+            }
+            let t0 = std::time::Instant::now();
+            for _ in 0..iters {
+                let clean = strip_ansi(msg);
+                std::hint::black_box(parse_log_line(&clean, "info", "21:30:40"));
+            }
+            let ns = t0.elapsed().as_nanos() as f64 / f64::from(iters);
+            println!("  {name:<18} {ns:8.1} ns/op");
+        }
+    }
 }

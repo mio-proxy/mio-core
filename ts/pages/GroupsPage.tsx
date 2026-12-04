@@ -159,8 +159,10 @@ export function GroupsPage() {
       </View>
 
       <List
+        testID="groups-list"
         class="flex-1 min-h-0"
         contentClass="pb-2"
+        estimatedItemSize={54}
         each={virtualRows()}
         keyExtractor={(row) => row.key}
         empty={

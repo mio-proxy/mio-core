@@ -1423,4 +1423,43 @@ mod tests {
         assert!(stopped);
         let _ = std::fs::remove_dir_all(&work_dir);
     }
+
+    #[test]
+    #[ignore]
+    fn bench_serialize_1000_connections() {
+        let items: Vec<UiConnectionItem> = (0..1000)
+            .map(|i| UiConnectionItem {
+                id: format!("conn-{i:04}"),
+                metadata: UiConnectionMetadata {
+                    network: "tcp".into(),
+                    conn_type: "mixed/mixed-in".into(),
+                    source_ip: "127.0.0.1".into(),
+                    destination_ip: "140.82.114.4".into(),
+                    source_port: format!("{}", 40000 + i),
+                    destination_port: "443".into(),
+                    host: format!("edge-{i:04}.example.com"),
+                    dns_mode: "".into(),
+                    process_path: "C:\\Program Files\\App\\app.exe".into(),
+                },
+                upload: 1024 * i,
+                download: 8192 * i,
+                start: "2026-12-04T20:00:00Z".into(),
+                chains: vec!["Proxy".into(), "HK-01".into()],
+                rule: "domain_suffix".into(),
+                rule_payload: "example.com".into(),
+                active: i < 880,
+                closed_at: (i >= 880).then(|| "2026-12-04T20:01:00Z".into()),
+            })
+            .collect();
+        let iters = 100_u32;
+        let t0 = std::time::Instant::now();
+        let mut last_len = 0;
+        for _ in 0..iters {
+            let s = serde_json::json!({ "connections": &items }).to_string();
+            last_len = s.len();
+            std::hint::black_box(s);
+        }
+        let ms = t0.elapsed().as_secs_f64() * 1000.0 / f64::from(iters);
+        println!("=== Rust mio-singbox-api 1000-conn serialize ({} KB): {ms:.2} ms/tick ===", last_len / 1024);
+    }
 }

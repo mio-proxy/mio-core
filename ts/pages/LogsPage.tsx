@@ -58,10 +58,12 @@ export function LogsPage() {
   let listRef: ListRef | null = null;
   let scrollTimer: ReturnType<typeof setTimeout> | null = null;
 
-  const scrollToLatest = () => {
+  const scrollToLatest = (immediate = false) => {
     if (paused() || !listRef) return;
-    listRef.scrollToEnd({ animated: false });
-    if (scrollTimer !== null) clearTimeout(scrollTimer);
+    if (immediate) {
+      listRef.scrollToEnd({ animated: false });
+    }
+    if (scrollTimer !== null) return;
     scrollTimer = setTimeout(() => {
       scrollTimer = null;
       if (!paused() && listRef) {
@@ -81,7 +83,7 @@ export function LogsPage() {
     } else {
       pausedSnapshot.set(null);
       paused.set(false);
-      scrollToLatest();
+      scrollToLatest(true);
     }
   };
 
@@ -207,14 +209,16 @@ export function LogsPage() {
         }}
       >
         <List
+          testID="logs-list"
           ref={(node) => {
             listRef = node;
             if (!paused() && filteredLogs().length > 0) {
-              scrollToLatest();
+              scrollToLatest(true);
             }
           }}
           class="flex-1 min-h-0"
           contentClass="p-2.5 gap-1"
+          estimatedItemSize={30}
           initialScrollAtEnd={!paused()}
           maintainVisibleContentPosition={
             !paused() ? { autoscrollToBottomThreshold: 120, animated: false } : undefined

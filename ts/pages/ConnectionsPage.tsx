@@ -1,4 +1,4 @@
-import { List, Scroll, Text, View, createMotion, signal } from "nsh";
+import { List, Scroll, Text, View, computed, createMotion, signal } from "nsh";
 import { Input } from "nsh/base";
 import {
   AppleButton,
@@ -35,7 +35,7 @@ export function ConnectionsPage() {
     }
   };
 
-  const filtered = () => {
+  const filtered = computed(() => {
     const q = query().trim().toLowerCase();
     const mode = filter();
     return connections().filter((c) => {
@@ -48,13 +48,13 @@ export function ConnectionsPage() {
       const proc = (c.metadata.processPath || "").toLowerCase();
       return host.includes(q) || rule.includes(q) || chain.includes(q) || proc.includes(q);
     });
-  };
+  });
 
-  const selectedConn = (): ConnectionItem | null => {
+  const selectedConn = computed<ConnectionItem | null>(() => {
     const id = selectedId();
     if (!id) return null;
-    return filtered().find((c) => c.id === id) ?? connections().find((c) => c.id === id) ?? null;
-  };
+    return connections().find((c) => c.id === id) ?? null;
+  });
 
   const detailRow = (label: string, value: string) => (
     <View selectable class="flex-col gap-0.5 py-2 border-b border-black/[0.05] dark:border-white/[0.06]">
@@ -106,8 +106,10 @@ export function ConnectionsPage() {
 
       <View class="relative flex-1 min-h-0 min-w-0">
         <List
+          testID="connections-list"
           class="flex-1 min-h-0"
           contentClass="gap-2 pb-2"
+          estimatedItemSize={66}
           each={filtered()}
           keyExtractor={(item) => item.id}
           empty={

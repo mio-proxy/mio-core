@@ -344,4 +344,42 @@ rules:
         assert!(prep.runtime_yaml.contains(&format!("127.0.0.1:{active_port}")));
         assert!(prep.runtime_yaml.contains("live-secret"));
     }
+
+    #[test]
+    #[ignore]
+    fn bench_mihomo_overrides_large_yaml() {
+        let mut yaml = String::from("mixed-port: 7890\nmode: rule\nproxies:\n");
+        for i in 0..300 {
+            yaml.push_str(&format!(
+                "  - {{ name: Node-{i:03}, type: ss, server: 1.2.3.4, port: {}, cipher: aes-128-gcm, password: sec }}\n",
+                1000 + i
+            ));
+        }
+        yaml.push_str("proxy-groups:\n");
+        for g in 0..20 {
+            yaml.push_str(&format!("  - name: Group-{g:02}\n    type: select\n    proxies:\n"));
+            for i in 0..300 {
+                yaml.push_str(&format!("      - Node-{i:03}\n"));
+            }
+        }
+        yaml.push_str("rules:\n  - MATCH,Group-00\n");
+        let ov = MihomoOverrides {
+            mixed_port: 17890,
+            allow_lan: false,
+            core_log_level: "info".into(),
+            outbound_mode: "rule".into(),
+            tun_enabled: true,
+            preferred_api_port: Some(19090),
+            locked_api_host: Some("127.0.0.1".into()),
+            locked_api_port: Some(19090),
+            locked_api_secret: Some("bench".into()),
+        };
+        let t0 = std::time::Instant::now();
+        let iters = 10_u32;
+        for _ in 0..iters {
+            std::hint::black_box(apply_mihomo_overrides(&yaml, &ov).unwrap());
+        }
+        let ms = t0.elapsed().as_secs_f64() * 1000.0 / f64::from(iters);
+        println!("=== Rust mio-clash-api 300-node x 20-group YAML override ({} KB): {ms:.2} ms/op ===", yaml.len() / 1024);
+    }
 }

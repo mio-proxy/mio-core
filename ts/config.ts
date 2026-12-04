@@ -278,11 +278,14 @@ export function recalculateEffectiveDelays(
     return leafDelay;
   };
 
-  return groupsList.map((g) => ({
-    ...g,
-    nodes: g.nodes.map((n) => {
+  return groupsList.map((g) => {
+    let groupChanged = false;
+    const nextNodes = g.nodes.map((n) => {
       const resolved = resolveTag(n.name, n.delay);
-      return resolved === n.delay ? n : { ...n, delay: resolved };
-    }),
-  }));
+      if (resolved === n.delay) return n;
+      groupChanged = true;
+      return { ...n, delay: resolved };
+    });
+    return groupChanged ? { ...g, nodes: nextNodes } : g;
+  });
 }
