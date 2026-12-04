@@ -513,7 +513,7 @@ export function DashboardPage() {
                 <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
                   {t("switchTun")}
                 </Text>
-                {!privilegeStatus().isElevated && (
+                {!privilegeStatus().canUseTun && (
                   <View class="px-1.5 py-0.5 rounded-[5px] bg-[#FF9500]/14 border border-[#FF9500]/28 shrink-0">
                     <Text class="text-[10px] font-medium text-[#C96400] dark:text-[#FF9F0A]">
                       {t("privilegeTunBadge")}

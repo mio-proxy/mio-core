@@ -2,6 +2,7 @@
 
 pub mod archive;
 pub mod connectivity;
+pub mod helper;
 pub mod net;
 pub mod privilege;
 pub mod process;

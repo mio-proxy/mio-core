@@ -162,10 +162,20 @@ export interface PrivilegeStatus {
   arch: string;
   canUseTun: boolean;
   supportsUacRelaunch: boolean;
+  helperAvailable?: boolean;
+  helperRegistered?: boolean;
+  elevationMode?: string;
+}
+
+export interface HelperTaskInstallResult {
+  success: boolean;
+  cancelled: boolean;
+  error?: string | null;
 }
 
 export interface CoreStatePoll {
   running: boolean;
+  runningElevated?: boolean;
   pid: number;
   uptimeSecs: number;
   unexpectedExit: string | null;
@@ -255,6 +265,10 @@ export interface ProxyCoreAdapter {
   }): Promise<void>;
 
   getPrivilegeStatus(): PrivilegeStatus;
+  refreshPrivilegeStatus?(dataDir: string): Promise<PrivilegeStatus>;
+  installHelperTask?(dataDir: string): Promise<HelperTaskInstallResult>;
+  uninstallHelperTask?(): Promise<boolean>;
+  shutdownHelper?(): Promise<boolean>;
   relaunchElevated(): Promise<boolean>;
   openDirectory(path: string): Promise<void>;
   trimWorkingSet(): boolean;

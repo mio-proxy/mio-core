@@ -203,6 +203,9 @@ export const privilegeStatus = signal<PrivilegeStatus>({
   arch: process.arch,
   canUseTun: false,
   supportsUacRelaunch: process.platform === "windows",
+  helperAvailable: false,
+  helperRegistered: false,
+  elevationMode: "unsupported",
 });
 export const lastStartError = signal<string>("");
 export const availableModes = signal<string[]>(["rule", "global", "direct"]);
@@ -236,6 +239,7 @@ let uiLogSeq = 1;
 let lastCoreLogId = 0;
 let lastConnectionsRaw: string | null = null;
 let activeRuntimeEndpoint: PreparedRuntime | null = null;
+let runningCoreElevated = false;
 let uptimeBaselineSecs: number | null = null;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let autoUpdateTimer: ReturnType<typeof setInterval> | null = null;
@@ -299,7 +303,12 @@ function pollOnce(): void {
       );
     }
 
+    if (snap.runningElevated !== undefined) {
+      runningCoreElevated = snap.runningElevated;
+    }
+
     if (snap.unexpectedExit) {
+      runningCoreElevated = false;
       groupTestSession++;
       testingNodeRefCounts.clear();
       inFlightNodeTests.clear();
@@ -567,6 +576,7 @@ export async function initializeApp(): Promise<void> {
     appendAppLog("warn", info.versionError);
   }
   await refreshSummaryFromSelectedProfile();
+  void refreshPrivilegeStatus();
   startAutoUpdateTimer();
 
   if (preferences().autoConnect && info.installed && info.supported !== false && selectedProfile()) {
@@ -584,12 +594,14 @@ export async function initializeApp(): Promise<void> {
 export async function shutdownCleanup(): Promise<void> {
   uptimeBaselineSecs = null;
   activeRuntimeEndpoint = null;
+  runningCoreElevated = false;
   stopCorePolling();
   stopAutoUpdateTimer();
   if (activeAdapter) {
     if (serviceStatus() === "running") {
       await activeAdapter.stopCore().catch(() => undefined);
     }
+    await activeAdapter.shutdownHelper?.().catch(() => false);
     if (preferences().systemProxyEnabled) {
       await activeAdapter.setSystemProxy(false, preferences().mixedPort).catch(() => undefined);
     }
@@ -663,9 +675,13 @@ export async function startService(): Promise<boolean> {
     });
 
     uptimeBaselineSecs = null;
+    runningCoreElevated = Boolean(privilegeStatus().isElevated) || preferences().tunEnabled;
     uptimeSeconds.set(0);
     ioSummary.set({ inboundCount: prepared.inboundCount, outboundCount: prepared.outboundCount });
     serviceStatus.set("running");
+    if (preferences().tunEnabled && !privilegeStatus().isElevated) {
+      void refreshPrivilegeStatus();
+    }
     if (windowVisible()) {
       startCorePolling();
     }
@@ -724,6 +740,11 @@ export async function startService(): Promise<boolean> {
       void promptElevationForTun();
       return false;
     }
+    if (msg.startsWith("UAC_CANCELLED")) {
+      appendAppLog("info", t("privilegeRelaunchCancelled"));
+      addToast("info", t("privilegeRelaunchCancelled"));
+      return false;
+    }
     appendAppLog("error", `${t("startFailed")}: ${msg}`);
     addToast("error", t("startFailed"), msg);
     return false;
@@ -748,6 +769,7 @@ export async function stopService(): Promise<void> {
     appendAppLog("info", `${activeBrand.kernelName} stopped`);
   } finally {
     activeRuntimeEndpoint = null;
+    runningCoreElevated = false;
     batch(() => {
       serviceStatus.set("stopped");
       uptimeSeconds.set(0);
@@ -785,6 +807,7 @@ export async function toggleService(): Promise<void> {
 async function cleanupToStoppedState(): Promise<void> {
   uptimeBaselineSecs = null;
   activeRuntimeEndpoint = null;
+  runningCoreElevated = false;
   stopCorePolling();
   batch(() => {
     serviceStatus.set("stopped");
@@ -861,7 +884,11 @@ async function fastRestartCore(options?: {
     });
 
     ioSummary.set({ inboundCount: prepared.inboundCount, outboundCount: prepared.outboundCount });
+    runningCoreElevated = Boolean(privilegeStatus().isElevated) || preferences().tunEnabled;
     serviceStatus.set("running");
+    if (preferences().tunEnabled && !privilegeStatus().isElevated) {
+      void refreshPrivilegeStatus();
+    }
     if (windowVisible()) {
       startCorePolling();
     }
@@ -906,6 +933,7 @@ async function fastRestartCore(options?: {
           inboundCount: fallbackPrepared.inboundCount,
           outboundCount: fallbackPrepared.outboundCount,
         });
+        runningCoreElevated = Boolean(privilegeStatus().isElevated) || prev.tunEnabled;
         serviceStatus.set("running");
         if (windowVisible()) {
           startCorePolling();
@@ -914,8 +942,13 @@ async function fastRestartCore(options?: {
           await adapter.setSystemProxy(true, prev.mixedPort).catch(() => undefined);
         }
         await refreshGroups();
-        appendAppLog("warn", t("tunRestartFailedRestored"));
-        addToast("warning", t("startFailed"), t("tunRestartFailedRestored"));
+        if (msg.startsWith("UAC_CANCELLED")) {
+          appendAppLog("info", t("privilegeRelaunchCancelled"));
+          addToast("info", t("privilegeRelaunchCancelled"));
+        } else {
+          appendAppLog("warn", t("tunRestartFailedRestored"));
+          addToast("warning", t("startFailed"), t("tunRestartFailedRestored"));
+        }
         return false;
       } catch {
         // Fall through to full stopped cleanup if even fallback cannot start
@@ -1032,7 +1065,11 @@ export async function updatePreferences(
 
   if (options?.restartCore && serviceStatus() === "running") {
     if (patch.tunEnabled !== undefined) {
-      if (adapter.capabilities.hotToggleTun && adapter.hotPatchConfig) {
+      const canHotToggleNow =
+        adapter.capabilities.hotToggleTun &&
+        adapter.hotPatchConfig &&
+        (!patch.tunEnabled || Boolean(privilegeStatus().isElevated) || runningCoreElevated);
+      if (canHotToggleNow && adapter.hotPatchConfig) {
         try {
           await adapter.hotPatchConfig({ tunEnabled: patch.tunEnabled });
           appendAppLog(
@@ -1128,11 +1165,60 @@ export async function promptElevationForTun(): Promise<void> {
   }
 }
 
+export async function refreshPrivilegeStatus(): Promise<PrivilegeStatus> {
+  const adapter = requireAdapter();
+  const paths = await ensureAppDirs();
+  const priv = adapter.refreshPrivilegeStatus
+    ? await adapter.refreshPrivilegeStatus(paths.root)
+    : adapter.getPrivilegeStatus();
+  privilegeStatus.set(priv);
+  return priv;
+}
+
+export async function installHelperTask(): Promise<void> {
+  const adapter = requireAdapter();
+  if (!adapter.installHelperTask) return;
+  const paths = await ensureAppDirs();
+  try {
+    const res = await adapter.installHelperTask(paths.root);
+    await refreshPrivilegeStatus();
+    if (res.cancelled) {
+      addToast("info", t("privilegeRelaunchCancelled"));
+      return;
+    }
+    if (!res.success) {
+      addToast("error", t("privilegeInstallHelper"), res.error || "Failed to install helper task");
+      return;
+    }
+    appendAppLog("info", t("privilegeHelperInstalled"));
+    addToast("success", t("privilegeInstallHelper"), t("privilegeHelperInstalled"));
+  } catch (err) {
+    addToast("error", t("privilegeInstallHelper"), err instanceof Error ? err.message : String(err));
+  }
+}
+
+export async function uninstallHelperTask(): Promise<void> {
+  const adapter = requireAdapter();
+  if (!adapter.uninstallHelperTask) return;
+  try {
+    const removed = await adapter.uninstallHelperTask();
+    await refreshPrivilegeStatus();
+    if (removed) {
+      appendAppLog("info", t("privilegeHelperUninstalled"));
+      addToast("info", t("privilegeUninstallHelper"), t("privilegeHelperUninstalled"));
+    } else {
+      addToast("info", t("privilegeRelaunchCancelled"));
+    }
+  } catch (err) {
+    addToast("error", t("privilegeUninstallHelper"), err instanceof Error ? err.message : String(err));
+  }
+}
+
 export async function requestTunToggle(checked: boolean): Promise<void> {
   const adapter = requireAdapter();
   const priv = adapter.getPrivilegeStatus();
   privilegeStatus.set(priv);
-  if (checked && !priv.isElevated) {
+  if (checked && !priv.canUseTun) {
     await promptElevationForTun();
     return;
   }

@@ -1,3 +1,4 @@
+use crate::helper;
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
@@ -8,9 +9,12 @@ pub struct PrivilegeStatus {
     pub arch: String,
     pub can_use_tun: bool,
     pub supports_uac_relaunch: bool,
+    pub helper_available: bool,
+    pub helper_registered: bool,
+    pub elevation_mode: String,
 }
 
-/// Pluggable privilege runner abstraction (Phase A: DirectElevatedRunner; Phase B: Carton-style mio-helper IPC).
+/// Pluggable privilege runner abstraction (`DirectElevatedRunner` and Carton-style `ScheduledHelperRunner`).
 pub trait PrivilegeRunner: Send + Sync {
     fn status(&self) -> PrivilegeStatus;
     fn can_start_tun(&self) -> bool;
@@ -30,6 +34,29 @@ impl PrivilegeRunner for DirectElevatedRunner {
     }
 
     fn request_elevation(&self) -> Result<bool, String> {
+        relaunch_elevated()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ScheduledHelperRunner {
+    pub app_slug: String,
+    pub data_dir: String,
+}
+
+impl PrivilegeRunner for ScheduledHelperRunner {
+    fn status(&self) -> PrivilegeStatus {
+        refresh_status(&self.app_slug, &self.data_dir)
+    }
+
+    fn can_start_tun(&self) -> bool {
+        is_elevated() || helper::is_helper_available()
+    }
+
+    fn request_elevation(&self) -> Result<bool, String> {
+        if self.can_start_tun() {
+            return Ok(true);
+        }
         relaunch_elevated()
     }
 }
@@ -71,16 +98,45 @@ pub fn is_elevated() -> bool {
     }
 }
 
-pub fn get_status() -> PrivilegeStatus {
+fn build_status(helper_registered: bool) -> PrivilegeStatus {
     let elevated = is_elevated();
     let is_windows = cfg!(target_os = "windows");
+    let helper_available = helper::is_helper_available();
+    let can_use_tun = elevated || helper_available;
+    let elevation_mode = if elevated {
+        "elevated"
+    } else if helper_available && helper_registered {
+        "helper_task"
+    } else if helper_available {
+        "helper_available"
+    } else if is_windows {
+        "uac_relaunch"
+    } else {
+        "unsupported"
+    };
     PrivilegeStatus {
         is_elevated: elevated,
         platform: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),
-        can_use_tun: elevated,
+        can_use_tun,
         supports_uac_relaunch: is_windows,
+        helper_available,
+        helper_registered,
+        elevation_mode: elevation_mode.to_string(),
     }
+}
+
+pub fn get_status() -> PrivilegeStatus {
+    build_status(helper::cached_task_registered())
+}
+
+pub fn refresh_status(app_slug: &str, data_dir: &str) -> PrivilegeStatus {
+    let registered = if helper::is_helper_available() {
+        helper::is_task_registration_current(app_slug, data_dir)
+    } else {
+        false
+    };
+    build_status(registered)
 }
 
 pub fn relaunch_elevated() -> Result<bool, String> {

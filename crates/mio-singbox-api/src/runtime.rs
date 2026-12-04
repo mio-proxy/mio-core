@@ -6,6 +6,7 @@ use crate::proto::{
     log_level_to_str,
 };
 use crate::version::validate_singbox_version;
+use mio_os::helper::{self, HelperStartRequest};
 use mio_os::privilege::is_elevated;
 use mio_os::process::{
     ClashModeStatus, CoreLogEntry, CoreStatePoll, GroupItemSnapshot, GroupSnapshot, JobHandle,
@@ -146,6 +147,7 @@ impl TelemetryState {
 struct SingBoxManager {
     child: Option<Child>,
     job: Option<JobHandle>,
+    via_helper: bool,
     pid: u32,
     started_at: Option<Instant>,
     endpoint_uri: String,
@@ -164,6 +166,7 @@ impl SingBoxManager {
         Self {
             child: None,
             job: None,
+            via_helper: false,
             pid: 0,
             started_at: None,
             endpoint_uri: String::new(),
@@ -339,14 +342,16 @@ pub fn set_connections_active(active: bool) {
 }
 
 pub fn stop_core() -> Result<bool, String> {
-    let (mut child_opt, running_flag, stop_flag, conn_notify, groups_notify) = {
+    let (mut child_opt, via_helper, running_flag, stop_flag, conn_notify, groups_notify) = {
         let mut mgr = global_mgr()
             .lock()
             .map_err(|_| "sing-box lock poisoned".to_string())?;
+        let was_helper = mgr.via_helper;
         mgr.stop_flag.store(true, Ordering::SeqCst);
         mgr.running.store(false, Ordering::SeqCst);
         mgr.started_at = None;
         mgr.pid = 0;
+        mgr.via_helper = false;
         mgr.endpoint_uri.clear();
         mgr.api_secret.clear();
         mgr.channel = None;
@@ -363,6 +368,7 @@ pub fn stop_core() -> Result<bool, String> {
         }
         (
             mgr.child.take(),
+            was_helper,
             mgr.running.clone(),
             mgr.stop_flag.clone(),
             mgr.connections_notify.clone(),
@@ -375,13 +381,40 @@ pub fn stop_core() -> Result<bool, String> {
     conn_notify.notify_waiters();
     groups_notify.notify_waiters();
 
+    let mut stopped = false;
+    if via_helper && helper::stop_kernel(true).unwrap_or(false) {
+        stopped = true;
+    }
     if let Some(ref mut child) = child_opt {
         let _ = child.kill();
         let _ = child.wait();
-        Ok(true)
-    } else {
-        Ok(false)
+        stopped = true;
     }
+    Ok(stopped)
+}
+
+fn ingest_helper_logs(
+    telemetry: &Arc<Mutex<TelemetryState>>,
+    helper_seq: &mut u64,
+    emit_logs: bool,
+) -> Option<helper::HelperStatusResponse> {
+    let status = helper::poll_status(*helper_seq).ok()?;
+    if let Some(last) = status.logs.last() {
+        *helper_seq = last.sequence;
+    }
+    if !status.logs.is_empty()
+        && let Ok(mut guard) = telemetry.lock()
+    {
+        for line in &status.logs {
+            let clean = strip_ansi(&line.message);
+            guard.push_stderr(&clean);
+            if emit_logs {
+                let (ts, lvl, msg) = parse_log_line(&clean, "info", &now_hms());
+                guard.push_log(ts, &lvl, msg);
+            }
+        }
+    }
+    Some(status)
 }
 
 async fn connect_channel(uri: &str) -> Result<Channel, String> {
@@ -410,12 +443,18 @@ async fn fetch_version(channel: Channel, secret: &str) -> Result<Version, String
 }
 
 pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
-    if req.tun_enabled && !is_elevated() {
-        return Err(
-            "ELEVATION_REQUIRED: TUN mode requires Administrator privileges on this OS."
-                .to_string(),
-        );
-    }
+    let use_helper = if req.tun_enabled && !is_elevated() {
+        if helper::is_helper_available() {
+            true
+        } else {
+            return Err(
+                "ELEVATION_REQUIRED: TUN mode requires Administrator privileges on this OS."
+                    .to_string(),
+            );
+        }
+    } else {
+        false
+    };
 
     let bin_path = Path::new(&req.bin_path);
     if !bin_path.is_file() {
@@ -437,20 +476,39 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
     std::fs::write(&runtime_cfg, &req.runtime_json)
         .map_err(|e| format!("Failed writing runtime-config.json: {e}"))?;
 
-    let mut cmd = cmd_no_window(bin_path);
-    cmd.args(["run", "-c"])
-        .arg(&runtime_cfg)
-        .current_dir(data_dir)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let (child_opt, job_handle, pid, stdout, stderr) = if use_helper {
+        let result_file = data_dir
+            .join("cache")
+            .join("windows-elevated-helper-start-result.json");
+        let resp = helper::start_kernel(
+            "miobox",
+            &req.data_dir,
+            &HelperStartRequest {
+                kernel_kind: "sing-box".to_string(),
+                binary_path: bin_path.to_string_lossy().into_owned(),
+                config_path: runtime_cfg.to_string_lossy().into_owned(),
+                working_directory: data_dir.to_string_lossy().into_owned(),
+                result_file_path: result_file.to_string_lossy().into_owned(),
+            },
+        )?;
+        (None, None, resp.pid.unwrap_or(0), None, None)
+    } else {
+        let mut cmd = cmd_no_window(bin_path);
+        cmd.args(["run", "-c"])
+            .arg(&runtime_cfg)
+            .current_dir(data_dir)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed spawning sing-box: {e}"))?;
-    let job_handle = attach_kill_on_close_job(&child);
-    let pid = child.id();
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed spawning sing-box: {e}"))?;
+        let job_handle = attach_kill_on_close_job(&child);
+        let pid = child.id();
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        (Some(child), job_handle, pid, stdout, stderr)
+    };
 
     let endpoint_uri = format!("http://{}:{}", req.api_host, req.api_port);
     let stop_flag = Arc::new(AtomicBool::new(false));
@@ -462,8 +520,9 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
         let mut mgr = global_mgr()
             .lock()
             .map_err(|_| "sing-box lock poisoned".to_string())?;
-        mgr.child = Some(child);
+        mgr.child = child_opt;
         mgr.job = job_handle;
+        mgr.via_helper = use_helper;
         mgr.pid = pid;
         mgr.started_at = Some(Instant::now());
         mgr.endpoint_uri = endpoint_uri.clone();
@@ -521,14 +580,31 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
     let deadline = Instant::now() + ready_timeout;
     let rt = tokio_rt();
     let mut connected_channel: Option<Channel> = None;
+    let mut helper_log_seq = 0_u64;
 
     while Instant::now() < deadline {
         if stop_flag.load(Ordering::Relaxed) {
             return Err("Start cancelled".to_string());
         }
 
-        // Check immediate process crash
-        {
+        // Check immediate process crash (direct child or helper-managed process)
+        if use_helper {
+            if let Some(st) = ingest_helper_logs(&telemetry, &mut helper_log_seq, true)
+                && !st.is_running
+            {
+                let _ = stop_core();
+                let recent = telemetry
+                    .lock()
+                    .map(|t| t.recent_stderr.iter().cloned().collect::<Vec<_>>().join(" | "))
+                    .unwrap_or_default();
+                let err_msg = st
+                    .error
+                    .filter(|e| !e.trim().is_empty())
+                    .or_else(|| (!recent.is_empty()).then_some(recent))
+                    .unwrap_or_else(|| "sing-box exited immediately".to_string());
+                return Err(err_msg);
+            }
+        } else {
             let mut mgr = global_mgr()
                 .lock()
                 .map_err(|_| "sing-box lock poisoned".to_string())?;
@@ -579,14 +655,54 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
         mgr.channel = Some(channel.clone());
     }
 
-    // Monitor unexpected exit
+    // Monitor unexpected exit (child or helper-managed process)
     {
         let sf = stop_flag.clone();
         let rf = running_flag.clone();
         let tel = telemetry.clone();
+        let gl = grpc_logs_connected.clone();
         std::thread::spawn(move || {
+            let mut seq = helper_log_seq;
             while !sf.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(350));
+                if use_helper {
+                    let status_opt = ingest_helper_logs(&tel, &mut seq, !gl.load(Ordering::Relaxed));
+                    let mut exit_msg: Option<String> = None;
+                    let still_mine = global_mgr()
+                        .lock()
+                        .map(|m| m.via_helper && m.pid == pid)
+                        .unwrap_or(false);
+                    if !still_mine {
+                        break;
+                    }
+                    if let Some(st) = status_opt
+                        && !st.is_running
+                        && !sf.load(Ordering::Relaxed)
+                    {
+                        if let Ok(mut mgr) = global_mgr().lock()
+                            && mgr.via_helper
+                            && mgr.pid == pid
+                        {
+                            mgr.pid = 0;
+                            mgr.via_helper = false;
+                            mgr.started_at = None;
+                            rf.store(false, Ordering::SeqCst);
+                        }
+                        exit_msg = Some(
+                            st.error
+                                .filter(|e| !e.trim().is_empty())
+                                .unwrap_or_else(|| "sing-box elevated helper exited unexpectedly".to_string()),
+                        );
+                    }
+                    if let Some(msg) = exit_msg {
+                        if let Ok(mut guard) = tel.lock() {
+                            guard.unexpected_exit = Some(msg);
+                        }
+                        break;
+                    }
+                    continue;
+                }
+
                 let mut exit_msg: Option<String> = None;
                 if let Ok(mut mgr) = global_mgr().try_lock() {
                     if mgr.pid != pid {
@@ -950,16 +1066,17 @@ fn apply_connection_event(
 }
 
 pub fn poll_core_state(after_log_id: u32) -> Result<CoreStatePoll, String> {
-    let (running, pid, uptime_secs, telemetry_arc) = {
+    let (running, running_elevated, pid, uptime_secs, telemetry_arc) = {
         let mgr = global_mgr()
             .lock()
             .map_err(|_| "sing-box lock poisoned".to_string())?;
         let running = mgr.running.load(Ordering::Relaxed);
+        let running_elevated = running && (is_elevated() || mgr.via_helper);
         let uptime_secs = mgr
             .started_at
             .map(|t| t.elapsed().as_secs() as u32)
             .unwrap_or(0);
-        (running, mgr.pid, uptime_secs, mgr.telemetry.clone())
+        (running, running_elevated, mgr.pid, uptime_secs, mgr.telemetry.clone())
     };
 
     let mut guard = telemetry_arc
@@ -975,6 +1092,7 @@ pub fn poll_core_state(after_log_id: u32) -> Result<CoreStatePoll, String> {
 
     Ok(CoreStatePoll {
         running,
+        running_elevated,
         pid,
         uptime_secs,
         unexpected_exit,

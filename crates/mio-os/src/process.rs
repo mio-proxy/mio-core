@@ -62,6 +62,8 @@ pub struct ClashModeStatus {
 #[serde(rename_all = "camelCase")]
 pub struct CoreStatePoll {
     pub running: bool,
+    #[serde(default)]
+    pub running_elevated: bool,
     pub pid: u32,
     pub uptime_secs: u32,
     pub unexpected_exit: Option<String>,

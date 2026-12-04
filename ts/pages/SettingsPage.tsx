@@ -32,6 +32,7 @@ import {
   importBackupFromPicker,
   installCustomKernelPath,
   installCustomKernelPicked,
+  installHelperTask,
   kernelBusy,
   kernelBusyMessage,
   kernelInfo,
@@ -41,6 +42,7 @@ import {
   relaunchAsAdmin,
   resetAllDataAction,
   t,
+  uninstallHelperTask,
   uninstallKernelAction,
   updateKernelLatest,
   updatePreferences,
@@ -285,22 +287,49 @@ export function SettingsPage() {
               </Text>
               <Text
                 class={`text-[12.5px] font-medium ${
-                  privilegeStatus().isElevated
+                  privilegeStatus().isElevated || privilegeStatus().helperRegistered
                     ? "text-[#248A3D] dark:text-[#30D158]"
                     : "text-[#515156] dark:text-[#AEAEB2]"
                 }`}
               >
-                {privilegeStatus().isElevated ? t("privilegeAdmin") : t("privilegeStandard")}
+                {privilegeStatus().isElevated
+                  ? t("privilegeAdmin")
+                  : privilegeStatus().helperRegistered
+                    ? t("privilegeHelperTaskReady")
+                    : privilegeStatus().helperAvailable
+                      ? t("privilegeHelperTaskAvailable")
+                      : t("privilegeStandard")}
               </Text>
             </View>
-            {!privilegeStatus().isElevated && privilegeStatus().supportsUacRelaunch && (
-              <AppleButton
-                size="sm"
-                variant="secondary"
-                label={t("privilegeRelaunchAdmin")}
-                icon={<ShieldIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
-                onPress={() => void relaunchAsAdmin()}
-              />
+            {!privilegeStatus().isElevated && (
+              <View class="flex-row items-center gap-2 shrink-0">
+                {privilegeStatus().helperAvailable && !privilegeStatus().helperRegistered && (
+                  <AppleButton
+                    size="sm"
+                    variant="secondary"
+                    label={t("privilegeInstallHelper")}
+                    icon={<ShieldIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                    onPress={() => void installHelperTask()}
+                  />
+                )}
+                {privilegeStatus().helperAvailable && privilegeStatus().helperRegistered && (
+                  <AppleButton
+                    size="sm"
+                    variant="ghost"
+                    label={t("privilegeUninstallHelper")}
+                    onPress={() => void uninstallHelperTask()}
+                  />
+                )}
+                {privilegeStatus().supportsUacRelaunch && !privilegeStatus().helperRegistered && (
+                  <AppleButton
+                    size="sm"
+                    variant="secondary"
+                    label={t("privilegeRelaunchAdmin")}
+                    icon={<ShieldIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                    onPress={() => void relaunchAsAdmin()}
+                  />
+                )}
+              </View>
             )}
           </View>
         </View>

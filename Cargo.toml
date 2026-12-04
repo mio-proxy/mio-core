@@ -4,4 +4,5 @@ members = [
     "crates/mio-os",
     "crates/mio-singbox-api",
     "crates/mio-clash-api",
+    "crates/mio-helper",
 ]
