@@ -4,7 +4,7 @@ import path from "path";
 import process from "process";
 import { Clipboard, Picker, batch, computed, effect, openUrl, setColorScheme, signal, type ImageAsset } from "nsh";
 import { AlertDialog } from "nsh/base";
-import { Application } from "nsh/desktop";
+import { Application, type WindowProgress } from "nsh/desktop";
 import {
   buildDefaultPreferences,
   collectUniqueLeafTargets,
@@ -22,6 +22,7 @@ import type {
   ConnectivityResult,
   CoreCapabilities,
   InboundOutboundSummary,
+  KernelDownloadProgress,
   KernelInfo,
   LogEntry,
   LogLevel,
@@ -176,6 +177,18 @@ export const kernelInfo = signal<KernelInfo>({
 });
 export const kernelBusy = signal<boolean>(false);
 export const kernelBusyMessage = signal<string>("");
+export const kernelDownloadProgress = signal<KernelDownloadProgress | null>(null);
+export const windowTaskbarProgress = computed<WindowProgress | null>(() => {
+  const p = kernelDownloadProgress();
+  if (!p || !p.active) return null;
+  if (p.phase === "downloading" && p.totalBytes && p.totalBytes > 0) {
+    return {
+      state: "normal",
+      value: Math.max(0, Math.min(1, p.downloadedBytes / p.totalBytes)),
+    };
+  }
+  return { state: "indeterminate" };
+});
 
 export const trafficStats = signal<TrafficStats>({
   uploadSpeed: 0,
@@ -1748,11 +1761,67 @@ export function clearLogsAction(): void {
   logs.set([]);
 }
 
+function kernelProgressEqual(a: KernelDownloadProgress | null, b: KernelDownloadProgress): boolean {
+  if (!a) return false;
+  return (
+    a.active === b.active &&
+    a.phase === b.phase &&
+    a.downloadedBytes === b.downloadedBytes &&
+    a.totalBytes === b.totalBytes &&
+    a.speedBps === b.speedBps &&
+    a.version === b.version &&
+    a.source === b.source &&
+    a.attempt === b.attempt &&
+    a.totalAttempts === b.totalAttempts &&
+    a.cancelled === b.cancelled
+  );
+}
+
+export function cancelKernelDownloadAction(): void {
+  activeAdapter?.cancelKernelDownload?.();
+  const current = kernelDownloadProgress();
+  if (current && current.active && !current.cancelled) {
+    kernelDownloadProgress.set({
+      ...current,
+      phase: "cancelling",
+      speedBps: 0,
+      cancelled: true,
+    });
+    kernelBusyMessage.set(t("kernelPhaseCancelling"));
+  }
+}
+
 export async function updateKernelLatest(): Promise<void> {
   const adapter = requireAdapter();
   if (kernelBusy()) return;
   kernelBusy.set(true);
   kernelBusyMessage.set(t("kernelChecking"));
+  kernelDownloadProgress.set({
+    active: true,
+    phase: "checking",
+    downloadedBytes: 0,
+    totalBytes: null,
+    speedBps: 0,
+    version: "",
+    source: "",
+    attempt: 0,
+    totalAttempts: 0,
+    cancelled: false,
+  });
+
+  const pollTimerId = adapter.pollKernelDownloadProgress
+    ? setInterval(() => {
+        try {
+          const snap = adapter.pollKernelDownloadProgress?.();
+          if (snap && snap.active && !kernelProgressEqual(kernelDownloadProgress(), snap)) {
+            kernelDownloadProgress.set(snap);
+          }
+        } catch {
+          // Ignore transient poll errors
+        }
+      }, 120)
+    : null;
+
   try {
     const paths = await ensureAppDirs();
     kernelBusyMessage.set(t("kernelInstalling"));
@@ -1766,9 +1835,16 @@ export async function updateKernelLatest(): Promise<void> {
     addToast("success", t("kernelInstallOk", { version: info.version }), info.path);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    appendAppLog("error", `Kernel update failed: ${msg}`);
-    addToast("error", t("settingsSectionKernel"), msg);
+    if (msg.includes("KERNEL_DOWNLOAD_CANCELLED")) {
+      appendAppLog("info", t("kernelDownloadCancelled"));
+      addToast("info", t("kernelDownloadCancelled"));
+    } else {
+      appendAppLog("error", `Kernel update failed: ${msg}`);
+      addToast("error", t("settingsSectionKernel"), msg);
+    }
   } finally {
+    if (pollTimerId !== null) clearInterval(pollTimerId);
+    kernelDownloadProgress.set(null);
     kernelBusy.set(false);
     kernelBusyMessage.set("");
   }
@@ -1784,12 +1860,49 @@ export async function installCustomKernelPicked(): Promise<void> {
   try {
     const paths = await ensureAppDirs();
     const buf = new Uint8Array(await first.file.arrayBuffer());
+    kernelDownloadProgress.set({
+      active: true,
+      phase: "downloading",
+      downloadedBytes: 0,
+      totalBytes: buf.byteLength,
+      speedBps: 0,
+      version: first.file.name,
+      source: "local",
+      attempt: 1,
+      totalAttempts: 1,
+      cancelled: false,
+    });
     const stagedPath = path.join(paths.root, `staged-${Date.now()}.bin`);
     const chunkSize = 1536 * 1024;
     for (let offset = 0, idx = 0; offset < buf.byteLength; offset += chunkSize, idx++) {
-      const slice = buf.subarray(offset, Math.min(offset + chunkSize, buf.byteLength));
+      const end = Math.min(offset + chunkSize, buf.byteLength);
+      const slice = buf.subarray(offset, end);
       await adapter.writeBinaryChunk(stagedPath, uint8ToBase64(slice), idx > 0);
+      kernelDownloadProgress.set({
+        active: true,
+        phase: "downloading",
+        downloadedBytes: end,
+        totalBytes: buf.byteLength,
+        speedBps: 0,
+        version: first.file.name,
+        source: "local",
+        attempt: 1,
+        totalAttempts: 1,
+        cancelled: false,
+      });
     }
+    kernelDownloadProgress.set({
+      active: true,
+      phase: "extracting",
+      downloadedBytes: buf.byteLength,
+      totalBytes: buf.byteLength,
+      speedBps: 0,
+      version: first.file.name,
+      source: "local",
+      attempt: 1,
+      totalAttempts: 1,
+      cancelled: false,
+    });
     const info = await adapter.installCustomKernelStaged(paths.root, stagedPath, first.file.name);
     kernelInfo.set(info);
     appendAppLog("info", t("kernelInstallOk", { version: info.version }));
@@ -1799,6 +1912,7 @@ export async function installCustomKernelPicked(): Promise<void> {
     appendAppLog("error", `Kernel import failed: ${msg}`);
     addToast("error", t("kernelInstallCustom"), msg);
   } finally {
+    kernelDownloadProgress.set(null);
     kernelBusy.set(false);
     kernelBusyMessage.set("");
   }

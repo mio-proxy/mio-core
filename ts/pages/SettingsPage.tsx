@@ -3,6 +3,7 @@ import { AlertDialog, Input } from "nsh/base";
 import {
   AppleButton,
   AppleCard,
+  AppleProgressBar,
   AppleSegmented,
   AppleSelect,
   AppleSwitch,
@@ -20,9 +21,11 @@ import {
   UploadIcon,
 } from "../components/Icons";
 import { DOWNLOAD_MIRROR_OPTIONS, supportsNativeBackdrop } from "../config";
+import { formatBytes, formatSpeed } from "../format";
 import { ACCENT_PRESETS } from "../theme";
 import { getAppShellMetadata } from "../updater";
 import {
+  cancelKernelDownloadAction,
   checkAppUpdate,
   copyToClipboard,
   exportBackupToClipboardOrFile,
@@ -35,6 +38,7 @@ import {
   installHelperTask,
   kernelBusy,
   kernelBusyMessage,
+  kernelDownloadProgress,
   kernelInfo,
   openDataDirectory,
   preferences,
@@ -47,7 +51,42 @@ import {
   updateKernelLatest,
   updatePreferences,
 } from "../store";
-import type { KernelChannel, LanguageCode, ThemeMode, WindowBackdropMode } from "../types";
+import type { KernelChannel, KernelDownloadProgress, LanguageCode, ThemeMode, WindowBackdropMode } from "../types";
+
+function formatKernelPhaseLabel(p: KernelDownloadProgress): string {
+  switch (p.phase) {
+    case "checking":
+      return t("kernelPhaseChecking");
+    case "cancelling":
+      return t("kernelPhaseCancelling");
+    case "extracting":
+      return p.version ? `${t("kernelPhaseExtracting")} ${p.version}` : t("kernelPhaseExtracting");
+    case "verifying":
+      return p.version ? `${t("kernelPhaseVerifying")} ${p.version}` : t("kernelPhaseVerifying");
+    case "downloading": {
+      const ver = p.version ? ` ${p.version}` : "";
+      const src = p.source && p.source !== "local" ? ` · ${p.source}` : "";
+      const retry = p.attempt > 1 && p.totalAttempts > 1 ? ` (${p.attempt}/${p.totalAttempts})` : "";
+      return `${t("kernelPhaseDownloading")}${ver}${src}${retry}`;
+    }
+    default:
+      return t("kernelInstalling");
+  }
+}
+
+function formatKernelMetricsText(p: KernelDownloadProgress): string {
+  if (p.phase !== "downloading") return "";
+  if (p.totalBytes && p.totalBytes > 0) {
+    const pct = Math.round(Math.min(100, (p.downloadedBytes / p.totalBytes) * 100));
+    const speed = p.speedBps > 0 ? ` · ${formatSpeed(p.speedBps)}` : "";
+    return `${formatBytes(p.downloadedBytes)} / ${formatBytes(p.totalBytes)} · ${pct}%${speed}`;
+  }
+  if (p.downloadedBytes > 0) {
+    const speed = p.speedBps > 0 ? ` · ${formatSpeed(p.speedBps)}` : "";
+    return `${formatBytes(p.downloadedBytes)}${speed}`;
+  }
+  return "";
+}
 
 const CUSTOM_MIRROR_SENTINEL = "__custom__";
 
@@ -59,6 +98,7 @@ export function SettingsPage() {
   const prefs = () => preferences();
   const kernel = () => kernelInfo();
   const busy = () => kernelBusy();
+  const progress = () => kernelDownloadProgress();
   const dark = () => isDark();
   const dataRoot = getAppDataRootPath();
 
@@ -162,15 +202,58 @@ export function SettingsPage() {
               )}
             </View>
 
-            <AppleButton
-              size="md"
-              variant="primary"
-              disabled={busy()}
-              label={busy() ? kernelBusyMessage() || t("kernelInstalling") : t("kernelCheckUpdate")}
-              icon={<RefreshCwIcon size={13} color="#FFFFFF" />}
-              onPress={() => void updateKernelLatest()}
-            />
+            {progress()?.active && progress()?.source !== "local" ? (
+              <AppleButton
+                size="md"
+                variant="secondary"
+                disabled={Boolean(progress()?.cancelled)}
+                label={progress()?.cancelled ? t("kernelPhaseCancelling") : t("kernelDownloadCancel")}
+                onPress={cancelKernelDownloadAction}
+              />
+            ) : (
+              <AppleButton
+                size="md"
+                variant="primary"
+                disabled={busy()}
+                label={busy() ? kernelBusyMessage() || t("kernelInstalling") : t("kernelCheckUpdate")}
+                icon={<RefreshCwIcon size={13} color="#FFFFFF" />}
+                onPress={() => void updateKernelLatest()}
+              />
+            )}
           </View>
+
+          {(() => {
+            const p = progress();
+            if (!p || !p.active) return null;
+            const total = p.totalBytes ?? 0;
+            const hasTotal = p.phase === "downloading" && total > 0;
+            const pct = hasTotal ? Math.min(100, Math.round((p.downloadedBytes / total) * 100)) : 0;
+            const phaseText = formatKernelPhaseLabel(p);
+            const metricsText = formatKernelMetricsText(p);
+
+            return (
+              <View class="rounded-[10px] px-3 py-2.5 bg-black/[0.03] dark:bg-white/[0.04] border border-black/[0.05] dark:border-white/[0.06] flex-col gap-2">
+                <View class="flex-row items-center justify-between gap-2">
+                  <Text class="text-[12px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7] truncate flex-1 min-w-0">
+                    {phaseText}
+                  </Text>
+                  {Boolean(metricsText) && (
+                    <Text
+                      class="text-[11.5px] font-medium text-[#515156] dark:text-[#98989D] shrink-0"
+                      style={TABULAR_NUMS_STYLE}
+                    >
+                      {metricsText}
+                    </Text>
+                  )}
+                </View>
+                <AppleProgressBar
+                  value={pct}
+                  indeterminate={!hasTotal}
+                  accessibilityLabel={phaseText}
+                />
+              </View>
+            );
+          })()}
 
           {/* P1-4: Release Channel + Download Mirror */}
           <View class="flex-row items-center justify-between gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">

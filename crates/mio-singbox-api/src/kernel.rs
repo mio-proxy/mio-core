@@ -1,7 +1,8 @@
 use crate::version::validate_singbox_version;
 use mio_os::archive::{
-    download_with_mirror, fetch_github_atom_latest_tag, github_release_asset,
-    install_archive_or_binary_bytes,
+    KERNEL_CANCELLED_ERR, KernelProgressGuard, begin_kernel_progress, download_with_mirror,
+    fetch_github_atom_latest_tag, github_release_asset, install_archive_or_binary_bytes,
+    is_kernel_download_cancelled, set_kernel_progress_phase,
 };
 use mio_os::process::{ConfigCheckResult, KernelInfo, cmd_no_window, find_in_path};
 use std::path::{Path, PathBuf};
@@ -164,10 +165,13 @@ pub fn install_latest_kernel(
     channel: &str,
     mirror: Option<&str>,
 ) -> Result<KernelInfo, String> {
+    let _progress_guard = KernelProgressGuard;
+    begin_kernel_progress("checking");
+
     let (os, arch, ext) = target_asset_suffix();
     let expected_suffix = format!("-{os}-{arch}.{ext}");
 
-    let (_tag, asset_url, asset_name) = match github_release_asset(
+    let (tag, asset_url, asset_name) = match github_release_asset(
         OWNER_REPO,
         "MioBox",
         channel,
@@ -190,6 +194,9 @@ pub fn install_latest_kernel(
     ) {
         Ok(found) => found,
         Err(_) => {
+            if is_kernel_download_cancelled() {
+                return Err(KERNEL_CANCELLED_ERR.to_string());
+            }
             let tag = fetch_github_atom_latest_tag(OWNER_REPO, "MioBox")?;
             let ver = tag.trim_start_matches('v');
             let asset_name = format!("sing-box-{ver}-{os}-{arch}.{ext}");
@@ -199,11 +206,23 @@ pub fn install_latest_kernel(
         }
     };
 
+    if is_kernel_download_cancelled() {
+        return Err(KERNEL_CANCELLED_ERR.to_string());
+    }
+
+    set_kernel_progress_phase("downloading", Some(&tag));
     let bytes = download_with_mirror(&asset_url, "MioBox", mirror)?;
+
+    if is_kernel_download_cancelled() {
+        return Err(KERNEL_CANCELLED_ERR.to_string());
+    }
+
+    set_kernel_progress_phase("extracting", Some(&tag));
     let dest = managed_binary_path(data_dir);
     let target_bin = binary_filename();
     install_archive_or_binary_bytes(&bytes, &asset_name, &[target_bin], &dest)?;
 
+    set_kernel_progress_phase("verifying", Some(&tag));
     let info = detect_kernel(data_dir);
     if !info.installed {
         return Err("Extracted sing-box binary could not be verified".to_string());

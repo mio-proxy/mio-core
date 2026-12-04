@@ -173,6 +173,27 @@ export interface HelperTaskInstallResult {
   error?: string | null;
 }
 
+export type KernelDownloadPhase =
+  | "idle"
+  | "checking"
+  | "downloading"
+  | "extracting"
+  | "verifying"
+  | "cancelling";
+
+export interface KernelDownloadProgress {
+  active: boolean;
+  phase: KernelDownloadPhase;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  speedBps: number;
+  version: string;
+  source: string;
+  attempt: number;
+  totalAttempts: number;
+  cancelled: boolean;
+}
+
 export interface CoreStatePoll {
   running: boolean;
   runningElevated?: boolean;
@@ -285,6 +306,8 @@ export interface ProxyCoreAdapter {
   writeBinaryChunk(filePath: string, base64Data: string, append: boolean): Promise<void>;
   installCustomKernelStaged(dataDir: string, stagedPath: string, originalName: string): Promise<KernelInfo>;
   uninstallKernel(dataDir: string): Promise<KernelInfo>;
+  pollKernelDownloadProgress?(): KernelDownloadProgress;
+  cancelKernelDownload?(): boolean;
 
   startCore(params: {
     binPath: string;

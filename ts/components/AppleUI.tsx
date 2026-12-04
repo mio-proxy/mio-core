@@ -10,7 +10,7 @@ import {
   type ViewStyle,
 } from "nsh";
 import type { JSX } from "nsh/jsx-runtime";
-import { Select, Switch, type SelectItem } from "nsh/base";
+import { Progress, Select, Switch, type SelectItem } from "nsh/base";
 import { isWindowsAcrylic } from "../config";
 import { formatSpeed } from "../format";
 import { dismissToast, preferences, privilegeStatus, toasts } from "../store";
@@ -390,6 +390,34 @@ export function StatusDot(props: { status: ServiceStatus }) {
         }`}
       />
     </View>
+  );
+}
+
+export function AppleProgressBar(props: {
+  value?: number;
+  indeterminate?: boolean;
+  accessibilityLabel?: string;
+}) {
+  const accent = useAccentPalette();
+  const clamped = () => Math.max(0, Math.min(100, props.value ?? 0));
+
+  return (
+    <Progress
+      value={props.indeterminate ? undefined : clamped()}
+      indeterminate={props.indeterminate}
+      accessibilityLabel={props.accessibilityLabel}
+      class="w-full"
+      trackClass="w-full h-[5px] rounded-full overflow-hidden bg-black/[0.08] dark:bg-white/[0.12]"
+      indicatorClass={
+        props.indeterminate
+          ? "w-full h-full rounded-full animate-pulse"
+          : "h-full rounded-full transition-all duration-150"
+      }
+      indicatorStyle={{
+        backgroundColor: accent.icon,
+        ...(props.indeterminate ? { opacity: 0.72 } : {}),
+      }}
+    />
   );
 }
 

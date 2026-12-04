@@ -1,13 +1,151 @@
 use base64::Engine;
 use std::io::Read;
 use std::path::Path;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 const BUILTIN_MIRROR_FALLBACKS: [&str; 2] = ["https://ghfast.top/", "https://gh-proxy.com/"];
+pub const KERNEL_CANCELLED_ERR: &str = "KERNEL_DOWNLOAD_CANCELLED";
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KernelDownloadProgress {
+    pub active: bool,
+    pub phase: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub speed_bps: u64,
+    pub version: String,
+    pub source: String,
+    pub attempt: u32,
+    pub total_attempts: u32,
+    pub cancelled: bool,
+}
+
+impl Default for KernelDownloadProgress {
+    fn default() -> Self {
+        Self {
+            active: false,
+            phase: "idle".to_string(),
+            downloaded_bytes: 0,
+            total_bytes: None,
+            speed_bps: 0,
+            version: String::new(),
+            source: String::new(),
+            attempt: 0,
+            total_attempts: 0,
+            cancelled: false,
+        }
+    }
+}
+
+static KERNEL_PROGRESS: OnceLock<Mutex<KernelDownloadProgress>> = OnceLock::new();
+static KERNEL_CANCELLED: AtomicBool = AtomicBool::new(false);
+
+fn progress_lock() -> &'static Mutex<KernelDownloadProgress> {
+    KERNEL_PROGRESS.get_or_init(|| Mutex::new(KernelDownloadProgress::default()))
+}
+
+pub fn begin_kernel_progress(phase: &str) {
+    KERNEL_CANCELLED.store(false, Ordering::SeqCst);
+    if let Ok(mut guard) = progress_lock().lock() {
+        *guard = KernelDownloadProgress {
+            active: true,
+            phase: phase.to_string(),
+            ..KernelDownloadProgress::default()
+        };
+    }
+}
+
+pub fn set_kernel_progress_phase(phase: &str, version: Option<&str>) {
+    if let Ok(mut guard) = progress_lock().lock() {
+        guard.active = true;
+        guard.phase = phase.to_string();
+        if let Some(ver) = version {
+            guard.version = ver.to_string();
+        }
+        if phase != "downloading" {
+            guard.speed_bps = 0;
+        }
+    }
+}
+
+pub fn finish_kernel_progress() {
+    KERNEL_CANCELLED.store(false, Ordering::SeqCst);
+    if let Ok(mut guard) = progress_lock().lock() {
+        *guard = KernelDownloadProgress::default();
+    }
+}
+
+pub fn cancel_kernel_download() -> bool {
+    let was_active = progress_lock()
+        .lock()
+        .map(|mut guard| {
+            if !guard.active {
+                return false;
+            }
+            guard.cancelled = true;
+            guard.phase = "cancelling".to_string();
+            guard.speed_bps = 0;
+            true
+        })
+        .unwrap_or(false);
+    if was_active {
+        KERNEL_CANCELLED.store(true, Ordering::SeqCst);
+    }
+    was_active
+}
+
+pub fn is_kernel_download_cancelled() -> bool {
+    KERNEL_CANCELLED.load(Ordering::SeqCst)
+}
+
+pub fn get_kernel_download_progress() -> KernelDownloadProgress {
+    progress_lock()
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
+pub struct KernelProgressGuard;
+
+impl Drop for KernelProgressGuard {
+    fn drop(&mut self) {
+        finish_kernel_progress();
+    }
+}
+
+pub fn download_source_label(url: &str) -> String {
+    let rest = url
+        .split_once("://")
+        .map(|(_, after)| after)
+        .unwrap_or(url);
+    let host = rest.split('/').next().unwrap_or(rest).trim();
+    if host.eq_ignore_ascii_case("github.com")
+        || host.ends_with(".githubusercontent.com")
+        || host.eq_ignore_ascii_case("githubusercontent.com")
+    {
+        "GitHub".to_string()
+    } else if host.is_empty() {
+        "Mirror".to_string()
+    } else {
+        host.to_string()
+    }
+}
 
 pub fn http_agent(timeout_secs: u64) -> ureq::Agent {
     let config = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(timeout_secs)))
+        .build();
+    config.into()
+}
+
+fn download_http_agent() -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_recv_response(Some(Duration::from_secs(20)))
+        .timeout_global(Some(Duration::from_secs(180)))
         .build();
     config.into()
 }
@@ -162,7 +300,7 @@ pub fn download_with_mirror(
     user_agent: &str,
     preferred_mirror: Option<&str>,
 ) -> Result<Vec<u8>, String> {
-    let agent = http_agent(120);
+    let agent = download_http_agent();
     let mut candidates: Vec<String> = Vec::new();
     let custom = preferred_mirror.map(str::trim).unwrap_or("");
 
@@ -176,21 +314,125 @@ pub fn download_with_mirror(
         }
     }
 
+    let total_attempts = u32::try_from(candidates.len()).unwrap_or(1);
     let mut last_err = String::new();
-    for url in candidates {
+
+    for (idx, url) in candidates.into_iter().enumerate() {
+        if is_kernel_download_cancelled() {
+            return Err(KERNEL_CANCELLED_ERR.to_string());
+        }
+
+        let attempt = u32::try_from(idx + 1).unwrap_or(1);
+        let source_label = download_source_label(&url);
+        if let Ok(mut guard) = progress_lock().lock() {
+            guard.active = true;
+            guard.phase = "downloading".to_string();
+            guard.downloaded_bytes = 0;
+            guard.total_bytes = None;
+            guard.speed_bps = 0;
+            guard.source = source_label;
+            guard.attempt = attempt;
+            guard.total_attempts = total_attempts;
+        }
+
         match agent.get(&url).header("User-Agent", user_agent).call() {
             Ok(mut resp) => {
-                let mut buf = Vec::with_capacity(16 * 1024 * 1024);
-                match resp.body_mut().as_reader().read_to_end(&mut buf) {
-                    Ok(_) if !buf.is_empty() => return Ok(buf),
-                    Ok(_) => last_err = "Empty archive response".to_string(),
-                    Err(e) => last_err = format!("Stream read failed: {e}"),
+                let total_bytes = resp
+                    .headers()
+                    .get("content-length")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .filter(|&n| n > 0);
+
+                if let Ok(mut guard) = progress_lock().lock() {
+                    guard.total_bytes = total_bytes;
+                }
+
+                let cap = total_bytes
+                    .and_then(|n| usize::try_from(n).ok())
+                    .map(|n| n.min(256 * 1024 * 1024))
+                    .unwrap_or(16 * 1024 * 1024);
+                let mut buf = Vec::with_capacity(cap);
+                let mut chunk = vec![0u8; 64 * 1024];
+                let mut reader = resp.body_mut().as_reader();
+
+                let mut downloaded: u64 = 0;
+                let mut window_start = Instant::now();
+                let mut window_bytes: u64 = 0;
+                let mut last_publish = Instant::now();
+                let mut stream_err: Option<String> = None;
+
+                loop {
+                    if is_kernel_download_cancelled() {
+                        return Err(KERNEL_CANCELLED_ERR.to_string());
+                    }
+
+                    match reader.read(&mut chunk) {
+                        Ok(0) => {
+                            let elapsed = window_start.elapsed().as_secs_f64();
+                            let speed_bps = if elapsed > 0.05 {
+                                (window_bytes as f64 / elapsed) as u64
+                            } else {
+                                0
+                            };
+                            if let Ok(mut guard) = progress_lock().lock() {
+                                guard.downloaded_bytes = downloaded;
+                                if speed_bps > 0 {
+                                    guard.speed_bps = speed_bps;
+                                }
+                            }
+                            break;
+                        }
+                        Ok(n) => {
+                            buf.extend_from_slice(&chunk[..n]);
+                            downloaded = downloaded.saturating_add(n as u64);
+                            window_bytes = window_bytes.saturating_add(n as u64);
+
+                            if last_publish.elapsed() >= Duration::from_millis(80)
+                                || window_bytes >= 256 * 1024
+                            {
+                                let elapsed = window_start.elapsed().as_secs_f64();
+                                let speed_bps = if elapsed > 0.05 {
+                                    (window_bytes as f64 / elapsed) as u64
+                                } else {
+                                    0
+                                };
+                                if let Ok(mut guard) = progress_lock().lock() {
+                                    guard.downloaded_bytes = downloaded;
+                                    if speed_bps > 0 {
+                                        guard.speed_bps = speed_bps;
+                                    }
+                                }
+                                last_publish = Instant::now();
+                                if elapsed >= 1.5 {
+                                    window_start = Instant::now();
+                                    window_bytes = 0;
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            stream_err = Some(format!("Stream read failed: {e}"));
+                            break;
+                        }
+                    }
+                }
+
+                if let Some(err_msg) = stream_err {
+                    last_err = err_msg;
+                } else if !buf.is_empty() {
+                    return Ok(buf);
+                } else {
+                    last_err = "Empty archive response".to_string();
                 }
             }
             Err(e) => {
                 last_err = format!("{e}");
             }
         }
+    }
+
+    if is_kernel_download_cancelled() {
+        return Err(KERNEL_CANCELLED_ERR.to_string());
     }
 
     Err(format!("Download failed: {last_err}"))
@@ -357,5 +599,44 @@ mod tests {
             apply_mirror_url("https://example.com/file.zip", "https://ghfast.top/"),
             "https://example.com/file.zip"
         );
+    }
+
+    #[test]
+    fn tracks_source_labels_and_progress_lifecycle() {
+        assert_eq!(
+            download_source_label("https://github.com/SagerNet/sing-box/releases/download/v1.14.6/sb.zip"),
+            "GitHub"
+        );
+        assert_eq!(
+            download_source_label("https://objects.githubusercontent.com/github-production-release-asset/foo"),
+            "GitHub"
+        );
+        assert_eq!(
+            download_source_label("https://ghfast.top/https://github.com/foo/bar.zip"),
+            "ghfast.top"
+        );
+
+        begin_kernel_progress("checking");
+        let p0 = get_kernel_download_progress();
+        assert!(p0.active);
+        assert_eq!(p0.phase, "checking");
+        assert!(!p0.cancelled);
+
+        set_kernel_progress_phase("downloading", Some("v1.14.6"));
+        let p1 = get_kernel_download_progress();
+        assert_eq!(p1.phase, "downloading");
+        assert_eq!(p1.version, "v1.14.6");
+
+        assert!(cancel_kernel_download());
+        assert!(is_kernel_download_cancelled());
+        let p2 = get_kernel_download_progress();
+        assert!(p2.cancelled);
+        assert_eq!(p2.phase, "cancelling");
+
+        finish_kernel_progress();
+        let p3 = get_kernel_download_progress();
+        assert!(!p3.active);
+        assert_eq!(p3.phase, "idle");
+        assert!(!is_kernel_download_cancelled());
     }
 }
