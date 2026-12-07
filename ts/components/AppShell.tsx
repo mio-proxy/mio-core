@@ -1,9 +1,17 @@
-import { Image, Text, View } from "nsh";
+import { Image, Text, View, createAnimatedValue, createMotion, effect, reduceMotion, type Motion } from "nsh";
 import type { JSX } from "nsh/jsx-runtime";
 import { Select } from "nsh/base";
 import { isAvailable as desktopAvailable, titleBar } from "nsh/desktop";
 import { resolveEffectiveBackdrop } from "../config";
 import { formatUptime } from "../format";
+import {
+  MOTION_SPRING,
+  POPUP_MOTION_PROPS,
+  POPUP_TRANSITION_CLASS,
+  playActionAck,
+  playGlyphReplace,
+  playNavIconEffect,
+} from "../motion";
 import { useAccentPalette } from "../theme";
 import {
   activeTab,
@@ -57,6 +65,10 @@ const NAV_ITEMS: NavItemDef[] = [
   { id: "settings", labelKey: "navSettings", icon: (c) => <SettingsIcon size={16} color={c} /> },
 ];
 
+const NAV_ITEM_HEIGHT = 35;
+const NAV_ITEM_GAP = 4;
+const NAV_STRIDE = NAV_ITEM_HEIGHT + NAV_ITEM_GAP;
+
 export function AppShell() {
   const brand = getAppBrand();
   const { appIcon } = getAppAssets();
@@ -67,6 +79,43 @@ export function AppShell() {
   const activeConnCount = () => connections().filter((c) => c.active).length;
   const backdropMode = () => resolveEffectiveBackdrop(preferences().windowBackdrop, privilegeStatus().platform);
   const hasNativeBackdrop = () => backdropMode() !== "none";
+
+  const initialIdx = Math.max(
+    0,
+    NAV_ITEMS.findIndex((n) => n.id === activeTab()),
+  );
+  const navPillY = createAnimatedValue(initialIdx * NAV_STRIDE);
+  const navIconMotions = new Map<NavTab, Motion>(NAV_ITEMS.map((item) => [item.id, createMotion()]));
+  const toggleGlyphMotion = createMotion();
+  const togglePillMotion = createMotion();
+
+  let prevTab: NavTab | null = null;
+  effect(() => {
+    const current = activeTab();
+    const idx = Math.max(
+      0,
+      NAV_ITEMS.findIndex((n) => n.id === current),
+    );
+    const targetY = idx * NAV_STRIDE;
+    if (prevTab === null || reduceMotion()) {
+      navPillY.set(targetY);
+    } else if (current !== prevTab) {
+      void navPillY.spring(targetY, MOTION_SPRING.selection);
+      const m = navIconMotions.get(current);
+      if (m) playNavIconEffect(m, current);
+    }
+    prevTab = current;
+  });
+
+  let prevRunning: boolean | null = null;
+  effect(() => {
+    const running = serviceStatus() === "running";
+    if (prevRunning !== null && running !== prevRunning) {
+      playGlyphReplace(toggleGlyphMotion);
+      if (running) playActionAck(togglePillMotion);
+    }
+    prevRunning = running;
+  });
 
   const pageTitle = () => {
     const def = NAV_ITEMS.find((n) => n.id === tab());
@@ -143,52 +192,62 @@ export function AppShell() {
               </Text>
             </View>
 
-            <View
-              role="button"
-              accessible
-              accessibilityLabel={isRunning() ? t("actionStop") : t("actionStart")}
-              onPress={() => {
-                if (!isBusy()) void toggleService();
-              }}
-              class={`h-[34px] min-w-[144px] px-4 rounded-full flex-row items-center justify-center gap-2 transition-all duration-200 active:scale-[0.97] ${
-                isRunning()
-                  ? "bg-[#34C759]/15 hover:bg-[#34C759]/22 border border-[#34C759]/35 dark:bg-[#30D158]/20 dark:border-[#30D158]/35"
-                  : isBusy()
-                    ? "bg-[#FF9500]/16 border border-[#FF9500]/30 animate-pulse"
-                    : isWinAcrylic()
-                      ? "bg-white/62 hover:bg-white/80 active:bg-white/50 border border-black/[0.10] shadow-[0_1px_3px_rgba(0,0,0,0.06)] dark:bg-white/[0.11] dark:hover:bg-white/[0.16] dark:border-white/[0.14]"
-                      : "bg-white/90 hover:bg-white active:bg-[#F2F2F5] border border-black/[0.12] shadow-[0_1px_3px_rgba(0,0,0,0.08)] dark:bg-white/[0.12] dark:hover:bg-white/[0.16] dark:border-white/[0.14]"
-              }`}
-            >
-              {isRunning() ? (
-                <>
-                  <PauseIcon size={13} color={isDark() ? "#30D158" : "#248A3D"} />
-                  <View class="w-[1px] h-3.5 bg-[#34C759]/35 dark:bg-[#30D158]/40" />
-                  <Text
-                    class="text-[12.5px] font-semibold text-[#248A3D] dark:text-[#30D158] truncate"
-                    style={TABULAR_NUMS_STYLE}
-                  >
-                    {formatUptime(uptimeSeconds())}
-                  </Text>
-                </>
-              ) : (
-                <>
-                  <PlayIcon size={12} color={isBusy() ? "#C96400" : useAccentPalette().icon} />
-                  <Text
-                    class={`text-[12.5px] font-semibold truncate ${
-                      isBusy() ? "text-[#C96400] dark:text-[#FF9F0A]" : "text-[#1D1D1F] dark:text-[#F5F5F7]"
-                    }`}
-                  >
-                    {isBusy() ? statusText() : t("actionStart")}
-                  </Text>
-                </>
-              )}
+            <View style={togglePillMotion.style}>
+              <View
+                role="button"
+                accessible
+                accessibilityLabel={isRunning() ? t("actionStop") : t("actionStart")}
+                onPress={() => {
+                  if (!isBusy()) void toggleService();
+                }}
+                class={`h-[34px] min-w-[144px] px-4 rounded-full flex-row items-center justify-center gap-2 transition-all duration-200 active:scale-[0.97] motion-reduce:active:scale-100 motion-reduce:transition-none ${
+                  isRunning()
+                    ? "bg-[#34C759]/15 hover:bg-[#34C759]/22 border border-[#34C759]/35 dark:bg-[#30D158]/20 dark:border-[#30D158]/35"
+                    : isBusy()
+                      ? "bg-[#FF9500]/16 border border-[#FF9500]/30 animate-pulse motion-reduce:animate-none"
+                      : isWinAcrylic()
+                        ? "bg-white/62 hover:bg-white/80 active:bg-white/50 border border-black/[0.10] shadow-[0_1px_3px_rgba(0,0,0,0.06)] dark:bg-white/[0.11] dark:hover:bg-white/[0.16] dark:border-white/[0.14]"
+                        : "bg-white/90 hover:bg-white active:bg-[#F2F2F5] border border-black/[0.12] shadow-[0_1px_3px_rgba(0,0,0,0.08)] dark:bg-white/[0.12] dark:hover:bg-white/[0.16] dark:border-white/[0.14]"
+                }`}
+              >
+                {isRunning() ? (
+                  <>
+                    <View style={toggleGlyphMotion.style}>
+                      <PauseIcon size={13} color={isDark() ? "#30D158" : "#248A3D"} />
+                    </View>
+                    <View class="w-[1px] h-3.5 bg-[#34C759]/35 dark:bg-[#30D158]/40" />
+                    <Text
+                      class="text-[12.5px] font-semibold text-[#248A3D] dark:text-[#30D158] truncate"
+                      style={TABULAR_NUMS_STYLE}
+                    >
+                      {formatUptime(uptimeSeconds())}
+                    </Text>
+                  </>
+                ) : (
+                  <>
+                    <View style={toggleGlyphMotion.style}>
+                      <PlayIcon size={12} color={isBusy() ? "#C96400" : useAccentPalette().icon} />
+                    </View>
+                    <Text
+                      class={`text-[12.5px] font-semibold truncate ${
+                        isBusy() ? "text-[#C96400] dark:text-[#FF9F0A]" : "text-[#1D1D1F] dark:text-[#F5F5F7]"
+                      }`}
+                    >
+                      {isBusy() ? statusText() : t("actionStart")}
+                    </Text>
+                  </>
+                )}
+              </View>
             </View>
           </View>
 
           <View class="my-4 mx-1 h-[1px] bg-black/[0.08] dark:bg-white/[0.09]" />
 
-          <View class="flex-1 flex-col gap-1 min-h-0">
+          <View class="relative flex-1 flex-col gap-1 min-h-0">
+            <View
+              class="pointer-events-none absolute left-0 right-0 h-[35px] rounded-[9px] bg-black/[0.08] dark:bg-white/[0.13] border border-black/[0.03] dark:border-white/[0.05]"
+              style={{ transform: [{ translateY: navPillY }] }}
+            />
             {NAV_ITEMS.map((item) => {
               const selected = () => tab() === item.id;
               const dark = () => isDark();
@@ -199,14 +258,14 @@ export function AppShell() {
                   role="tab"
                   accessible
                   onPress={() => activeTab.set(item.id)}
-                  class={`h-[35px] px-3 rounded-[9px] flex-row items-center justify-between transition-all duration-150 ${
-                    selected()
-                      ? "bg-black/[0.08] dark:bg-white/[0.13]"
-                      : "hover:bg-black/[0.05] dark:hover:bg-white/[0.07]"
+                  class={`relative h-[35px] px-3 rounded-[9px] flex-row items-center justify-between transition-all duration-150 active:scale-[0.985] motion-reduce:active:scale-100 motion-reduce:transition-none ${
+                    selected() ? "" : "hover:bg-black/[0.045] dark:hover:bg-white/[0.065]"
                   }`}
                 >
                   <View class="flex-row items-center gap-2.5 min-w-0">
-                    {item.icon(iconColor())}
+                    <View style={navIconMotions.get(item.id)?.style}>
+                      {item.icon(iconColor())}
+                    </View>
                     <Text
                       class={`text-[13px] truncate ${
                         selected()
@@ -258,7 +317,8 @@ export function AppShell() {
                       void selectProfile(value);
                     }
                   }}
-                  popupClass="rounded-[11px] bg-white/95 dark:bg-[#2C2C2E]/95 border border-black/[0.09] dark:border-white/[0.12] shadow-[0_10px_28px_rgba(0,0,0,0.16)] p-1 min-w-[200px] max-w-[280px]"
+                  popupClass={`rounded-[11px] bg-white/95 dark:bg-[#2C2C2E]/95 border border-black/[0.09] dark:border-white/[0.12] shadow-[0_10px_28px_rgba(0,0,0,0.16)] p-1 min-w-[200px] max-w-[280px] ${POPUP_TRANSITION_CLASS}`}
+                  {...POPUP_MOTION_PROPS}
                   itemClass="rounded-[7px] px-2.5 py-1.5 text-[12.5px] text-[#1D1D1F] dark:text-[#F5F5F7] focus:bg-black/[0.08] dark:focus:bg-white/[0.14] selected:font-semibold flex-row items-center justify-between"
                   trigger={
                     <View

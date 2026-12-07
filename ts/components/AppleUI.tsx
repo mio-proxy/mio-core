@@ -5,6 +5,7 @@ import {
   createAnimatedValue,
   createMotion,
   effect,
+  reduceMotion,
   signal,
   type TextStyle,
   type ViewStyle,
@@ -13,9 +14,10 @@ import type { JSX } from "nsh/jsx-runtime";
 import { Progress, Select, Switch, type SelectItem } from "nsh/base";
 import { isWindowsAcrylic } from "../config";
 import { formatSpeed } from "../format";
+import { MOTION_DURATION, POPUP_MOTION_PROPS, POPUP_TRANSITION_CLASS } from "../motion";
 import { dismissToast, preferences, privilegeStatus, toasts } from "../store";
 import { isDarkAppearance, useAccentPalette } from "../theme";
-import type { ServiceStatus } from "../types";
+import type { ServiceStatus, ToastItem } from "../types";
 import { CheckIcon, ChevronDownIcon, XIcon } from "./Icons";
 
 export function isDark(): boolean {
@@ -52,11 +54,17 @@ export function PageTransition(props: { keyId: () => string; children: JSX.Eleme
     }
     if (nextKey === lastKey) return;
     lastKey = nextKey;
-    motion.opacity.set(0.25);
-    motion.translateY.set(6);
-    setTimeout(() => {
-      void motion.play("fadeInUp", { duration: 180 });
-    }, 0);
+    if (reduceMotion()) {
+      motion.reset();
+      return;
+    }
+    void motion.play({
+      keyframes: [
+        { opacity: 0.35, translateY: 4 },
+        { opacity: 1, translateY: 0 },
+      ],
+      duration: MOTION_DURATION.fast,
+    });
   });
 
   return (
@@ -123,7 +131,7 @@ export function AppleButton(props: {
   const accent = () => useAccentPalette();
 
   const baseCls =
-    "flex-row items-center justify-center gap-1.5 rounded-[9px] transition-all duration-150 active:scale-[0.97] disabled:opacity-45 shrink-0";
+    "flex-row items-center justify-center gap-1.5 rounded-[9px] transition-all duration-150 active:scale-[0.97] motion-reduce:active:scale-100 motion-reduce:transition-none disabled:opacity-45 shrink-0";
   const sizeCls = () => (size() === "sm" ? "h-[28px] px-2.5" : "h-[33px] px-3.5");
   const variantCls = () => {
     switch (variant()) {
@@ -186,7 +194,7 @@ export function CircularIconButton(props: {
       onPress={() => {
         if (!props.disabled) props.onPress();
       }}
-      class={`w-[30px] h-[30px] rounded-full items-center justify-center transition-all duration-150 active:scale-[0.93] shrink-0 ${
+      class={`w-[30px] h-[30px] rounded-full items-center justify-center transition-all duration-150 active:scale-[0.93] motion-reduce:active:scale-100 motion-reduce:transition-none shrink-0 ${
         props.active
           ? "bg-black/[0.08] border border-black/[0.15] dark:bg-white/[0.18] dark:border-white/[0.22]"
           : isWinAcrylic()
@@ -213,9 +221,9 @@ export function AppleSwitch(props: {
       disabled={props.disabled}
       accessibilityLabel={props.accessibilityLabel ?? "Toggle"}
       onChange={({ checked }) => props.onChange(checked)}
-      trackClass="w-[42px] h-[24px] rounded-full p-[2px] bg-black/[0.14] dark:bg-white/[0.18] transition-colors duration-200 disabled:opacity-45"
+      trackClass="w-[42px] h-[24px] rounded-full p-[2px] bg-black/[0.14] dark:bg-white/[0.18] transition-colors duration-200 motion-reduce:transition-none disabled:opacity-45"
       trackStyle={props.checked ? { backgroundColor: accent().solid } : undefined}
-      thumbClass="w-[20px] h-[20px] rounded-full bg-white shadow-[0_1px_3px_rgba(0,0,0,0.26)] checked:translate-x-[18px] origin-left checked:origin-right active:scale-x-125 transition-transform duration-200"
+      thumbClass="w-[20px] h-[20px] rounded-full bg-white shadow-[0_1px_3px_rgba(0,0,0,0.26)] checked:translate-x-[18px] origin-left checked:origin-right active:scale-x-125 transition-transform duration-200 motion-reduce:transition-none motion-reduce:active:scale-x-100"
     />
   );
 }
@@ -251,7 +259,11 @@ export function AppleSegmented<T extends string>(props: {
     );
     const pw = pillWidth();
     if (pw > 0) {
-      void pillX.spring(idx * pw, { stiffness: 380, damping: 30, mass: 0.8 });
+      if (reduceMotion()) {
+        pillX.set(idx * pw);
+      } else {
+        void pillX.spring(idx * pw, { stiffness: 380, damping: 30, mass: 0.8 });
+      }
     }
   });
 
@@ -337,7 +349,8 @@ export function AppleSelect(props: {
       onChange={({ value }) => {
         if (value !== null) props.onChange(value);
       }}
-      popupClass="rounded-[11px] bg-white/95 dark:bg-[#2C2C2E]/95 border border-black/[0.09] dark:border-white/[0.12] shadow-[0_10px_28px_rgba(0,0,0,0.16)] p-1 min-w-[130px]"
+      popupClass={`rounded-[11px] bg-white/95 dark:bg-[#2C2C2E]/95 border border-black/[0.09] dark:border-white/[0.12] shadow-[0_10px_28px_rgba(0,0,0,0.16)] p-1 min-w-[130px] ${POPUP_TRANSITION_CLASS}`}
+      {...POPUP_MOTION_PROPS}
       itemClass="rounded-[7px] px-2.5 py-1.5 text-[12.5px] text-[#1D1D1F] dark:text-[#F5F5F7] focus:bg-black/[0.08] dark:focus:bg-white/[0.14] selected:font-semibold flex-row items-center justify-between"
       trigger={
         <View
@@ -509,52 +522,89 @@ export function TrafficChart(props: {
   );
 }
 
+function ToastItemCard(props: { item: ToastItem }) {
+  let closing = false;
+  const toastMotion = createMotion({
+    enter: {
+      keyframes: [
+        { opacity: 0, translateX: 14, scale: 0.96 },
+        { opacity: 1, translateX: 0, scale: 1 },
+      ],
+      duration: 200,
+    },
+  });
+
+  const handleDismiss = () => {
+    if (closing) return;
+    closing = true;
+    if (reduceMotion()) {
+      dismissToast(props.item.id);
+      return;
+    }
+    void toastMotion
+      .play({
+        keyframes: [
+          { opacity: 1, translateX: 0, scale: 1 },
+          { opacity: 0, translateX: 12, scale: 0.97 },
+        ],
+        duration: 130,
+      })
+      .finally(() => {
+        dismissToast(props.item.id);
+      });
+  };
+
+  const accentBorder = () =>
+    props.item.kind === "error"
+      ? "border-[#FF3B30]/35"
+      : props.item.kind === "warning"
+        ? "border-[#FF9500]/35"
+        : props.item.kind === "success"
+          ? "border-[#34C759]/35"
+          : "border-black/[0.08] dark:border-white/[0.12]";
+
+  const dotBg = () =>
+    props.item.kind === "error"
+      ? "bg-[#FF3B30]"
+      : props.item.kind === "warning"
+        ? "bg-[#FF9500]"
+        : props.item.kind === "success"
+          ? "bg-[#34C759]"
+          : "bg-[#1D1D1F] dark:bg-[#F5F5F7]";
+
+  return (
+    <View
+      style={toastMotion.style}
+      class={`pointer-events-auto rounded-[12px] px-3.5 py-2.5 bg-white/95 dark:bg-[#28282B]/95 border ${accentBorder()} shadow-[0_8px_24px_rgba(0,0,0,0.16)] flex-row items-start gap-2.5`}
+    >
+      <View class={`w-2 h-2 rounded-full mt-1.5 shrink-0 ${dotBg()}`} />
+      <View class="flex-1 min-w-0">
+        <Text class="text-[12.5px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
+          {props.item.title}
+        </Text>
+        {Boolean(props.item.message) && (
+          <Text class="text-[11.5px] text-[#515156] dark:text-[#98989D] mt-0.5 line-clamp-2">
+            {props.item.message}
+          </Text>
+        )}
+      </View>
+      <View
+        role="button"
+        onPress={handleDismiss}
+        class="p-1 rounded-[6px] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] shrink-0"
+      >
+        <XIcon size={12} color={isDark() ? "#98989D" : "#5C5C62"} />
+      </View>
+    </View>
+  );
+}
+
 export function ToastStack() {
   return (
     <View class="absolute right-4 bottom-4 flex-col gap-2 max-w-[320px] pointer-events-none">
-      {toasts().map((item) => {
-        const accentBorder =
-          item.kind === "error"
-            ? "border-[#FF3B30]/35"
-            : item.kind === "warning"
-              ? "border-[#FF9500]/35"
-              : item.kind === "success"
-                ? "border-[#34C759]/35"
-                : "border-black/[0.08] dark:border-white/[0.12]";
-        const dotBg =
-          item.kind === "error"
-            ? "bg-[#FF3B30]"
-            : item.kind === "warning"
-              ? "bg-[#FF9500]"
-              : item.kind === "success"
-                ? "bg-[#34C759]"
-                : "bg-[#1D1D1F] dark:bg-[#F5F5F7]";
-
-        return (
-          <View
-            class={`pointer-events-auto rounded-[12px] px-3.5 py-2.5 bg-white/95 dark:bg-[#28282B]/95 border ${accentBorder} shadow-[0_8px_24px_rgba(0,0,0,0.16)] flex-row items-start gap-2.5`}
-          >
-            <View class={`w-2 h-2 rounded-full mt-1.5 shrink-0 ${dotBg}`} />
-            <View class="flex-1 min-w-0">
-              <Text class="text-[12.5px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
-                {item.title}
-              </Text>
-              {Boolean(item.message) && (
-                <Text class="text-[11.5px] text-[#515156] dark:text-[#98989D] mt-0.5 line-clamp-2">
-                  {item.message}
-                </Text>
-              )}
-            </View>
-            <View
-              role="button"
-              onPress={() => dismissToast(item.id)}
-              class="p-1 rounded-[6px] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] shrink-0"
-            >
-              <XIcon size={12} color={isDark() ? "#98989D" : "#5C5C62"} />
-            </View>
-          </View>
-        );
-      })}
+      {toasts().map((item) => (
+        <ToastItemCard item={item} />
+      ))}
     </View>
   );
 }

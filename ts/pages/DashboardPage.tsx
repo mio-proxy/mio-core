@@ -335,7 +335,11 @@ export function DashboardPage() {
               size="sm"
               variant="ghost"
               label={t("testConnectivity")}
-              icon={<ZapIcon size={13} color={dark() ? "#F5F5F7" : "#1D1D1F"} />}
+              icon={
+                <View class={connectivityResults().some((c) => c.testing) ? "animate-pulse motion-reduce:animate-none" : ""}>
+                  <ZapIcon size={13} color={dark() ? "#F5F5F7" : "#1D1D1F"} />
+                </View>
+              }
               onPress={() => void testConnectivityAll()}
             />
           }

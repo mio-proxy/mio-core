@@ -10,7 +10,6 @@ import {
 } from "../components/AppleUI";
 import {
   CheckIcon,
-  ChevronDownIcon,
   ChevronRightIcon,
   LayersIcon,
   SearchIcon,
@@ -152,7 +151,11 @@ export function GroupsPage() {
             size="sm"
             variant="primary"
             label={t("groupsTestAll")}
-            icon={<ZapIcon size={13} color="#FFFFFF" />}
+            icon={
+              <View class={groups().some((g) => g.testing) ? "animate-pulse motion-reduce:animate-none" : ""}>
+                <ZapIcon size={13} color="#FFFFFF" />
+              </View>
+            }
             onPress={() => void testAllGroupNodes()}
           />
         </View>
@@ -197,11 +200,13 @@ export function GroupsPage() {
                     }
                     class="flex-1 flex-row items-center gap-2 min-w-0 py-0.5"
                   >
-                    {(row() as Extract<GroupVirtualRow, { kind: "header" }>).group.expanded ? (
-                      <ChevronDownIcon size={15} color={dark() ? "#AEAEB2" : "#515156"} />
-                    ) : (
+                    <View
+                      class={`transition-transform duration-150 motion-reduce:transition-none ${
+                        (row() as Extract<GroupVirtualRow, { kind: "header" }>).group.expanded ? "rotate-90" : "rotate-0"
+                      }`}
+                    >
                       <ChevronRightIcon size={15} color={dark() ? "#AEAEB2" : "#515156"} />
-                    )}
+                    </View>
                     <Text class="text-[13.5px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
                       {(row() as Extract<GroupVirtualRow, { kind: "header" }>).group.name}
                     </Text>
@@ -227,7 +232,17 @@ export function GroupsPage() {
                         ? "..."
                         : t("groupsTestGroup")
                     }
-                    icon={<ZapIcon size={13} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                    icon={
+                      <View
+                        class={
+                          (row() as Extract<GroupVirtualRow, { kind: "header" }>).group.testing
+                            ? "animate-pulse motion-reduce:animate-none"
+                            : ""
+                        }
+                      >
+                        <ZapIcon size={13} color={dark() ? "#E5E5EA" : "#1D1D1F"} />
+                      </View>
+                    }
                     onPress={() =>
                       void testGroupNodes(
                         (row() as Extract<GroupVirtualRow, { kind: "header" }>).group.name,

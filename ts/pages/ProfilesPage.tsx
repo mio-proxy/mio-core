@@ -56,6 +56,18 @@ export function ProfilesPage() {
   const draftContent = signal(getSampleProfileText());
   const contentLoaded = signal(false);
   const busyAction = signal(false);
+  const syncingProfileId = signal<string | null>(null);
+
+  const runSyncProfile = (id: string, onSynced?: () => void) => {
+    syncingProfileId.set(id);
+    void syncRemoteProfile(id)
+      .then(() => {
+        onSynced?.();
+      })
+      .finally(() => {
+        if (syncingProfileId() === id) syncingProfileId.set(null);
+      });
+  };
 
   const inspectorMotion = createMotion({
     initial: { opacity: 0, translateX: 18 },
@@ -532,11 +544,21 @@ export function ProfilesPage() {
                     variant="secondary"
                     class="w-full"
                     label={t("profilesUpdateNow")}
-                    icon={<RefreshCwIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                    icon={
+                      <View
+                        class={
+                          editingId() && syncingProfileId() === editingId()
+                            ? "animate-spin motion-reduce:animate-none"
+                            : ""
+                        }
+                      >
+                        <RefreshCwIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />
+                      </View>
+                    }
                     onPress={() => {
                       const prof = editingProfile();
                       if (prof) {
-                        void syncRemoteProfile(prof.id).then(() => {
+                        runSyncProfile(prof.id, () => {
                           const refreshed = editingProfile();
                           if (refreshed) draftUpdatedAt.set(refreshed.updatedAt);
                         });
@@ -661,8 +683,12 @@ export function ProfilesPage() {
                         size="sm"
                         variant="secondary"
                         accessibilityLabel={t("profilesSync")}
-                        icon={<RefreshCwIcon size={13} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
-                        onPress={() => void syncRemoteProfile(item.id)}
+                        icon={
+                          <View class={syncingProfileId() === item.id ? "animate-spin motion-reduce:animate-none" : ""}>
+                            <RefreshCwIcon size={13} color={dark() ? "#E5E5EA" : "#1D1D1F"} />
+                          </View>
+                        }
+                        onPress={() => runSyncProfile(item.id)}
                       />
                     )}
                     <AppleButton
