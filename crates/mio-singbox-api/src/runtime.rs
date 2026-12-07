@@ -558,12 +558,10 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
     if let Some(out) = stdout {
         let tel = telemetry.clone();
         let gl = grpc_logs_connected.clone();
-        let ua = ui_active.clone();
         std::thread::spawn(move || {
             let reader = BufReader::new(out);
             for line in reader.lines().map_while(Result::ok) {
-                if ua.load(Ordering::Relaxed)
-                    && !gl.load(Ordering::Relaxed)
+                if !gl.load(Ordering::Relaxed)
                     && let Ok(mut guard) = tel.lock()
                 {
                     let (ts, lvl, msg) = parse_log_line(&line, "info", &now_hms());
@@ -576,14 +574,13 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
     if let Some(err) = stderr {
         let tel = telemetry.clone();
         let gl = grpc_logs_connected.clone();
-        let ua = ui_active.clone();
         std::thread::spawn(move || {
             let reader = BufReader::new(err);
             for line in reader.lines().map_while(Result::ok) {
                 if let Ok(mut guard) = tel.lock() {
                     let clean = strip_ansi(&line);
                     guard.push_stderr(&clean);
-                    if ua.load(Ordering::Relaxed) && !gl.load(Ordering::Relaxed) {
+                    if !gl.load(Ordering::Relaxed) {
                         let (ts, lvl, msg) = parse_log_line(&clean, "warn", &now_hms());
                         guard.push_log(ts, &lvl, msg);
                     }
@@ -682,17 +679,12 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
         let rf = running_flag.clone();
         let tel = telemetry.clone();
         let gl = grpc_logs_connected.clone();
-        let ua = ui_active.clone();
         std::thread::spawn(move || {
             let mut seq = helper_log_seq;
             while !sf.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(350));
                 if use_helper {
-                    let status_opt = ingest_helper_logs(
-                        &tel,
-                        &mut seq,
-                        ua.load(Ordering::Relaxed) && !gl.load(Ordering::Relaxed),
-                    );
+                    let status_opt = ingest_helper_logs(&tel, &mut seq, !gl.load(Ordering::Relaxed));
                     let mut exit_msg: Option<String> = None;
                     let still_mine = global_mgr()
                         .lock()
@@ -948,7 +940,7 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
         });
     }
 
-    // 4. SubscribeLog (suspended while hidden in tray)
+    // 4. SubscribeLog (always retained in bounded 900-entry ring buffer even while hidden in tray)
     {
         let ch = channel.clone();
         let secret = req.api_secret.clone();
@@ -957,21 +949,8 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
         let rf = running_flag.clone();
         let tel = telemetry.clone();
         let gl = grpc_logs_connected;
-        let ua = ui_active;
-        let mut ui_rx = ui_tx.subscribe();
         rt.spawn(async move {
             while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
-                if !ua.load(Ordering::Relaxed) {
-                    let _ = ui_rx
-                        .wait_for(|_| {
-                            ua.load(Ordering::Relaxed)
-                                || sf.load(Ordering::Relaxed)
-                                || !rf.load(Ordering::Relaxed)
-                        })
-                        .await;
-                    continue;
-                }
-
                 let mut grpc = tonic::client::Grpc::new(ch.clone());
                 if grpc.ready().await.is_ok() {
                     let path = http::uri::PathAndQuery::from_static(
@@ -984,19 +963,8 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
                     {
                         gl.store(true, Ordering::SeqCst);
                         let mut stream = resp.into_inner();
-                        while !sf.load(Ordering::Relaxed)
-                            && rf.load(Ordering::Relaxed)
-                            && ua.load(Ordering::Relaxed)
-                        {
-                            let next_msg = tokio::select! {
-                                m = stream.message() => m,
-                                _ = ui_rx.wait_for(|_| {
-                                    !ua.load(Ordering::Relaxed)
-                                        || sf.load(Ordering::Relaxed)
-                                        || !rf.load(Ordering::Relaxed)
-                                }) => break,
-                            };
-                            match next_msg {
+                        while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
+                            match stream.message().await {
                                 Ok(Some(batch)) => {
                                     if let Ok(mut g) = tel.lock() {
                                         for msg in batch.messages {
@@ -1017,9 +985,7 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
                         gl.store(false, Ordering::SeqCst);
                     }
                 }
-                if ua.load(Ordering::Relaxed) {
-                    tokio::time::sleep(Duration::from_millis(350)).await;
-                }
+                tokio::time::sleep(Duration::from_millis(350)).await;
             }
         });
     }

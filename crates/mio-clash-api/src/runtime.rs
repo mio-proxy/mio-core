@@ -402,12 +402,10 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
     if let Some(out) = stdout {
         let tel = telemetry.clone();
         let ws_conn = ws_logs_connected.clone();
-        let ua = ui_active.clone();
         std::thread::spawn(move || {
             let reader = BufReader::new(out);
             for line in reader.lines().map_while(Result::ok) {
-                if ua.load(Ordering::Relaxed)
-                    && !ws_conn.load(Ordering::Relaxed)
+                if !ws_conn.load(Ordering::Relaxed)
                     && let Ok(mut guard) = tel.lock()
                 {
                     let (ts, lvl, msg) = parse_log_line(&line, "info", &now_hms());
@@ -420,14 +418,13 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
     if let Some(err) = stderr {
         let tel = telemetry.clone();
         let ws_conn = ws_logs_connected.clone();
-        let ua = ui_active.clone();
         std::thread::spawn(move || {
             let reader = BufReader::new(err);
             for line in reader.lines().map_while(Result::ok) {
                 if let Ok(mut guard) = tel.lock() {
                     let clean = strip_ansi(&line);
                     guard.push_stderr(&clean);
-                    if ua.load(Ordering::Relaxed) && !ws_conn.load(Ordering::Relaxed) {
+                    if !ws_conn.load(Ordering::Relaxed) {
                         let (ts, lvl, msg) = parse_log_line(&clean, "warn", &now_hms());
                         guard.push_log(ts, &lvl, msg);
                     }
@@ -532,17 +529,12 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
         let rf = running_flag.clone();
         let tel = telemetry.clone();
         let ws_conn = ws_logs_connected.clone();
-        let ua = ui_active.clone();
         std::thread::spawn(move || {
             let mut seq = helper_log_seq;
             while !sf.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(350));
                 if use_helper {
-                    let status_opt = ingest_helper_logs(
-                        &tel,
-                        &mut seq,
-                        ua.load(Ordering::Relaxed) && !ws_conn.load(Ordering::Relaxed),
-                    );
+                    let status_opt = ingest_helper_logs(&tel, &mut seq, !ws_conn.load(Ordering::Relaxed));
                     let mut exit_msg: Option<String> = None;
                     let still_mine = global_mgr()
                         .lock()
@@ -749,15 +741,9 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
         let sf = stop_flag;
         let rf = running_flag;
         let ws_conn = ws_logs_connected;
-        let ua = ui_active;
-        let uc = ui_cond;
         std::thread::spawn(move || {
             let mut backoff_ms = 80u64;
             while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
-                if !ua.load(Ordering::Relaxed) {
-                    wait_until_ui_active_or_stopped(&ua, &uc, &sf, &rf);
-                    continue;
-                }
                 match tungstenite::connect(&ws_url) {
                     Ok((mut socket, _)) => {
                         ws_conn.store(true, Ordering::SeqCst);
@@ -765,10 +751,7 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
                         if let tungstenite::stream::MaybeTlsStream::Plain(tcp) = socket.get_mut() {
                             let _ = tcp.set_read_timeout(Some(Duration::from_millis(450)));
                         }
-                        while !sf.load(Ordering::Relaxed)
-                            && rf.load(Ordering::Relaxed)
-                            && ua.load(Ordering::Relaxed)
-                        {
+                        while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
                             match socket.read() {
                                 Ok(tungstenite::Message::Text(txt)) => {
                                     if let Ok(v) = serde_json::from_str::<serde_json::Value>(txt.as_str())
@@ -801,10 +784,8 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
                     }
                     Err(_) => {
                         ws_conn.store(false, Ordering::SeqCst);
-                        if ua.load(Ordering::Relaxed) {
-                            std::thread::sleep(Duration::from_millis(backoff_ms));
-                            backoff_ms = (backoff_ms * 2).min(1500);
-                        }
+                        std::thread::sleep(Duration::from_millis(backoff_ms));
+                        backoff_ms = (backoff_ms * 2).min(1500);
                     }
                 }
             }
