@@ -432,6 +432,8 @@ export function onWindowVisibilityChanged(visible: boolean): void {
   if (!visible) {
     stopCorePolling();
     stopAutoUpdateTimer();
+    lastConnectionsRaw = null;
+    if (connections().length > 0) connections.set([]);
     trayTrimTimer = setTimeout(() => {
       trayTrimTimer = null;
       if (!windowVisible()) {
@@ -500,6 +502,10 @@ export async function initializeApp(): Promise<void> {
       const shouldStream =
         serviceStatus() === "running" && activeTab() === "connections" && windowVisible();
       adapter.setConnectionsActive(shouldStream);
+      if (!shouldStream) {
+        lastConnectionsRaw = null;
+        if (connections().length > 0) connections.set([]);
+      }
     });
   }
 

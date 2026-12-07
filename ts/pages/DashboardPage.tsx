@@ -321,7 +321,7 @@ export function DashboardPage() {
                 {t("statOutbound")} / {t("connFilterActive")}
               </Text>
               <Text class="text-[13px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]" style={TABULAR_NUMS_STYLE}>
-                {summary().outboundCount} / {activeConns()}
+                {summary().outboundCount} / {activeConns() > 0 ? activeConns() : "—"}
               </Text>
             </View>
           </View>

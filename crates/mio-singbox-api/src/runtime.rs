@@ -343,7 +343,16 @@ pub fn set_connections_active(active: bool) {
         if prev != active {
             mgr.connections_notify.notify_waiters();
         }
+        if !active && let Ok(mut t) = mgr.telemetry.lock() {
+            t.connections_json = None;
+        }
     }
+}
+
+fn drain_logs_after(logs: &mut VecDeque<CoreLogEntry>, after_log_id: u32) -> Vec<CoreLogEntry> {
+    logs.drain(..)
+        .filter(|entry| entry.id > after_log_id)
+        .collect()
 }
 
 pub fn set_ui_active(active: bool) {
@@ -1126,12 +1135,7 @@ pub fn poll_core_state(after_log_id: u32) -> Result<CoreStatePoll, String> {
     let mut guard = telemetry_arc
         .lock()
         .map_err(|_| "Telemetry lock poisoned".to_string())?;
-    let new_logs: Vec<CoreLogEntry> = guard
-        .logs
-        .iter()
-        .filter(|entry| entry.id > after_log_id)
-        .cloned()
-        .collect();
+    let new_logs = drain_logs_after(&mut guard.logs, after_log_id);
     let unexpected_exit = guard.unexpected_exit.take();
 
     Ok(CoreStatePoll {
@@ -1513,5 +1517,22 @@ mod tests {
         assert!(!global_mgr().lock().unwrap().ui_active.load(Ordering::SeqCst));
         set_ui_active(true);
         assert!(global_mgr().lock().unwrap().ui_active.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn drain_logs_after_pops_consumed_entries_only() {
+        let mut tel = TelemetryState::default();
+        tel.push_log("12:00:01".into(), "info", "first".into());
+        tel.push_log("12:00:02".into(), "info", "second".into());
+        tel.push_log("12:00:03".into(), "warn", "third".into());
+        assert_eq!(tel.logs.len(), 3);
+
+        let batch = drain_logs_after(&mut tel.logs, 1);
+        assert_eq!(batch.len(), 2);
+        assert_eq!(batch[0].message, "second");
+        assert_eq!(batch[1].message, "third");
+        assert!(tel.logs.is_empty());
+
+        assert!(drain_logs_after(&mut tel.logs, 3).is_empty());
     }
 }

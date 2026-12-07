@@ -220,7 +220,16 @@ fn spawn_ws_collector<F>(
 pub fn set_connections_active(active: bool) {
     if let Ok(mgr) = global_mgr().lock() {
         mgr.connections_active.store(active, Ordering::SeqCst);
+        if !active && let Ok(mut t) = mgr.telemetry.lock() {
+            t.connections_json = None;
+        }
     }
+}
+
+fn drain_logs_after(logs: &mut VecDeque<CoreLogEntry>, after_log_id: u32) -> Vec<CoreLogEntry> {
+    logs.drain(..)
+        .filter(|entry| entry.id > after_log_id)
+        .collect()
 }
 
 /// Suspend `/traffic`, `/memory`, and `/logs` WebSocket streaming when window is hidden in tray.
@@ -812,12 +821,7 @@ pub fn poll_core_state(after_log_id: u32) -> Result<CoreStatePoll, String> {
     let mut guard = telemetry_arc
         .lock()
         .map_err(|_| "Telemetry lock poisoned".to_string())?;
-    let new_logs: Vec<CoreLogEntry> = guard
-        .logs
-        .iter()
-        .filter(|entry| entry.id > after_log_id)
-        .cloned()
-        .collect();
+    let new_logs = drain_logs_after(&mut guard.logs, after_log_id);
     let unexpected_exit = guard.unexpected_exit.take();
 
     Ok(CoreStatePoll {
@@ -919,10 +923,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn set_ui_active_toggles_cleanly() {
+    fn set_ui_active_toggles_and_drains_logs_cleanly() {
         set_ui_active(false);
         assert!(!global_mgr().lock().unwrap().ui_active.load(Ordering::SeqCst));
         set_ui_active(true);
         assert!(global_mgr().lock().unwrap().ui_active.load(Ordering::SeqCst));
+
+        if let Ok(mgr) = global_mgr().lock()
+            && let Ok(mut t) = mgr.telemetry.lock()
+        {
+            t.connections_json = Some("{\"connections\":[]}".into());
+        }
+        set_connections_active(false);
+        assert!(global_mgr().lock().unwrap().telemetry.lock().unwrap().connections_json.is_none());
+
+        let mut tel = TelemetryState::default();
+        tel.push_log("12:00:01".into(), "info", "alpha".into());
+        tel.push_log("12:00:02".into(), "info", "beta".into());
+        let popped = drain_logs_after(&mut tel.logs, 1);
+        assert_eq!(popped.len(), 1);
+        assert_eq!(popped[0].message, "beta");
+        assert!(tel.logs.is_empty());
     }
 }
