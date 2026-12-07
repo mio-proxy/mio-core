@@ -10,7 +10,7 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const MAX_LOG_ENTRIES: usize = 900;
@@ -104,6 +104,8 @@ struct MihomoManager {
     stop_flag: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
     connections_active: Arc<AtomicBool>,
+    ui_active: Arc<AtomicBool>,
+    ui_cond: Arc<(Mutex<()>, Condvar)>,
     telemetry: Arc<Mutex<TelemetryState>>,
 }
 
@@ -120,6 +122,8 @@ impl MihomoManager {
             stop_flag: Arc::new(AtomicBool::new(false)),
             running: Arc::new(AtomicBool::new(false)),
             connections_active: Arc::new(AtomicBool::new(false)),
+            ui_active: Arc::new(AtomicBool::new(true)),
+            ui_cond: Arc::new((Mutex::new(()), Condvar::new())),
             telemetry: Arc::new(Mutex::new(TelemetryState::default())),
         }
     }
@@ -139,10 +143,28 @@ fn build_ws_url(ws_base: &str, secret: &str, path: &str) -> String {
     }
 }
 
+fn wait_until_ui_active_or_stopped(
+    ui_active: &AtomicBool,
+    ui_cond: &(Mutex<()>, Condvar),
+    stop_flag: &AtomicBool,
+    running_flag: &AtomicBool,
+) {
+    let (lock, cvar) = ui_cond;
+    if let Ok(guard) = lock.lock() {
+        drop(cvar.wait_while(guard, |_| {
+            !ui_active.load(Ordering::Relaxed)
+                && !stop_flag.load(Ordering::Relaxed)
+                && running_flag.load(Ordering::Relaxed)
+        }));
+    }
+}
+
 fn spawn_ws_collector<F>(
     ws_url: String,
     stop_flag: Arc<AtomicBool>,
     running_flag: Arc<AtomicBool>,
+    ui_active: Arc<AtomicBool>,
+    ui_cond: Arc<(Mutex<()>, Condvar)>,
     mut on_text: F,
 ) where
     F: FnMut(&str) + Send + 'static,
@@ -150,13 +172,19 @@ fn spawn_ws_collector<F>(
     std::thread::spawn(move || {
         let mut backoff_ms = 80u64;
         while !stop_flag.load(Ordering::Relaxed) && running_flag.load(Ordering::Relaxed) {
+            if !ui_active.load(Ordering::Relaxed) {
+                wait_until_ui_active_or_stopped(&ui_active, &ui_cond, &stop_flag, &running_flag);
+                continue;
+            }
             match tungstenite::connect(&ws_url) {
                 Ok((mut socket, _)) => {
                     backoff_ms = 120;
                     if let tungstenite::stream::MaybeTlsStream::Plain(tcp) = socket.get_mut() {
                         let _ = tcp.set_read_timeout(Some(Duration::from_millis(450)));
                     }
-                    while !stop_flag.load(Ordering::Relaxed) && running_flag.load(Ordering::Relaxed)
+                    while !stop_flag.load(Ordering::Relaxed)
+                        && running_flag.load(Ordering::Relaxed)
+                        && ui_active.load(Ordering::Relaxed)
                     {
                         match socket.read() {
                             Ok(tungstenite::Message::Text(txt)) => {
@@ -178,8 +206,10 @@ fn spawn_ws_collector<F>(
                     let _ = socket.close(None);
                 }
                 Err(_) => {
-                    std::thread::sleep(Duration::from_millis(backoff_ms));
-                    backoff_ms = (backoff_ms * 2).min(1500);
+                    if ui_active.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(backoff_ms));
+                        backoff_ms = (backoff_ms * 2).min(1500);
+                    }
                 }
             }
         }
@@ -193,8 +223,23 @@ pub fn set_connections_active(active: bool) {
     }
 }
 
+/// Suspend `/traffic`, `/memory`, and `/logs` WebSocket streaming when window is hidden in tray.
+pub fn set_ui_active(active: bool) {
+    let pair = {
+        let Ok(mgr) = global_mgr().lock() else {
+            return;
+        };
+        (mgr.ui_active.clone(), mgr.ui_cond.clone())
+    };
+    let (ui_active, ui_cond) = pair;
+    if let Ok(_guard) = ui_cond.0.lock() {
+        ui_active.store(active, Ordering::SeqCst);
+        ui_cond.1.notify_all();
+    }
+}
+
 pub fn stop_core() -> Result<bool, String> {
-    let (mut child_opt, via_helper, running_flag, stop_flag) = {
+    let (mut child_opt, via_helper, running_flag, stop_flag, ui_cond) = {
         let mut mgr = global_mgr()
             .lock()
             .map_err(|_| "mihomo lock poisoned".to_string())?;
@@ -219,11 +264,15 @@ pub fn stop_core() -> Result<bool, String> {
             was_helper,
             mgr.running.clone(),
             mgr.stop_flag.clone(),
+            mgr.ui_cond.clone(),
         )
     };
 
     running_flag.store(false, Ordering::SeqCst);
     stop_flag.store(true, Ordering::SeqCst);
+    if let Ok(_guard) = ui_cond.0.lock() {
+        ui_cond.1.notify_all();
+    }
 
     let mut stopped = false;
     if via_helper && helper::stop_kernel(true).unwrap_or(false) {
@@ -329,7 +378,7 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
     let ws_logs_connected = Arc::new(AtomicBool::new(false));
     let telemetry = Arc::new(Mutex::new(TelemetryState::default()));
 
-    let connections_active = {
+    let (connections_active, ui_active, ui_cond) = {
         let mut mgr = global_mgr()
             .lock()
             .map_err(|_| "mihomo lock poisoned".to_string())?;
@@ -343,16 +392,22 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
         mgr.stop_flag = stop_flag.clone();
         mgr.running = running_flag.clone();
         mgr.telemetry = telemetry.clone();
-        mgr.connections_active.clone()
+        (
+            mgr.connections_active.clone(),
+            mgr.ui_active.clone(),
+            mgr.ui_cond.clone(),
+        )
     };
 
     if let Some(out) = stdout {
         let tel = telemetry.clone();
         let ws_conn = ws_logs_connected.clone();
+        let ua = ui_active.clone();
         std::thread::spawn(move || {
             let reader = BufReader::new(out);
             for line in reader.lines().map_while(Result::ok) {
-                if !ws_conn.load(Ordering::Relaxed)
+                if ua.load(Ordering::Relaxed)
+                    && !ws_conn.load(Ordering::Relaxed)
                     && let Ok(mut guard) = tel.lock()
                 {
                     let (ts, lvl, msg) = parse_log_line(&line, "info", &now_hms());
@@ -365,13 +420,14 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
     if let Some(err) = stderr {
         let tel = telemetry.clone();
         let ws_conn = ws_logs_connected.clone();
+        let ua = ui_active.clone();
         std::thread::spawn(move || {
             let reader = BufReader::new(err);
             for line in reader.lines().map_while(Result::ok) {
                 if let Ok(mut guard) = tel.lock() {
                     let clean = strip_ansi(&line);
                     guard.push_stderr(&clean);
-                    if !ws_conn.load(Ordering::Relaxed) {
+                    if ua.load(Ordering::Relaxed) && !ws_conn.load(Ordering::Relaxed) {
                         let (ts, lvl, msg) = parse_log_line(&clean, "warn", &now_hms());
                         guard.push_log(ts, &lvl, msg);
                     }
@@ -476,12 +532,17 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
         let rf = running_flag.clone();
         let tel = telemetry.clone();
         let ws_conn = ws_logs_connected.clone();
+        let ua = ui_active.clone();
         std::thread::spawn(move || {
             let mut seq = helper_log_seq;
             while !sf.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(350));
                 if use_helper {
-                    let status_opt = ingest_helper_logs(&tel, &mut seq, !ws_conn.load(Ordering::Relaxed));
+                    let status_opt = ingest_helper_logs(
+                        &tel,
+                        &mut seq,
+                        ua.load(Ordering::Relaxed) && !ws_conn.load(Ordering::Relaxed),
+                    );
                     let mut exit_msg: Option<String> = None;
                     let still_mine = global_mgr()
                         .lock()
@@ -570,7 +631,7 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
         });
     }
 
-    // Telemetry WebSocket collectors
+    // Telemetry WebSocket collectors (suspended while hidden in tray)
     let ws_base = req.controller_ws_base_url.trim_end_matches('/');
     {
         let tel = telemetry.clone();
@@ -578,6 +639,8 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
             build_ws_url(ws_base, &req.controller_secret, "/traffic"),
             stop_flag.clone(),
             running_flag.clone(),
+            ui_active.clone(),
+            ui_cond.clone(),
             move |txt| {
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(txt)
                     && let Ok(mut guard) = tel.lock()
@@ -598,6 +661,8 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
             build_ws_url(ws_base, &req.controller_secret, "/memory"),
             stop_flag.clone(),
             running_flag.clone(),
+            ui_active.clone(),
+            ui_cond.clone(),
             move |txt| {
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(txt)
                     && let Ok(mut guard) = tel.lock()
@@ -684,9 +749,15 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
         let sf = stop_flag;
         let rf = running_flag;
         let ws_conn = ws_logs_connected;
+        let ua = ui_active;
+        let uc = ui_cond;
         std::thread::spawn(move || {
             let mut backoff_ms = 80u64;
             while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
+                if !ua.load(Ordering::Relaxed) {
+                    wait_until_ui_active_or_stopped(&ua, &uc, &sf, &rf);
+                    continue;
+                }
                 match tungstenite::connect(&ws_url) {
                     Ok((mut socket, _)) => {
                         ws_conn.store(true, Ordering::SeqCst);
@@ -694,7 +765,10 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
                         if let tungstenite::stream::MaybeTlsStream::Plain(tcp) = socket.get_mut() {
                             let _ = tcp.set_read_timeout(Some(Duration::from_millis(450)));
                         }
-                        while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
+                        while !sf.load(Ordering::Relaxed)
+                            && rf.load(Ordering::Relaxed)
+                            && ua.load(Ordering::Relaxed)
+                        {
                             match socket.read() {
                                 Ok(tungstenite::Message::Text(txt)) => {
                                     if let Ok(v) = serde_json::from_str::<serde_json::Value>(txt.as_str())
@@ -727,8 +801,10 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
                     }
                     Err(_) => {
                         ws_conn.store(false, Ordering::SeqCst);
-                        std::thread::sleep(Duration::from_millis(backoff_ms));
-                        backoff_ms = (backoff_ms * 2).min(1500);
+                        if ua.load(Ordering::Relaxed) {
+                            std::thread::sleep(Duration::from_millis(backoff_ms));
+                            backoff_ms = (backoff_ms * 2).min(1500);
+                        }
                     }
                 }
             }
@@ -855,4 +931,17 @@ pub fn clash_api_request(
         return Err(format!("HTTP {status}: {text}"));
     }
     Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_ui_active_toggles_cleanly() {
+        set_ui_active(false);
+        assert!(!global_mgr().lock().unwrap().ui_active.load(Ordering::SeqCst));
+        set_ui_active(true);
+        assert!(global_mgr().lock().unwrap().ui_active.load(Ordering::SeqCst));
+    }
 }

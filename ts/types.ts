@@ -319,6 +319,7 @@ export interface ProxyCoreAdapter {
   stopCore(): Promise<boolean>;
   pollCoreState(afterLogId: number): CoreStatePoll;
   setConnectionsActive(active: boolean): void;
+  setUiActive?(active: boolean): void;
 
   fetchGroups(): Promise<OutboundGroup[]>;
   selectOutbound(groupName: string, nodeName: string): Promise<void>;

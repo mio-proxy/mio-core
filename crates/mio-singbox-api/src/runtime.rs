@@ -20,7 +20,7 @@ use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use tonic::metadata::MetadataValue;
 use tonic::transport::Channel;
 
@@ -157,12 +157,15 @@ struct SingBoxManager {
     running: Arc<AtomicBool>,
     connections_active: Arc<AtomicBool>,
     connections_notify: Arc<Notify>,
+    ui_active: Arc<AtomicBool>,
+    ui_tx: watch::Sender<u64>,
     groups_notify: Arc<Notify>,
     telemetry: Arc<Mutex<TelemetryState>>,
 }
 
 impl SingBoxManager {
     fn new() -> Self {
+        let (ui_tx, _) = watch::channel(0_u64);
         Self {
             child: None,
             job: None,
@@ -176,6 +179,8 @@ impl SingBoxManager {
             running: Arc::new(AtomicBool::new(false)),
             connections_active: Arc::new(AtomicBool::new(false)),
             connections_notify: Arc::new(Notify::new()),
+            ui_active: Arc::new(AtomicBool::new(true)),
+            ui_tx,
             groups_notify: Arc::new(Notify::new()),
             telemetry: Arc::new(Mutex::new(TelemetryState::default())),
         }
@@ -341,8 +346,17 @@ pub fn set_connections_active(active: bool) {
     }
 }
 
+pub fn set_ui_active(active: bool) {
+    if let Ok(mgr) = global_mgr().lock() {
+        let prev = mgr.ui_active.swap(active, Ordering::SeqCst);
+        if prev != active {
+            mgr.ui_tx.send_modify(|v| *v = v.wrapping_add(1));
+        }
+    }
+}
+
 pub fn stop_core() -> Result<bool, String> {
-    let (mut child_opt, via_helper, running_flag, stop_flag, conn_notify, groups_notify) = {
+    let (mut child_opt, via_helper, running_flag, stop_flag, conn_notify, ui_tx, groups_notify) = {
         let mut mgr = global_mgr()
             .lock()
             .map_err(|_| "sing-box lock poisoned".to_string())?;
@@ -372,6 +386,7 @@ pub fn stop_core() -> Result<bool, String> {
             mgr.running.clone(),
             mgr.stop_flag.clone(),
             mgr.connections_notify.clone(),
+            mgr.ui_tx.clone(),
             mgr.groups_notify.clone(),
         )
     };
@@ -379,6 +394,7 @@ pub fn stop_core() -> Result<bool, String> {
     running_flag.store(false, Ordering::SeqCst);
     stop_flag.store(true, Ordering::SeqCst);
     conn_notify.notify_waiters();
+    ui_tx.send_modify(|v| *v = v.wrapping_add(1));
     groups_notify.notify_waiters();
 
     let mut stopped = false;
@@ -516,7 +532,7 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
     let grpc_logs_connected = Arc::new(AtomicBool::new(false));
     let telemetry = Arc::new(Mutex::new(TelemetryState::default()));
 
-    let (connections_active, connections_notify, groups_notify) = {
+    let (connections_active, connections_notify, ui_active, ui_tx, groups_notify) = {
         let mut mgr = global_mgr()
             .lock()
             .map_err(|_| "sing-box lock poisoned".to_string())?;
@@ -533,6 +549,8 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
         (
             mgr.connections_active.clone(),
             mgr.connections_notify.clone(),
+            mgr.ui_active.clone(),
+            mgr.ui_tx.clone(),
             mgr.groups_notify.clone(),
         )
     };
@@ -540,10 +558,12 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
     if let Some(out) = stdout {
         let tel = telemetry.clone();
         let gl = grpc_logs_connected.clone();
+        let ua = ui_active.clone();
         std::thread::spawn(move || {
             let reader = BufReader::new(out);
             for line in reader.lines().map_while(Result::ok) {
-                if !gl.load(Ordering::Relaxed)
+                if ua.load(Ordering::Relaxed)
+                    && !gl.load(Ordering::Relaxed)
                     && let Ok(mut guard) = tel.lock()
                 {
                     let (ts, lvl, msg) = parse_log_line(&line, "info", &now_hms());
@@ -556,13 +576,14 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
     if let Some(err) = stderr {
         let tel = telemetry.clone();
         let gl = grpc_logs_connected.clone();
+        let ua = ui_active.clone();
         std::thread::spawn(move || {
             let reader = BufReader::new(err);
             for line in reader.lines().map_while(Result::ok) {
                 if let Ok(mut guard) = tel.lock() {
                     let clean = strip_ansi(&line);
                     guard.push_stderr(&clean);
-                    if !gl.load(Ordering::Relaxed) {
+                    if ua.load(Ordering::Relaxed) && !gl.load(Ordering::Relaxed) {
                         let (ts, lvl, msg) = parse_log_line(&clean, "warn", &now_hms());
                         guard.push_log(ts, &lvl, msg);
                     }
@@ -661,12 +682,17 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
         let rf = running_flag.clone();
         let tel = telemetry.clone();
         let gl = grpc_logs_connected.clone();
+        let ua = ui_active.clone();
         std::thread::spawn(move || {
             let mut seq = helper_log_seq;
             while !sf.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(350));
                 if use_helper {
-                    let status_opt = ingest_helper_logs(&tel, &mut seq, !gl.load(Ordering::Relaxed));
+                    let status_opt = ingest_helper_logs(
+                        &tel,
+                        &mut seq,
+                        ua.load(Ordering::Relaxed) && !gl.load(Ordering::Relaxed),
+                    );
                     let mut exit_msg: Option<String> = None;
                     let still_mine = global_mgr()
                         .lock()
@@ -756,15 +782,28 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
     }
 
     // Spawn 5 native gRPC stream tasks on shared Tokio runtime:
-    // 1. SubscribeStatus (traffic + memory + goroutines)
+    // 1. SubscribeStatus (traffic + memory + goroutines; suspended while hidden in tray)
     {
         let ch = channel.clone();
         let secret = req.api_secret.clone();
         let sf = stop_flag.clone();
         let rf = running_flag.clone();
         let tel = telemetry.clone();
+        let ua = ui_active.clone();
+        let mut ui_rx = ui_tx.subscribe();
         rt.spawn(async move {
             while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
+                if !ua.load(Ordering::Relaxed) {
+                    let _ = ui_rx
+                        .wait_for(|_| {
+                            ua.load(Ordering::Relaxed)
+                                || sf.load(Ordering::Relaxed)
+                                || !rf.load(Ordering::Relaxed)
+                        })
+                        .await;
+                    continue;
+                }
+
                 let mut grpc = tonic::client::Grpc::new(ch.clone());
                 if grpc.ready().await.is_ok() {
                     let path = http::uri::PathAndQuery::from_static(
@@ -779,8 +818,19 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
                     );
                     if let Ok(resp) = grpc.server_streaming(req, path, codec).await {
                         let mut stream = resp.into_inner();
-                        while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
-                            match stream.message().await {
+                        while !sf.load(Ordering::Relaxed)
+                            && rf.load(Ordering::Relaxed)
+                            && ua.load(Ordering::Relaxed)
+                        {
+                            let next_msg = tokio::select! {
+                                m = stream.message() => m,
+                                _ = ui_rx.wait_for(|_| {
+                                    !ua.load(Ordering::Relaxed)
+                                        || sf.load(Ordering::Relaxed)
+                                        || !rf.load(Ordering::Relaxed)
+                                }) => break,
+                            };
+                            match next_msg {
                                 Ok(Some(st)) => {
                                     if let Ok(mut g) = tel.lock() {
                                         g.memory_bytes = st.memory as f64;
@@ -798,7 +848,9 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
                         }
                     }
                 }
-                tokio::time::sleep(Duration::from_millis(300)).await;
+                if ua.load(Ordering::Relaxed) {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                }
             }
         });
     }
@@ -896,7 +948,7 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
         });
     }
 
-    // 4. SubscribeLog
+    // 4. SubscribeLog (suspended while hidden in tray)
     {
         let ch = channel.clone();
         let secret = req.api_secret.clone();
@@ -905,8 +957,21 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
         let rf = running_flag.clone();
         let tel = telemetry.clone();
         let gl = grpc_logs_connected;
+        let ua = ui_active;
+        let mut ui_rx = ui_tx.subscribe();
         rt.spawn(async move {
             while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
+                if !ua.load(Ordering::Relaxed) {
+                    let _ = ui_rx
+                        .wait_for(|_| {
+                            ua.load(Ordering::Relaxed)
+                                || sf.load(Ordering::Relaxed)
+                                || !rf.load(Ordering::Relaxed)
+                        })
+                        .await;
+                    continue;
+                }
+
                 let mut grpc = tonic::client::Grpc::new(ch.clone());
                 if grpc.ready().await.is_ok() {
                     let path = http::uri::PathAndQuery::from_static(
@@ -919,8 +984,19 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
                     {
                         gl.store(true, Ordering::SeqCst);
                         let mut stream = resp.into_inner();
-                        while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
-                            match stream.message().await {
+                        while !sf.load(Ordering::Relaxed)
+                            && rf.load(Ordering::Relaxed)
+                            && ua.load(Ordering::Relaxed)
+                        {
+                            let next_msg = tokio::select! {
+                                m = stream.message() => m,
+                                _ = ui_rx.wait_for(|_| {
+                                    !ua.load(Ordering::Relaxed)
+                                        || sf.load(Ordering::Relaxed)
+                                        || !rf.load(Ordering::Relaxed)
+                                }) => break,
+                            };
+                            match next_msg {
                                 Ok(Some(batch)) => {
                                     if let Ok(mut g) = tel.lock() {
                                         for msg in batch.messages {
@@ -941,7 +1017,9 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
                         gl.store(false, Ordering::SeqCst);
                     }
                 }
-                tokio::time::sleep(Duration::from_millis(350)).await;
+                if ua.load(Ordering::Relaxed) {
+                    tokio::time::sleep(Duration::from_millis(350)).await;
+                }
             }
         });
     }
@@ -1461,5 +1539,13 @@ mod tests {
         }
         let ms = t0.elapsed().as_secs_f64() * 1000.0 / f64::from(iters);
         println!("=== Rust mio-singbox-api 1000-conn serialize ({} KB): {ms:.2} ms/tick ===", last_len / 1024);
+    }
+
+    #[test]
+    fn set_ui_active_toggles_cleanly() {
+        set_ui_active(false);
+        assert!(!global_mgr().lock().unwrap().ui_active.load(Ordering::SeqCst));
+        set_ui_active(true);
+        assert!(global_mgr().lock().unwrap().ui_active.load(Ordering::SeqCst));
     }
 }

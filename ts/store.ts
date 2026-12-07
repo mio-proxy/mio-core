@@ -427,6 +427,8 @@ export function onWindowVisibilityChanged(visible: boolean): void {
     trayTrimTimer = null;
   }
 
+  activeAdapter?.setUiActive?.(visible);
+
   if (!visible) {
     stopCorePolling();
     stopAutoUpdateTimer();
@@ -582,6 +584,7 @@ export async function initializeApp(): Promise<void> {
   if (preferences().silentStart) {
     windowVisible.set(false);
   }
+  adapter.setUiActive?.(windowVisible());
 
   const info = await adapter.detectKernel(paths.root);
   kernelInfo.set(info);
