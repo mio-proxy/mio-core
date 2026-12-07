@@ -1,4 +1,14 @@
-import { Image, Text, View, createAnimatedValue, createMotion, effect, reduceMotion, type Motion } from "nsh";
+import {
+  Image,
+  Text,
+  View,
+  createAnimatedValue,
+  createMotion,
+  effect,
+  reduceMotion,
+  signal,
+  type Signal,
+} from "nsh";
 import type { JSX } from "nsh/jsx-runtime";
 import { Select } from "nsh/base";
 import { isAvailable as desktopAvailable, titleBar } from "nsh/desktop";
@@ -10,7 +20,6 @@ import {
   POPUP_TRANSITION_CLASS,
   playActionAck,
   playGlyphReplace,
-  playNavIconEffect,
 } from "../motion";
 import { useAccentPalette } from "../theme";
 import {
@@ -38,31 +47,26 @@ import { ProfilesPage } from "../pages/ProfilesPage";
 import { SettingsPage } from "../pages/SettingsPage";
 import { PageTransition, StatusDot, TABULAR_NUMS_STYLE, ToastStack, isDark, isWinAcrylic } from "./AppleUI";
 import {
-  ActivityIcon,
+  AnimatedNavIcon,
   CheckIcon,
   ChevronDownIcon,
   FileCodeIcon,
-  GaugeIcon,
-  LayersIcon,
   PauseIcon,
   PlayIcon,
-  SettingsIcon,
-  TerminalSquareIcon,
 } from "./Icons";
 
 interface NavItemDef {
   id: NavTab;
   labelKey: Parameters<typeof t>[0];
-  icon: (color: string) => JSX.Element;
 }
 
 const NAV_ITEMS: NavItemDef[] = [
-  { id: "dashboard", labelKey: "navDashboard", icon: (c) => <GaugeIcon size={16} color={c} /> },
-  { id: "groups", labelKey: "navGroups", icon: (c) => <LayersIcon size={16} color={c} /> },
-  { id: "profiles", labelKey: "navProfiles", icon: (c) => <FileCodeIcon size={16} color={c} /> },
-  { id: "connections", labelKey: "navConnections", icon: (c) => <ActivityIcon size={16} color={c} /> },
-  { id: "logs", labelKey: "navLogs", icon: (c) => <TerminalSquareIcon size={16} color={c} /> },
-  { id: "settings", labelKey: "navSettings", icon: (c) => <SettingsIcon size={16} color={c} /> },
+  { id: "dashboard", labelKey: "navDashboard" },
+  { id: "groups", labelKey: "navGroups" },
+  { id: "profiles", labelKey: "navProfiles" },
+  { id: "connections", labelKey: "navConnections" },
+  { id: "logs", labelKey: "navLogs" },
+  { id: "settings", labelKey: "navSettings" },
 ];
 
 const NAV_ITEM_HEIGHT = 35;
@@ -85,7 +89,7 @@ export function AppShell() {
     NAV_ITEMS.findIndex((n) => n.id === activeTab()),
   );
   const navPillY = createAnimatedValue(initialIdx * NAV_STRIDE);
-  const navIconMotions = new Map<NavTab, Motion>(NAV_ITEMS.map((item) => [item.id, createMotion()]));
+  const navIconTriggers = new Map<NavTab, Signal<number>>(NAV_ITEMS.map((item) => [item.id, signal(0)]));
   const toggleGlyphMotion = createMotion();
   const togglePillMotion = createMotion();
 
@@ -101,8 +105,7 @@ export function AppShell() {
       navPillY.set(targetY);
     } else if (current !== prevTab) {
       void navPillY.spring(targetY, MOTION_SPRING.selection);
-      const m = navIconMotions.get(current);
-      if (m) playNavIconEffect(m, current);
+      navIconTriggers.get(current)?.update((n) => n + 1);
     }
     prevTab = current;
   });
@@ -245,9 +248,14 @@ export function AppShell() {
 
           <View class="relative flex-1 flex-col gap-1 min-h-0">
             <View
-              class="pointer-events-none absolute left-0 right-0 h-[35px] rounded-[9px] bg-black/[0.08] dark:bg-white/[0.13] border border-black/[0.03] dark:border-white/[0.05]"
+              class="pointer-events-none absolute left-0 right-0 h-[35px] rounded-[9px] flex-row items-center bg-black/[0.08] dark:bg-white/[0.13] border border-black/[0.03] dark:border-white/[0.05]"
               style={{ transform: [{ translateY: navPillY }] }}
-            />
+            >
+              <View
+                class="w-[3px] h-[16px] rounded-full ml-1"
+                style={{ backgroundColor: useAccentPalette().solid }}
+              />
+            </View>
             {NAV_ITEMS.map((item) => {
               const selected = () => tab() === item.id;
               const dark = () => isDark();
@@ -257,15 +265,24 @@ export function AppShell() {
                 <View
                   role="tab"
                   accessible
-                  onPress={() => activeTab.set(item.id)}
+                  onPress={() => {
+                    if (tab() === item.id) {
+                      navIconTriggers.get(item.id)?.update((n) => n + 1);
+                    } else {
+                      activeTab.set(item.id);
+                    }
+                  }}
                   class={`relative h-[35px] px-3 rounded-[9px] flex-row items-center justify-between transition-all duration-150 active:scale-[0.985] motion-reduce:active:scale-100 motion-reduce:transition-none ${
                     selected() ? "" : "hover:bg-black/[0.045] dark:hover:bg-white/[0.065]"
                   }`}
                 >
                   <View class="flex-row items-center gap-2.5 min-w-0">
-                    <View style={navIconMotions.get(item.id)?.style}>
-                      {item.icon(iconColor())}
-                    </View>
+                    <AnimatedNavIcon
+                      tab={item.id}
+                      size={17}
+                      color={iconColor()}
+                      trigger={() => navIconTriggers.get(item.id)?.() ?? 0}
+                    />
                     <Text
                       class={`text-[13px] truncate ${
                         selected()

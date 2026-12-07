@@ -1,5 +1,7 @@
-import { Canvas, Path2D, colorScheme } from "nsh";
+import { Canvas, Path2D, colorScheme, createAnimatedValue, effect, reduceMotion } from "nsh";
+import type { JSX } from "nsh/jsx-runtime";
 import { preferences } from "../store";
+import type { NavTab } from "../types";
 
 export interface IconProps {
   size?: number;
@@ -135,6 +137,327 @@ export function SettingsIcon(props: IconProps) {
       ]}
     />
   );
+}
+
+interface AnimatedIconProps extends IconProps {
+  trigger: () => number;
+}
+
+function setupIconCanvas(
+  cx: Parameters<Parameters<typeof Canvas>[0]["draw"]>[0],
+  dim: { width: number; height: number },
+  color: string | undefined,
+  strokeWidth: number,
+  insetRatio = 0.04,
+) {
+  const col = useResolvedIconColor(color);
+  const scaleFactor = 1 - insetRatio * 2;
+  const s = (Math.min(dim.width, dim.height) / 24) * scaleFactor;
+  cx.translate(dim.width * insetRatio, dim.height * insetRatio);
+  cx.scale(s, s);
+  cx.strokeStyle = col;
+  cx.fillStyle = col;
+  cx.lineWidth = strokeWidth;
+  cx.lineCap = "round";
+  cx.lineJoin = "round";
+}
+
+function AnimatedGaugeIcon(props: AnimatedIconProps) {
+  const needleRad = createAnimatedValue(0);
+  let lastTrigger = 0;
+
+  effect(() => {
+    const n = props.trigger();
+    if (n <= 0 || n === lastTrigger) return;
+    lastTrigger = n;
+    if (reduceMotion()) {
+      needleRad.set(0);
+      return;
+    }
+    void needleRad.keyframes(
+      [0, { offset: 0.32, value: -1.55 }, { offset: 0.72, value: 0.48 }, { offset: 0.88, value: -0.14 }, 0],
+      { duration: 520 },
+    );
+  });
+
+  const size = () => props.size ?? 17;
+  const strokeWidth = () => props.strokeWidth ?? 1.8;
+
+  return (
+    <Canvas
+      class={props.class}
+      style={{ width: size(), height: size() }}
+      draw={(cx, dim) => {
+        setupIconCanvas(cx, dim, props.color, strokeWidth());
+        cx.stroke(new Path2D("M3.34 19a10 10 0 1 1 17.32 0"));
+
+        cx.save();
+        cx.translate(12, 14);
+        cx.rotate(needleRad);
+        cx.beginPath();
+        cx.moveTo(0, 0);
+        cx.lineTo(4, -4);
+        cx.stroke();
+        cx.restore();
+
+        cx.beginPath();
+        cx.arc(12, 14, 1.5, 0, Math.PI * 2);
+        cx.fill();
+      }}
+    />
+  );
+}
+
+function AnimatedLayersIcon(props: AnimatedIconProps) {
+  const spread = createAnimatedValue(0);
+  let lastTrigger = 0;
+
+  effect(() => {
+    const n = props.trigger();
+    if (n <= 0 || n === lastTrigger) return;
+    lastTrigger = n;
+    if (reduceMotion()) {
+      spread.set(0);
+      return;
+    }
+    void spread.keyframes([0, { offset: 0.42, value: 1 }, { offset: 0.76, value: -0.18 }, 0], {
+      duration: 460,
+    });
+  });
+
+  const size = () => props.size ?? 17;
+  const strokeWidth = () => props.strokeWidth ?? 1.8;
+
+  return (
+    <Canvas
+      class={props.class}
+      style={{ width: size(), height: size() }}
+      draw={(cx, dim) => {
+        setupIconCanvas(cx, dim, props.color, strokeWidth(), 0.06);
+
+        cx.save();
+        cx.translate(0, spread.mul(-2.8));
+        cx.stroke(new Path2D("M12 3l9 4.5-9 4.5-9-4.5Z"));
+        cx.restore();
+
+        cx.save();
+        cx.translate(0, spread.mul(-0.35));
+        cx.stroke(new Path2D("M3 12l9 4.5 9-4.5"));
+        cx.restore();
+
+        cx.save();
+        cx.translate(0, spread.mul(2.5));
+        cx.stroke(new Path2D("M3 16.5L12 21l9-4.5"));
+        cx.restore();
+      }}
+    />
+  );
+}
+
+function AnimatedFileCodeIcon(props: AnimatedIconProps) {
+  const spread = createAnimatedValue(0);
+  let lastTrigger = 0;
+
+  effect(() => {
+    const n = props.trigger();
+    if (n <= 0 || n === lastTrigger) return;
+    lastTrigger = n;
+    if (reduceMotion()) {
+      spread.set(0);
+      return;
+    }
+    void spread.keyframes(
+      [0, { offset: 0.38, value: 1 }, { offset: 0.72, value: -0.22 }, { offset: 0.88, value: 0.25 }, 0],
+      { duration: 460 },
+    );
+  });
+
+  const size = () => props.size ?? 17;
+  const strokeWidth = () => props.strokeWidth ?? 1.8;
+
+  return (
+    <Canvas
+      class={props.class}
+      style={{ width: size(), height: size() }}
+      draw={(cx, dim) => {
+        setupIconCanvas(cx, dim, props.color, strokeWidth());
+        cx.stroke(new Path2D("M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"));
+        cx.stroke(new Path2D("M14 2v6h6"));
+
+        cx.save();
+        cx.translate(spread.mul(-2.1), 0);
+        cx.stroke(new Path2D("M10 13l-2 2 2 2"));
+        cx.restore();
+
+        cx.save();
+        cx.translate(spread.mul(2.1), 0);
+        cx.stroke(new Path2D("M14 17l2-2-2-2"));
+        cx.restore();
+      }}
+    />
+  );
+}
+
+function AnimatedActivityIcon(props: AnimatedIconProps) {
+  const dashOffset = createAnimatedValue(0);
+  let lastTrigger = 0;
+
+  effect(() => {
+    const n = props.trigger();
+    if (n <= 0 || n === lastTrigger) return;
+    lastTrigger = n;
+    if (reduceMotion()) {
+      dashOffset.set(0);
+      return;
+    }
+    dashOffset.set(48);
+    void dashOffset.timing(0, { duration: 560 });
+  });
+
+  const size = () => props.size ?? 17;
+  const strokeWidth = () => props.strokeWidth ?? 1.8;
+
+  return (
+    <Canvas
+      class={props.class}
+      style={{ width: size(), height: size() }}
+      draw={(cx, dim) => {
+        setupIconCanvas(cx, dim, props.color, strokeWidth());
+        const pulse = new Path2D("M2 12h4l3-9 6 18 3-9h4");
+
+        cx.save();
+        cx.globalAlpha = 0.22;
+        cx.stroke(pulse);
+        cx.restore();
+
+        cx.save();
+        cx.setLineDash([48, 48]);
+        cx.lineDashOffset = dashOffset;
+        cx.stroke(pulse);
+        cx.restore();
+      }}
+    />
+  );
+}
+
+function AnimatedTerminalIcon(props: AnimatedIconProps) {
+  const promptX = createAnimatedValue(0);
+  const cursorAlpha = createAnimatedValue(1);
+  let lastTrigger = 0;
+
+  effect(() => {
+    const n = props.trigger();
+    if (n <= 0 || n === lastTrigger) return;
+    lastTrigger = n;
+    if (reduceMotion()) {
+      promptX.set(0);
+      cursorAlpha.set(1);
+      return;
+    }
+    void promptX.keyframes([0, { offset: 0.4, value: 2.2 }, { offset: 0.75, value: -0.3 }, 0], {
+      duration: 340,
+    });
+    void cursorAlpha.keyframes(
+      [1, { offset: 0.22, value: 0.08 }, { offset: 0.48, value: 1 }, { offset: 0.72, value: 0.08 }, 1],
+      { duration: 560 },
+    );
+  });
+
+  const size = () => props.size ?? 17;
+  const strokeWidth = () => props.strokeWidth ?? 1.8;
+
+  return (
+    <Canvas
+      class={props.class}
+      style={{ width: size(), height: size() }}
+      draw={(cx, dim) => {
+        setupIconCanvas(cx, dim, props.color, strokeWidth());
+        cx.beginPath();
+        cx.roundRect(3, 3, 18, 18, 4);
+        cx.stroke();
+
+        cx.save();
+        cx.translate(promptX, 0);
+        cx.stroke(new Path2D("M7 15l3-3-3-3"));
+        cx.restore();
+
+        cx.save();
+        cx.globalAlpha = cursorAlpha;
+        cx.stroke(new Path2D("M12 15h5"));
+        cx.restore();
+      }}
+    />
+  );
+}
+
+function AnimatedSettingsIcon(props: AnimatedIconProps) {
+  const gearRad = createAnimatedValue(0);
+  let lastTrigger = 0;
+
+  effect(() => {
+    const n = props.trigger();
+    if (n <= 0 || n === lastTrigger) return;
+    lastTrigger = n;
+    if (reduceMotion()) {
+      gearRad.set(0);
+      return;
+    }
+    gearRad.set(0);
+    void gearRad.timing(Math.PI / 2, { duration: 460 }).then(({ finished }) => {
+      if (finished) gearRad.set(0);
+    });
+  });
+
+  const size = () => props.size ?? 17;
+  const strokeWidth = () => props.strokeWidth ?? 1.8;
+
+  return (
+    <Canvas
+      class={props.class}
+      style={{ width: size(), height: size() }}
+      draw={(cx, dim) => {
+        setupIconCanvas(cx, dim, props.color, strokeWidth(), 0.06);
+        cx.save();
+        cx.translate(12, 12);
+        cx.rotate(gearRad);
+        cx.translate(-12, -12);
+
+        cx.beginPath();
+        cx.arc(12, 12, 3.2, 0, Math.PI * 2);
+        cx.stroke();
+        cx.stroke(
+          new Path2D(
+            "M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z",
+          ),
+        );
+        cx.restore();
+      }}
+    />
+  );
+}
+
+export function AnimatedNavIcon(props: {
+  tab: NavTab;
+  size?: number;
+  color?: string;
+  strokeWidth?: number;
+  class?: string;
+  trigger: () => number;
+}): JSX.Element {
+  switch (props.tab) {
+    case "dashboard":
+      return <AnimatedGaugeIcon {...props} />;
+    case "groups":
+      return <AnimatedLayersIcon {...props} />;
+    case "profiles":
+      return <AnimatedFileCodeIcon {...props} />;
+    case "connections":
+      return <AnimatedActivityIcon {...props} />;
+    case "logs":
+      return <AnimatedTerminalIcon {...props} />;
+    case "settings":
+      return <AnimatedSettingsIcon {...props} />;
+  }
 }
 
 export function PlayIcon(props: IconProps) {

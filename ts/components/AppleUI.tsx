@@ -60,7 +60,7 @@ export function PageTransition(props: { keyId: () => string; children: JSX.Eleme
     }
     void motion.play({
       keyframes: [
-        { opacity: 0.35, translateY: 4 },
+        { opacity: 0.15, translateY: 7 },
         { opacity: 1, translateY: 0 },
       ],
       duration: MOTION_DURATION.fast,
