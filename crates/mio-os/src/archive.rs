@@ -1,9 +1,9 @@
 use base64::Engine;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const BUILTIN_MIRROR_FALLBACKS: [&str; 2] = ["https://ghfast.top/", "https://gh-proxy.com/"];
 pub const KERNEL_CANCELLED_ERR: &str = "KERNEL_DOWNLOAD_CANCELLED";
@@ -438,6 +438,328 @@ pub fn download_with_mirror(
     Err(format!("Download failed: {last_err}"))
 }
 
+fn is_matching_binary_name(file_name: &str, target_names: &[&str]) -> bool {
+    target_names
+        .iter()
+        .any(|cand| file_name.eq_ignore_ascii_case(cand))
+        || (cfg!(target_os = "windows")
+            && file_name.to_ascii_lowercase().ends_with(".exe")
+            && target_names.iter().any(|cand| {
+                file_name
+                    .to_ascii_lowercase()
+                    .starts_with(cand.trim_end_matches(".exe"))
+            }))
+}
+
+pub fn is_sidecar_runtime_file(name: &str) -> bool {
+    if cfg!(target_os = "windows") {
+        name.eq_ignore_ascii_case("libcronet.dll")
+    } else {
+        let lower = name.to_ascii_lowercase();
+        lower.starts_with("libcronet") && lower.contains(".so")
+    }
+}
+
+pub fn is_archive_file_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".zip")
+        || lower.ends_with(".tar.gz")
+        || lower.ends_with(".tgz")
+        || lower.ends_with(".gz")
+}
+
+pub struct StagingDirGuard(pub PathBuf);
+
+impl Drop for StagingDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub fn create_staging_dir(bin_dir: &Path) -> Result<StagingDirGuard, String> {
+    std::fs::create_dir_all(bin_dir).map_err(|e| format!("Failed creating bin dir: {e}"))?;
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let dir = bin_dir.join(format!(".staging-{nanos}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Failed creating staging dir: {e}"))?;
+    Ok(StagingDirGuard(dir))
+}
+
+fn write_reader_to_file(reader: &mut impl Read, dest_path: &Path, executable: bool) -> Result<(), String> {
+    if let Some(parent) = dest_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Failed creating target dir: {e}"))?;
+    }
+    let mut out = std::fs::File::create(dest_path)
+        .map_err(|e| format!("Failed creating file '{}': {e}", dest_path.display()))?;
+    std::io::copy(reader, &mut out)
+        .map_err(|e| format!("Failed writing file '{}': {e}", dest_path.display()))?;
+    if executable {
+        ensure_executable(dest_path)?;
+    }
+    Ok(())
+}
+
+pub fn extract_to_staging(
+    bytes: &[u8],
+    hint_name: &str,
+    target_names: &[&str],
+    canonical_binary_name: &str,
+    staging_dir: &Path,
+) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(staging_dir)
+        .map_err(|e| format!("Failed creating staging dir: {e}"))?;
+    let staged_binary = staging_dir.join(canonical_binary_name);
+    let lower = hint_name.to_ascii_lowercase();
+
+    if lower.ends_with(".zip") {
+        let cursor = std::io::Cursor::new(bytes);
+        let mut archive =
+            zip::ZipArchive::new(cursor).map_err(|e| format!("Invalid zip archive: {e}"))?;
+        let mut found_binary = false;
+        for i in 0..archive.len() {
+            let mut entry = archive
+                .by_index(i)
+                .map_err(|e| format!("Zip read error: {e}"))?;
+            if entry.is_dir() {
+                continue;
+            }
+            let file_name = Path::new(entry.name())
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_string();
+            if file_name.is_empty() {
+                continue;
+            }
+            if !found_binary && is_matching_binary_name(&file_name, target_names) {
+                write_reader_to_file(&mut entry, &staged_binary, true)?;
+                found_binary = true;
+            } else if is_sidecar_runtime_file(&file_name) {
+                let sidecar_dest = staging_dir.join(&file_name);
+                write_reader_to_file(&mut entry, &sidecar_dest, false)?;
+            }
+        }
+        if !found_binary {
+            return Err(format!(
+                "{} not found inside zip archive",
+                target_names.first().copied().unwrap_or("binary")
+            ));
+        }
+        return Ok(staged_binary);
+    }
+
+    if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
+        let gz = flate2::read::GzDecoder::new(std::io::Cursor::new(bytes));
+        let mut archive = tar::Archive::new(gz);
+        let entries = archive
+            .entries()
+            .map_err(|e| format!("Tar read error: {e}"))?;
+        let mut found_binary = false;
+        for entry_res in entries {
+            let mut entry = entry_res.map_err(|e| format!("Tar entry error: {e}"))?;
+            if !entry.header().entry_type().is_file() {
+                continue;
+            }
+            let file_name = {
+                let path = entry.path().map_err(|e| format!("Tar path error: {e}"))?;
+                path.file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_string()
+            };
+            if file_name.is_empty() {
+                continue;
+            }
+            if !found_binary && is_matching_binary_name(&file_name, target_names) {
+                write_reader_to_file(&mut entry, &staged_binary, true)?;
+                found_binary = true;
+            } else if is_sidecar_runtime_file(&file_name) {
+                let sidecar_dest = staging_dir.join(&file_name);
+                write_reader_to_file(&mut entry, &sidecar_dest, false)?;
+            }
+        }
+        if !found_binary {
+            return Err(format!(
+                "{} not found inside tar.gz archive",
+                target_names.first().copied().unwrap_or("binary")
+            ));
+        }
+        return Ok(staged_binary);
+    }
+
+    if lower.ends_with(".gz") {
+        let mut gz = flate2::read::GzDecoder::new(std::io::Cursor::new(bytes));
+        write_reader_to_file(&mut gz, &staged_binary, true)?;
+        return Ok(staged_binary);
+    }
+
+    let mut reader = std::io::Cursor::new(bytes);
+    write_reader_to_file(&mut reader, &staged_binary, true)?;
+    Ok(staged_binary)
+}
+
+pub fn copy_adjacent_sidecars(source_file: &Path, staging_dir: &Path) {
+    let Some(parent) = source_file.parent() else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        if let Some(name) = path.file_name().and_then(|s| s.to_str())
+            && is_sidecar_runtime_file(name)
+        {
+            let _ = std::fs::copy(&path, staging_dir.join(name));
+        }
+    }
+}
+
+fn is_managed_runtime_file(file_name: &str, canonical_binary_name: &str) -> bool {
+    file_name.eq_ignore_ascii_case(canonical_binary_name) || is_sidecar_runtime_file(file_name)
+}
+
+pub fn swap_staged_kernel(
+    staging_dir: &Path,
+    bin_dir: &Path,
+    canonical_binary_name: &str,
+) -> Result<PathBuf, String> {
+    swap_staged_kernel_with_mover(staging_dir, bin_dir, canonical_binary_name, |src, dst| {
+        if dst.exists() {
+            let _ = std::fs::remove_file(dst);
+        }
+        std::fs::rename(src, dst).map_err(|e| format!("Failed moving '{}': {e}", src.display()))
+    })
+}
+
+pub fn swap_staged_kernel_with_mover<F>(
+    staging_dir: &Path,
+    bin_dir: &Path,
+    canonical_binary_name: &str,
+    mut move_file: F,
+) -> Result<PathBuf, String>
+where
+    F: FnMut(&Path, &Path) -> Result<(), String>,
+{
+    std::fs::create_dir_all(bin_dir).map_err(|e| format!("Failed creating bin dir: {e}"))?;
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let rollback_dir = bin_dir.join(format!(".rollback-{nanos}-{}", std::process::id()));
+    std::fs::create_dir_all(&rollback_dir)
+        .map_err(|e| format!("Failed creating rollback dir: {e}"))?;
+
+    let mut moved_to_rollback: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut installed_paths: Vec<PathBuf> = Vec::new();
+
+    let swap_res: Result<PathBuf, String> = (|| {
+        if let Ok(existing_entries) = std::fs::read_dir(bin_dir) {
+            for entry in existing_entries.flatten() {
+                let existing_path = entry.path();
+                if !existing_path.is_file() {
+                    continue;
+                }
+                let Some(file_name) = existing_path.file_name().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                if !is_managed_runtime_file(file_name, canonical_binary_name) {
+                    continue;
+                }
+                let backup_path = rollback_dir.join(file_name);
+                move_file(&existing_path, &backup_path)?;
+                moved_to_rollback.push((backup_path, existing_path));
+            }
+        }
+
+        let staged_entries = std::fs::read_dir(staging_dir)
+            .map_err(|e| format!("Failed reading staging dir: {e}"))?;
+        for entry in staged_entries.flatten() {
+            let staged_path = entry.path();
+            if !staged_path.is_file() {
+                continue;
+            }
+            let Some(file_name) = staged_path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let dest_path = bin_dir.join(file_name);
+            move_file(&staged_path, &dest_path)?;
+            if file_name.eq_ignore_ascii_case(canonical_binary_name) {
+                ensure_executable(&dest_path)?;
+            }
+            installed_paths.push(dest_path);
+        }
+
+        let final_bin = bin_dir.join(canonical_binary_name);
+        if !final_bin.is_file() {
+            return Err(format!(
+                "Staged binary missing after swap: {}",
+                final_bin.display()
+            ));
+        }
+        Ok(final_bin)
+    })();
+
+    match swap_res {
+        Ok(final_bin) => {
+            let _ = std::fs::remove_dir_all(&rollback_dir);
+            Ok(final_bin)
+        }
+        Err(swap_err) => {
+            for installed in &installed_paths {
+                let _ = std::fs::remove_file(installed);
+            }
+            let mut rollback_complete = true;
+            for (backup_path, original_path) in &moved_to_rollback {
+                if backup_path.exists() && move_file(backup_path, original_path).is_err() {
+                    rollback_complete = false;
+                }
+                if backup_path.exists() {
+                    rollback_complete = false;
+                }
+            }
+            if rollback_complete {
+                let _ = std::fs::remove_dir_all(&rollback_dir);
+                Err(swap_err)
+            } else {
+                Err(format!(
+                    "{swap_err} (rollback incomplete; backup preserved at '{}')",
+                    rollback_dir.display()
+                ))
+            }
+        }
+    }
+}
+
+pub fn remove_managed_kernel_and_sidecars(
+    bin_dir: &Path,
+    canonical_binary_name: &str,
+) -> Result<(), String> {
+    if !bin_dir.is_dir() {
+        return Ok(());
+    }
+    let entries = std::fs::read_dir(bin_dir)
+        .map_err(|e| format!("Failed scanning bin directory: {e}"))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        if let Some(name) = path.file_name().and_then(|s| s.to_str())
+            && is_managed_runtime_file(name, canonical_binary_name)
+        {
+            std::fs::remove_file(&path)
+                .map_err(|e| format!("Failed removing '{}': {e}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
 pub fn extract_zip_binary(
     archive_bytes: &[u8],
     target_names: &[&str],
@@ -458,15 +780,7 @@ pub fn extract_zip_binary(
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("");
-        let matches = target_names
-            .iter()
-            .any(|cand| name.eq_ignore_ascii_case(cand))
-            || (cfg!(target_os = "windows")
-                && name.to_ascii_lowercase().ends_with(".exe")
-                && target_names
-                    .iter()
-                    .any(|cand| name.to_ascii_lowercase().starts_with(cand.trim_end_matches(".exe"))));
-        if matches {
+        if is_matching_binary_name(name, target_names) {
             write_reader_atomic(&mut entry, dest_path)?;
             return Ok(());
         }
@@ -638,5 +952,142 @@ mod tests {
         assert!(!p3.active);
         assert_eq!(p3.phase, "idle");
         assert!(!is_kernel_download_cancelled());
+    }
+
+    fn test_temp_dir(name: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "mio-archive-test-{name}-{nanos}-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn extract_to_staging_zip_extracts_binary_and_sidecar() {
+        use std::io::Write;
+        let dir = test_temp_dir("zip-sidecar");
+        let sidecar_name = if cfg!(target_os = "windows") {
+            "libcronet.dll"
+        } else {
+            "libcronet.so"
+        };
+        let bin_name = if cfg!(target_os = "windows") {
+            "sing-box.exe"
+        } else {
+            "sing-box"
+        };
+
+        let mut buf = Vec::new();
+        {
+            let mut zw = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("sing-box-1.14.0/readme.txt", opts).unwrap();
+            zw.write_all(b"ignored").unwrap();
+            zw.start_file(format!("sing-box-1.14.0/{sidecar_name}"), opts)
+                .unwrap();
+            zw.write_all(b"cronet-runtime").unwrap();
+            zw.start_file(format!("sing-box-1.14.0/{bin_name}"), opts)
+                .unwrap();
+            zw.write_all(b"binary-bytes").unwrap();
+            zw.finish().unwrap();
+        }
+
+        let staging = create_staging_dir(&dir).unwrap();
+        let staged_bin =
+            extract_to_staging(&buf, "sing-box.zip", &[bin_name], bin_name, &staging.0).unwrap();
+        assert_eq!(std::fs::read(&staged_bin).unwrap(), b"binary-bytes");
+        assert_eq!(
+            std::fs::read(staging.0.join(sidecar_name)).unwrap(),
+            b"cronet-runtime"
+        );
+        assert!(!staging.0.join("readme.txt").exists());
+        drop(staging);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn swap_staged_kernel_replaces_existing_and_cleans_stale_sidecar() {
+        let dir = test_temp_dir("swap-ok");
+        let bin_dir = dir.join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let bin_name = if cfg!(target_os = "windows") {
+            "sing-box.exe"
+        } else {
+            "sing-box"
+        };
+        let sidecar_name = if cfg!(target_os = "windows") {
+            "libcronet.dll"
+        } else {
+            "libcronet.so"
+        };
+
+        std::fs::write(bin_dir.join(bin_name), b"old-kernel").unwrap();
+        std::fs::write(bin_dir.join(sidecar_name), b"stale-sidecar").unwrap();
+
+        let staging = create_staging_dir(&bin_dir).unwrap();
+        std::fs::write(staging.0.join(bin_name), b"new-kernel").unwrap();
+        let swapped = swap_staged_kernel(&staging.0, &bin_dir, bin_name).unwrap();
+
+        assert_eq!(std::fs::read(&swapped).unwrap(), b"new-kernel");
+        assert!(!bin_dir.join(sidecar_name).exists());
+        drop(staging);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn swap_staged_kernel_rolls_back_on_move_failure_preserving_existing_binary() {
+        let dir = test_temp_dir("swap-rollback");
+        let bin_dir = dir.join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let bin_name = if cfg!(target_os = "windows") {
+            "sing-box.exe"
+        } else {
+            "sing-box"
+        };
+
+        std::fs::write(bin_dir.join(bin_name), b"working-kernel").unwrap();
+        let staging = create_staging_dir(&bin_dir).unwrap();
+        std::fs::write(staging.0.join(bin_name), b"broken-new-kernel").unwrap();
+
+        let err = swap_staged_kernel_with_mover(&staging.0, &bin_dir, bin_name, |src, dst| {
+            if src.starts_with(&staging.0) {
+                return Err("simulated file lock during swap".to_string());
+            }
+            if dst.exists() {
+                let _ = std::fs::remove_file(dst);
+            }
+            std::fs::rename(src, dst).map_err(|e| e.to_string())
+        })
+        .unwrap_err();
+
+        assert!(err.contains("simulated file lock during swap"));
+        assert_eq!(std::fs::read(bin_dir.join(bin_name)).unwrap(), b"working-kernel");
+        drop(staging);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remove_managed_kernel_and_sidecars_cleans_both() {
+        let dir = test_temp_dir("uninstall");
+        let bin_name = "sing-box.exe";
+        let sidecar_name = if cfg!(target_os = "windows") {
+            "libcronet.dll"
+        } else {
+            "libcronet.so"
+        };
+        std::fs::write(dir.join(bin_name), b"k").unwrap();
+        std::fs::write(dir.join(sidecar_name), b"s").unwrap();
+        std::fs::write(dir.join("keep.txt"), b"user").unwrap();
+
+        remove_managed_kernel_and_sidecars(&dir, bin_name).unwrap();
+        assert!(!dir.join(bin_name).exists());
+        assert!(!dir.join(sidecar_name).exists());
+        assert!(dir.join("keep.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

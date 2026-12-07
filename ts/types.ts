@@ -293,6 +293,8 @@ export interface ProxyCoreAdapter {
   relaunchElevated(): Promise<boolean>;
   openDirectory(path: string): Promise<void>;
   trimWorkingSet(): boolean;
+  setCrashLogDir?(dataDir: string): void;
+  recordGuiCrash?(source: string, message: string, stack: string): string;
 
   getSystemProxy(): Promise<{ enabled: boolean; server: string }>;
   setSystemProxy(enabled: boolean, port: number): Promise<void>;

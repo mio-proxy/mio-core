@@ -233,6 +233,63 @@ export const t = (key: TranslationKey, vars?: Record<string, string>): string =>
   return translate(preferences().language, key, activeBrand, vars);
 };
 
+export function reportGuiCrash(source: string, error: unknown): string | null {
+  let message = "";
+  let stack = "";
+  if (error instanceof Error) {
+    message = `${error.name}: ${error.message}`;
+    stack = error.stack ?? "";
+  } else if (error && typeof error === "object") {
+    const rec = error as Record<string, unknown>;
+    const inner = rec.reason ?? rec.error;
+    if (inner instanceof Error) {
+      message = `${inner.name}: ${inner.message}`;
+      stack = inner.stack ?? "";
+    } else if (typeof rec.message === "string") {
+      message = rec.message;
+      stack = typeof rec.stack === "string" ? rec.stack : "";
+    } else {
+      try {
+        message = JSON.stringify(error);
+      } catch {
+        message = String(error);
+      }
+    }
+  } else {
+    message = String(error ?? "Unknown error");
+  }
+
+  try {
+    return activeAdapter?.recordGuiCrash?.(source, message, stack) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+let guiCrashHandlersInstalled = false;
+
+function installGlobalGuiCrashHandlers(): void {
+  try {
+    activeAdapter?.setCrashLogDir?.(getAppPaths().root);
+  } catch {
+    // Ignore early crash-dir binding errors
+  }
+
+  if (guiCrashHandlersInstalled) return;
+  guiCrashHandlersInstalled = true;
+
+  const g = globalThis as Record<string, unknown>;
+  if (typeof g.addEventListener === "function") {
+    const addListener = g.addEventListener as (type: string, listener: (evt: unknown) => void) => void;
+    addListener("error", (evt) => {
+      reportGuiCrash("JS.UncaughtError", evt);
+    });
+    addListener("unhandledrejection", (evt) => {
+      reportGuiCrash("JS.UnhandledRejection", evt);
+    });
+  }
+}
+
 export function configureMioApp(opts: {
   brand: AppBrandConfig;
   adapter: ProxyCoreAdapter;
@@ -243,6 +300,7 @@ export function configureMioApp(opts: {
   activeAdapter = opts.adapter;
   activeAppIcon = opts.appIcon;
   activeTrayIcon = opts.trayIcon;
+  installGlobalGuiCrashHandlers();
   preferences.set(buildDefaultPreferences(opts.brand));
   privilegeStatus.set(opts.adapter.getPrivilegeStatus());
 }
@@ -335,7 +393,7 @@ function pollOnce(): void {
       if (preferences().systemProxyEnabled) {
         activeAdapter.setSystemProxy(false, preferences().mixedPort).catch(() => undefined);
       }
-      appendAppLog("error", `${t("startFailed")}: ${snap.unexpectedExit}`);
+      appendAppLog("fatal", `${t("startFailed")}: ${snap.unexpectedExit}`);
       addToast("error", t("startFailed"), snap.unexpectedExit);
       return;
     }
@@ -493,6 +551,7 @@ export async function initializeApp(): Promise<void> {
 
   const adapter = requireAdapter();
   const paths = await ensureAppDirs();
+  adapter.setCrashLogDir?.(paths.root);
   const defaults = buildDefaultPreferences(activeBrand);
 
   // Wire P1-1 connection tracking pause/resume reactively

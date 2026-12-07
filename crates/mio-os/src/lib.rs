@@ -2,6 +2,7 @@
 
 pub mod archive;
 pub mod connectivity;
+pub mod crash;
 pub mod helper;
 pub mod net;
 pub mod privilege;

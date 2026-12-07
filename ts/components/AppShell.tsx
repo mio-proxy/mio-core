@@ -1,4 +1,5 @@
 import {
+  ErrorBoundary,
   Image,
   Text,
   View,
@@ -31,6 +32,7 @@ import {
   preferences,
   privilegeStatus,
   profiles,
+  reportGuiCrash,
   selectProfile,
   selectedProfile,
   serviceStatus,
@@ -444,5 +446,47 @@ export function AppShell() {
         </View>
       </View>
     </View>
+  );
+}
+
+export function GuiErrorBoundary(props: { children?: JSX.Element }) {
+  return (
+    <ErrorBoundary
+      fallback={(error, reset) => {
+        const crashPath = reportGuiCrash("UI.ErrorBoundary", error);
+        const msg =
+          error instanceof Error
+            ? `${error.name}: ${error.message}`
+            : String(error ?? "Unexpected UI error");
+        return (
+          <View class="flex-1 items-center justify-center p-8 bg-[#F5F5F7] dark:bg-[#1C1C1E]">
+            <View class="w-full max-w-[460px] p-6 rounded-[14px] bg-white dark:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/[0.10] gap-3">
+              <Text class="text-[16px] font-semibold text-[#C92A22] dark:text-[#FF6961]">
+                UI Error Encountered
+              </Text>
+              <Text class="text-[12px] text-[#3A3A3C] dark:text-[#D1D1D6]">
+                {msg}
+              </Text>
+              {crashPath ? (
+                <Text class="text-[11px] text-[#6E6E73] dark:text-[#98989D]">
+                  {crashPath}
+                </Text>
+              ) : null}
+              <View class="flex-row justify-end pt-2">
+                <View
+                  role="button"
+                  onPress={reset}
+                  class="px-3.5 py-1.5 rounded-[8px] bg-[#007AFF] hover:bg-[#0066D6]"
+                >
+                  <Text class="text-[12px] font-medium text-white">Reload UI</Text>
+                </View>
+              </View>
+            </View>
+          </View>
+        );
+      }}
+    >
+      {props.children}
+    </ErrorBoundary>
   );
 }

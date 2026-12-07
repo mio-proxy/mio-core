@@ -16,7 +16,35 @@ const HELPER_ARG: &str = "--mio-elevated-helper";
 const REQUEST_FILE_ARG: &str = "--request-file";
 const TOKEN_HEADER: &str = "X-Mio-Helper-Token";
 const MAX_STARTUP_LOG_LINES: usize = 128;
+const MAX_RUNTIME_STDERR_LINES: usize = 80;
+const MAX_CRASH_STDERR_LINES: usize = 64;
 const MAX_STARTUP_LOG_LINE_LENGTH: usize = 2048;
+
+const CRASH_START_MARKERS: &[&str] = &[
+    "panic:",
+    "fatal error:",
+    "unexpected fault address",
+    "runtime: out of memory",
+    "runtime: goroutine stack exceeds",
+    "runtime: fatal",
+    "sigsegv:",
+    "sigabrt:",
+    "sigbus:",
+    "sigill:",
+    "exception 0x",
+    ":fatal:",
+];
+
+fn is_crash_start_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    CRASH_START_MARKERS
+        .iter()
+        .any(|marker| lower.contains(marker))
+}
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -56,6 +84,8 @@ struct HelperActionResponse {
 struct HelperStartupLogLine {
     sequence: u64,
     message: String,
+    #[serde(default)]
+    is_stderr: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -70,7 +100,11 @@ struct HelperStatusResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
     #[serde(default)]
+    log_session: u64,
+    #[serde(default)]
     logs: Vec<HelperStartupLogLine>,
+    #[serde(default)]
+    crash_stderr: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -160,6 +194,9 @@ struct HelperState {
     last_known_exit_code: Option<i32>,
     last_known_error: Option<String>,
     logs: VecDeque<HelperStartupLogLine>,
+    runtime_stderr: VecDeque<String>,
+    crash_stderr: Vec<String>,
+    crash_latched: bool,
     log_session: u64,
     next_seq: u64,
 }
@@ -172,10 +209,48 @@ impl HelperState {
             last_known_exit_code: None,
             last_known_error: None,
             logs: VecDeque::with_capacity(MAX_STARTUP_LOG_LINES),
+            runtime_stderr: VecDeque::with_capacity(MAX_RUNTIME_STDERR_LINES),
+            crash_stderr: Vec::new(),
+            crash_latched: false,
             log_session: 0,
             next_seq: 1,
         }
     }
+}
+
+fn build_exit_error_message(st: &HelperState, fallback: String) -> String {
+    if !st.crash_stderr.is_empty() {
+        return st
+            .crash_stderr
+            .iter()
+            .take(4)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" | ");
+    }
+    if !st.runtime_stderr.is_empty() {
+        let mut tail: Vec<String> = st
+            .runtime_stderr
+            .iter()
+            .rev()
+            .take(5)
+            .cloned()
+            .collect();
+        tail.reverse();
+        return tail.join(" | ");
+    }
+    if !st.logs.is_empty() {
+        let mut tail: Vec<String> = st
+            .logs
+            .iter()
+            .rev()
+            .take(5)
+            .map(|l| l.message.clone())
+            .collect();
+        tail.reverse();
+        return tail.join(" | ");
+    }
+    fallback
 }
 
 struct HelperRuntime {
@@ -325,13 +400,21 @@ impl HelperRuntime {
         let mut st = self.state.lock().unwrap();
         st.log_session = st.log_session.wrapping_add(1);
         st.logs.clear();
+        st.runtime_stderr.clear();
+        st.crash_stderr.clear();
+        st.crash_latched = false;
         st.next_seq = 1;
         st.last_known_exit_code = None;
         st.last_known_error = None;
         st.log_session
     }
 
-    fn spawn_log_pump<R: Read + Send + 'static>(self: &Arc<Self>, stream: R, session: u64) {
+    fn spawn_log_pump<R: Read + Send + 'static>(
+        self: &Arc<Self>,
+        stream: R,
+        session: u64,
+        is_stderr: bool,
+    ) {
         let rt = Arc::clone(self);
         thread::spawn(move || {
             let mut reader = BufReader::new(stream);
@@ -352,13 +435,27 @@ impl HelperRuntime {
                         }
                         if let Ok(mut st) = rt.state.lock() {
                             if st.log_session != session {
-                                continue;
+                                return;
+                            }
+                            if is_stderr {
+                                if st.runtime_stderr.len() >= MAX_RUNTIME_STDERR_LINES {
+                                    st.runtime_stderr.pop_front();
+                                }
+                                st.runtime_stderr.push_back(truncated.clone());
+                                if !st.crash_latched && is_crash_start_line(&truncated) {
+                                    st.crash_latched = true;
+                                }
+                                if st.crash_latched && st.crash_stderr.len() < MAX_CRASH_STDERR_LINES
+                                {
+                                    st.crash_stderr.push(truncated.clone());
+                                }
                             }
                             let seq = st.next_seq;
                             st.next_seq += 1;
                             st.logs.push_back(HelperStartupLogLine {
                                 sequence: seq,
                                 message: truncated,
+                                is_stderr,
                             });
                             while st.logs.len() > MAX_STARTUP_LOG_LINES {
                                 st.logs.pop_front();
@@ -408,10 +505,10 @@ impl HelperRuntime {
 
         let pid = child.id();
         if let Some(out) = child.stdout.take() {
-            self.spawn_log_pump(out, session);
+            self.spawn_log_pump(out, session, false);
         }
         if let Some(err) = child.stderr.take() {
-            self.spawn_log_pump(err, session);
+            self.spawn_log_pump(err, session, true);
         }
 
         {
@@ -430,22 +527,13 @@ impl HelperRuntime {
                         let code = status.code();
                         st.child = None;
                         st.last_known_exit_code = code;
-                        let recent = st
-                            .logs
-                            .iter()
-                            .rev()
-                            .take(8)
-                            .map(|l| l.message.as_str())
-                            .collect::<Vec<_>>()
-                            .into_iter()
-                            .rev()
-                            .collect::<Vec<_>>()
-                            .join(" | ");
-                        let msg = if recent.is_empty() {
-                            format!("{} exited immediately ({status})", req.kernel_kind)
-                        } else {
-                            recent
-                        };
+                        drop(st);
+                        thread::sleep(Duration::from_millis(25));
+                        let mut st = self.state.lock().unwrap();
+                        let msg = build_exit_error_message(
+                            &st,
+                            format!("{} exited immediately ({status})", req.kernel_kind),
+                        );
                         st.last_known_error = Some(msg.clone());
                         return HelperActionResponse {
                             success: false,
@@ -522,22 +610,7 @@ impl HelperRuntime {
                 Ok(None) => true,
                 Ok(Some(status)) => {
                     let code = status.code();
-                    let recent = st
-                        .logs
-                        .iter()
-                        .rev()
-                        .take(5)
-                        .map(|l| l.message.as_str())
-                        .collect::<Vec<_>>()
-                        .into_iter()
-                        .rev()
-                        .collect::<Vec<_>>()
-                        .join(" | ");
-                    let msg = if recent.is_empty() {
-                        format!("Kernel exited ({status})")
-                    } else {
-                        recent
-                    };
+                    let msg = build_exit_error_message(&st, format!("Kernel exited ({status})"));
                     exited_info = Some((code, msg));
                     false
                 }
@@ -563,13 +636,23 @@ impl HelperRuntime {
             .cloned()
             .collect();
 
+        let crash_stderr = if !st.crash_stderr.is_empty() {
+            st.crash_stderr.clone()
+        } else if !is_running {
+            st.runtime_stderr.iter().cloned().collect()
+        } else {
+            Vec::new()
+        };
+
         HelperStatusResponse {
             has_process: st.child.is_some() || st.last_known_pid.is_some(),
             is_running,
             pid: st.last_known_pid,
             exit_code: st.last_known_exit_code,
             error: st.last_known_error.clone(),
+            log_session: st.log_session,
             logs,
+            crash_stderr,
         }
     }
 }

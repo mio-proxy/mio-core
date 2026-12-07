@@ -1,7 +1,8 @@
 use mio_os::archive::{
-    KERNEL_CANCELLED_ERR, KernelProgressGuard, begin_kernel_progress, download_with_mirror,
-    fetch_github_atom_latest_tag, github_release_asset, install_archive_or_binary_bytes,
-    is_kernel_download_cancelled, set_kernel_progress_phase,
+    KERNEL_CANCELLED_ERR, KernelProgressGuard, begin_kernel_progress, copy_adjacent_sidecars,
+    create_staging_dir, download_with_mirror, extract_to_staging, fetch_github_atom_latest_tag,
+    github_release_asset, is_archive_file_name, is_kernel_download_cancelled,
+    remove_managed_kernel_and_sidecars, set_kernel_progress_phase, swap_staged_kernel,
 };
 use mio_os::process::{ConfigCheckResult, KernelInfo, cmd_no_window, find_in_path};
 use std::path::{Path, PathBuf};
@@ -169,6 +170,50 @@ fn target_os_arch_ext() -> (&'static str, &'static str, &'static str) {
     (os, arch, ext)
 }
 
+fn mihomo_target_names() -> &'static [&'static str] {
+    if cfg!(target_os = "windows") {
+        &["mihomo.exe", "clash-meta.exe"]
+    } else {
+        &["mihomo", "clash-meta"]
+    }
+}
+
+fn install_bytes_staged(
+    data_dir: &str,
+    bytes: &[u8],
+    hint_name: &str,
+    source_file: Option<&Path>,
+    update_progress: bool,
+) -> Result<KernelInfo, String> {
+    let bin_dir = Path::new(data_dir).join("bin");
+    let canonical = binary_filename();
+    let staging = create_staging_dir(&bin_dir)?;
+
+    let staged_bin =
+        extract_to_staging(bytes, hint_name, mihomo_target_names(), canonical, &staging.0)?;
+    if let Some(src) = source_file
+        && !is_archive_file_name(hint_name)
+    {
+        copy_adjacent_sidecars(src, &staging.0);
+    }
+
+    if update_progress {
+        set_kernel_progress_phase("verifying", None);
+    }
+    let version = query_binary_version(&staged_bin)
+        .ok_or_else(|| "Selected file is not a valid mihomo executable".to_string())?;
+
+    let dest = swap_staged_kernel(&staging.0, &bin_dir, canonical)?;
+    Ok(KernelInfo {
+        installed: true,
+        version,
+        path: dest.to_string_lossy().into_owned(),
+        source: "managed".to_string(),
+        supported: true,
+        version_error: None,
+    })
+}
+
 pub fn install_latest_kernel(
     data_dir: &str,
     channel: &str,
@@ -231,20 +276,7 @@ pub fn install_latest_kernel(
     }
 
     set_kernel_progress_phase("extracting", Some(&tag));
-    let dest = managed_binary_path(data_dir);
-    let targets: &[&str] = if cfg!(target_os = "windows") {
-        &["mihomo.exe", "clash-meta.exe"]
-    } else {
-        &["mihomo", "clash-meta"]
-    };
-    install_archive_or_binary_bytes(&bytes, &asset_name, targets, &dest)?;
-
-    set_kernel_progress_phase("verifying", Some(&tag));
-    let info = detect_kernel(data_dir);
-    if !info.installed {
-        return Err("Extracted mihomo binary could not be verified".to_string());
-    }
-    Ok(info)
+    install_bytes_staged(data_dir, &bytes, &asset_name, None, true)
 }
 
 pub fn install_custom_kernel_path(data_dir: &str, source_path: &str) -> Result<KernelInfo, String> {
@@ -255,27 +287,7 @@ pub fn install_custom_kernel_path(data_dir: &str, source_path: &str) -> Result<K
     }
 
     let bytes = std::fs::read(src).map_err(|e| format!("Read failed: {e}"))?;
-    let dest = managed_binary_path(data_dir);
-    let targets: &[&str] = if cfg!(target_os = "windows") {
-        &["mihomo.exe", "clash-meta.exe"]
-    } else {
-        &["mihomo", "clash-meta"]
-    };
-    install_archive_or_binary_bytes(&bytes, trimmed, targets, &dest)?;
-
-    let version = query_binary_version(&dest).ok_or_else(|| {
-        let _ = std::fs::remove_file(&dest);
-        "Selected file is not a valid mihomo executable".to_string()
-    })?;
-
-    Ok(KernelInfo {
-        installed: true,
-        version,
-        path: dest.to_string_lossy().into_owned(),
-        source: "managed".to_string(),
-        supported: true,
-        version_error: None,
-    })
+    install_bytes_staged(data_dir, &bytes, trimmed, Some(src), false)
 }
 
 pub fn install_custom_kernel_staged(
@@ -283,32 +295,11 @@ pub fn install_custom_kernel_staged(
     staged_path: &str,
     original_name: &str,
 ) -> Result<KernelInfo, String> {
-    let dest = managed_binary_path(data_dir);
     let staged = Path::new(staged_path);
-    let targets: &[&str] = if cfg!(target_os = "windows") {
-        &["mihomo.exe", "clash-meta.exe"]
-    } else {
-        &["mihomo", "clash-meta"]
-    };
-
     let res = (|| -> Result<KernelInfo, String> {
         let bytes =
             std::fs::read(staged).map_err(|e| format!("Failed reading staged file: {e}"))?;
-        install_archive_or_binary_bytes(&bytes, original_name, targets, &dest)?;
-
-        let version = query_binary_version(&dest).ok_or_else(|| {
-            let _ = std::fs::remove_file(&dest);
-            "Picked file is not a valid mihomo executable".to_string()
-        })?;
-
-        Ok(KernelInfo {
-            installed: true,
-            version,
-            path: dest.to_string_lossy().into_owned(),
-            source: "managed".to_string(),
-            supported: true,
-            version_error: None,
-        })
+        install_bytes_staged(data_dir, &bytes, original_name, None, false)
     })();
 
     let _ = std::fs::remove_file(staged);
@@ -316,17 +307,15 @@ pub fn install_custom_kernel_staged(
 }
 
 pub fn uninstall_kernel(data_dir: &str) -> Result<KernelInfo, String> {
-    let dest = managed_binary_path(data_dir);
-    if dest.exists() {
-        std::fs::remove_file(&dest)
-            .map_err(|e| format!("Failed removing managed kernel: {e}"))?;
-    }
+    let bin_dir = Path::new(data_dir).join("bin");
+    remove_managed_kernel_and_sidecars(&bin_dir, binary_filename())?;
     Ok(detect_kernel(data_dir))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn parses_mihomo_cli_version() {
@@ -334,5 +323,33 @@ mod tests {
             parse_mihomo_version("Mihomo Meta v1.19.2 windows amd64 with go1.24.0"),
             "1.19.2"
         );
+    }
+
+    #[test]
+    fn invalid_custom_kernel_preserves_existing_managed_binary() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "mio-mh-kernel-test-{nanos}-{}",
+            std::process::id()
+        ));
+        let bin_dir = dir.join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let existing = managed_binary_path(&dir.to_string_lossy());
+        std::fs::write(&existing, b"existing-working-mihomo").unwrap();
+
+        let bad_file = dir.join("not-a-kernel.bin");
+        std::fs::write(&bad_file, b"corrupt binary payload").unwrap();
+
+        let err = install_custom_kernel_path(
+            &dir.to_string_lossy(),
+            &bad_file.to_string_lossy(),
+        )
+        .unwrap_err();
+        assert!(err.contains("not a valid mihomo executable"));
+        assert_eq!(std::fs::read(&existing).unwrap(), b"existing-working-mihomo");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

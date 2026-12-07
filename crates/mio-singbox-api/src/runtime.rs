@@ -6,6 +6,7 @@ use crate::proto::{
     log_level_to_str,
 };
 use crate::version::validate_singbox_version;
+use mio_os::crash::{KernelCrashCapture, is_crash_start_line};
 use mio_os::helper::{self, HelperStartRequest};
 use mio_os::privilege::is_elevated;
 use mio_os::process::{
@@ -86,7 +87,7 @@ struct TelemetryState {
     logs: VecDeque<CoreLogEntry>,
     next_log_id: u32,
     unexpected_exit: Option<String>,
-    recent_stderr: VecDeque<String>,
+    crash_capture: KernelCrashCapture,
 }
 
 impl Default for TelemetryState {
@@ -104,7 +105,7 @@ impl Default for TelemetryState {
             logs: VecDeque::with_capacity(MAX_LOG_ENTRIES),
             next_log_id: 1,
             unexpected_exit: None,
-            recent_stderr: VecDeque::with_capacity(16),
+            crash_capture: KernelCrashCapture::default(),
         }
     }
 }
@@ -133,15 +134,35 @@ impl TelemetryState {
     }
 
     fn push_stderr(&mut self, line: &str) {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        if self.recent_stderr.len() >= 15 {
-            self.recent_stderr.pop_front();
-        }
-        self.recent_stderr.push_back(trimmed.to_string());
+        self.crash_capture.record_stderr(line);
     }
+
+    fn finalize_and_record_crash(
+        &mut self,
+        data_dir: &str,
+        exit_code: Option<i32>,
+        fallback_msg: &str,
+        record_unexpected_exit: bool,
+    ) -> String {
+        let msg = self.crash_capture.finalize_crash_report(
+            data_dir,
+            "sing-box",
+            exit_code,
+            fallback_msg,
+        );
+        self.push_log(now_hms(), "fatal", msg.clone());
+        if record_unexpected_exit {
+            self.unexpected_exit = Some(msg.clone());
+        }
+        msg
+    }
+}
+
+fn is_terminal_grpc_status(status: &tonic::Status) -> bool {
+    matches!(
+        status.code(),
+        tonic::Code::Unauthenticated | tonic::Code::PermissionDenied
+    )
 }
 
 struct SingBoxManager {
@@ -427,16 +448,24 @@ fn ingest_helper_logs(
     if let Some(last) = status.logs.last() {
         *helper_seq = last.sequence;
     }
-    if !status.logs.is_empty()
+    if (!status.logs.is_empty() || !status.crash_stderr.is_empty())
         && let Ok(mut guard) = telemetry.lock()
     {
         for line in &status.logs {
             let clean = strip_ansi(&line.message);
-            guard.push_stderr(&clean);
+            if line.is_stderr || is_crash_start_line(&clean) {
+                guard.push_stderr(&clean);
+            }
             if emit_logs {
-                let (ts, lvl, msg) = parse_log_line(&clean, "info", &now_hms());
+                let default_lvl = if line.is_stderr { "warn" } else { "info" };
+                let (ts, lvl, msg) = parse_log_line(&clean, default_lvl, &now_hms());
                 guard.push_log(ts, &lvl, msg);
             }
+        }
+        if !status.crash_stderr.is_empty() {
+            guard
+                .crash_capture
+                .ingest_helper_crash_lines(&status.crash_stderr);
         }
     }
     Some(status)
@@ -620,15 +649,16 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
                 && !st.is_running
             {
                 let _ = stop_core();
-                let recent = telemetry
-                    .lock()
-                    .map(|t| t.recent_stderr.iter().cloned().collect::<Vec<_>>().join(" | "))
-                    .unwrap_or_default();
-                let err_msg = st
+                let fallback = st
                     .error
                     .filter(|e| !e.trim().is_empty())
-                    .or_else(|| (!recent.is_empty()).then_some(recent))
                     .unwrap_or_else(|| "sing-box exited immediately".to_string());
+                let err_msg = telemetry
+                    .lock()
+                    .map(|mut t| {
+                        t.finalize_and_record_crash(&req.data_dir, st.exit_code, &fallback, false)
+                    })
+                    .unwrap_or(fallback);
                 return Err(err_msg);
             }
         } else {
@@ -638,18 +668,18 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
             if let Some(ref mut ch) = mgr.child
                 && let Ok(Some(status)) = ch.try_wait()
             {
-                let recent = mgr
-                    .telemetry
-                    .lock()
-                    .map(|t| t.recent_stderr.iter().cloned().collect::<Vec<_>>().join(" | "))
-                    .unwrap_or_default();
+                let tel_arc = mgr.telemetry.clone();
                 drop(mgr);
+                std::thread::sleep(Duration::from_millis(50));
                 let _ = stop_core();
-                return Err(if recent.is_empty() {
-                    format!("sing-box exited immediately ({status})")
-                } else {
-                    recent
-                });
+                let fallback = format!("sing-box exited immediately ({status})");
+                let err_msg = tel_arc
+                    .lock()
+                    .map(|mut t| {
+                        t.finalize_and_record_crash(&req.data_dir, status.code(), &fallback, false)
+                    })
+                    .unwrap_or(fallback);
+                return Err(err_msg);
             }
         }
 
@@ -663,19 +693,16 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
     }
 
     let Some(channel) = connected_channel else {
-        let recent = telemetry
-            .lock()
-            .map(|t| t.recent_stderr.iter().cloned().collect::<Vec<_>>().join(" | "))
-            .unwrap_or_default();
+        let fallback = format!(
+            "sing-box native gRPC API ({endpoint_uri}) did not become ready within {}s",
+            ready_timeout.as_secs()
+        );
         let _ = stop_core();
-        return Err(if recent.is_empty() {
-            format!(
-                "sing-box native gRPC API ({endpoint_uri}) did not become ready within {}s",
-                ready_timeout.as_secs()
-            )
-        } else {
-            recent
-        });
+        let err_msg = telemetry
+            .lock()
+            .map(|mut t| t.finalize_and_record_crash(&req.data_dir, None, &fallback, false))
+            .unwrap_or(fallback);
+        return Err(err_msg);
     };
 
     if let Ok(mut mgr) = global_mgr().lock() {
@@ -688,18 +715,23 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
         let rf = running_flag.clone();
         let tel = telemetry.clone();
         let gl = grpc_logs_connected.clone();
+        let crash_data_dir = req.data_dir.clone();
         std::thread::spawn(move || {
             let mut seq = helper_log_seq;
             while !sf.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(350));
                 if use_helper {
                     let status_opt = ingest_helper_logs(&tel, &mut seq, !gl.load(Ordering::Relaxed));
-                    let mut exit_msg: Option<String> = None;
                     let still_mine = global_mgr()
                         .lock()
                         .map(|m| m.via_helper && m.pid == pid)
                         .unwrap_or(false);
                     if !still_mine {
+                        break;
+                    }
+                    if let Some(ref st) = status_opt
+                        && st.pid.is_some_and(|hp| hp != pid)
+                    {
                         break;
                     }
                     if let Some(st) = status_opt
@@ -715,22 +747,24 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
                             mgr.started_at = None;
                             rf.store(false, Ordering::SeqCst);
                         }
-                        exit_msg = Some(
-                            st.error
-                                .filter(|e| !e.trim().is_empty())
-                                .unwrap_or_else(|| "sing-box elevated helper exited unexpectedly".to_string()),
-                        );
-                    }
-                    if let Some(msg) = exit_msg {
+                        let fallback = st
+                            .error
+                            .filter(|e| !e.trim().is_empty())
+                            .unwrap_or_else(|| "sing-box elevated helper exited unexpectedly".to_string());
                         if let Ok(mut guard) = tel.lock() {
-                            guard.unexpected_exit = Some(msg);
+                            guard.finalize_and_record_crash(
+                                &crash_data_dir,
+                                st.exit_code,
+                                &fallback,
+                                true,
+                            );
                         }
                         break;
                     }
                     continue;
                 }
 
-                let mut exit_msg: Option<String> = None;
+                let mut exited_status: Option<std::process::ExitStatus> = None;
                 if let Ok(mut mgr) = global_mgr().try_lock() {
                     if mgr.pid != pid {
                         break;
@@ -743,26 +777,7 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
                                 mgr.started_at = None;
                                 rf.store(false, Ordering::SeqCst);
                                 if !sf.load(Ordering::Relaxed) {
-                                    let recent = tel
-                                        .lock()
-                                        .map(|t| {
-                                            t.recent_stderr
-                                                .iter()
-                                                .rev()
-                                                .take(3)
-                                                .cloned()
-                                                .collect::<Vec<_>>()
-                                                .into_iter()
-                                                .rev()
-                                                .collect::<Vec<_>>()
-                                                .join(" | ")
-                                        })
-                                        .unwrap_or_default();
-                                    exit_msg = Some(if recent.is_empty() {
-                                        format!("sing-box exited unexpectedly ({status})")
-                                    } else {
-                                        recent
-                                    });
+                                    exited_status = Some(status);
                                 }
                             }
                             Ok(None) => {}
@@ -772,9 +787,16 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
                         break;
                     }
                 }
-                if let Some(msg) = exit_msg {
+                if let Some(status) = exited_status {
+                    std::thread::sleep(Duration::from_millis(50));
+                    let fallback = format!("sing-box exited unexpectedly ({status})");
                     if let Ok(mut guard) = tel.lock() {
-                        guard.unexpected_exit = Some(msg);
+                        guard.finalize_and_record_crash(
+                            &crash_data_dir,
+                            status.code(),
+                            &fallback,
+                            true,
+                        );
                     }
                     break;
                 }
@@ -793,7 +815,7 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
         let ua = ui_active.clone();
         let mut ui_rx = ui_tx.subscribe();
         rt.spawn(async move {
-            while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
+            'reconnect: while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
                 if !ua.load(Ordering::Relaxed) {
                     let _ = ui_rx
                         .wait_for(|_| {
@@ -817,36 +839,60 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
                         },
                         &secret,
                     );
-                    if let Ok(resp) = grpc.server_streaming(req, path, codec).await {
-                        let mut stream = resp.into_inner();
-                        while !sf.load(Ordering::Relaxed)
-                            && rf.load(Ordering::Relaxed)
-                            && ua.load(Ordering::Relaxed)
-                        {
-                            let next_msg = tokio::select! {
-                                m = stream.message() => m,
-                                _ = ui_rx.wait_for(|_| {
-                                    !ua.load(Ordering::Relaxed)
-                                        || sf.load(Ordering::Relaxed)
-                                        || !rf.load(Ordering::Relaxed)
-                                }) => break,
-                            };
-                            match next_msg {
-                                Ok(Some(st)) => {
-                                    if let Ok(mut g) = tel.lock() {
-                                        g.memory_bytes = st.memory as f64;
-                                        g.goroutines = st.goroutines;
-                                        if st.traffic_available {
-                                            g.upload_speed = st.uplink as f64;
-                                            g.download_speed = st.downlink as f64;
-                                            g.upload_total = st.uplink_total as f64;
-                                            g.download_total = st.downlink_total as f64;
+                    match grpc.server_streaming(req, path, codec).await {
+                        Ok(resp) => {
+                            let mut stream = resp.into_inner();
+                            while !sf.load(Ordering::Relaxed)
+                                && rf.load(Ordering::Relaxed)
+                                && ua.load(Ordering::Relaxed)
+                            {
+                                let next_msg = tokio::select! {
+                                    m = stream.message() => m,
+                                    _ = ui_rx.wait_for(|_| {
+                                        !ua.load(Ordering::Relaxed)
+                                            || sf.load(Ordering::Relaxed)
+                                            || !rf.load(Ordering::Relaxed)
+                                    }) => break,
+                                };
+                                match next_msg {
+                                    Ok(Some(st)) => {
+                                        if let Ok(mut g) = tel.lock() {
+                                            g.memory_bytes = st.memory as f64;
+                                            g.goroutines = st.goroutines;
+                                            if st.traffic_available {
+                                                g.upload_speed = st.uplink as f64;
+                                                g.download_speed = st.downlink as f64;
+                                                g.upload_total = st.uplink_total as f64;
+                                                g.download_total = st.downlink_total as f64;
+                                            }
                                         }
                                     }
+                                    Ok(None) => break,
+                                    Err(status) if is_terminal_grpc_status(&status) => {
+                                        if let Ok(mut g) = tel.lock() {
+                                            g.push_log(
+                                                now_hms(),
+                                                "error",
+                                                format!("SubscribeStatus aborted ({}): {}", status.code(), status.message()),
+                                            );
+                                        }
+                                        break 'reconnect;
+                                    }
+                                    Err(_) => break,
                                 }
-                                _ => break,
                             }
                         }
+                        Err(status) if is_terminal_grpc_status(&status) => {
+                            if let Ok(mut g) = tel.lock() {
+                                g.push_log(
+                                    now_hms(),
+                                    "error",
+                                    format!("SubscribeStatus rejected ({}): {}", status.code(), status.message()),
+                                );
+                            }
+                            break 'reconnect;
+                        }
+                        Err(_) => {}
                     }
                 }
                 if ua.load(Ordering::Relaxed) {
@@ -865,7 +911,7 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
         let tel = telemetry.clone();
         let gn = groups_notify.clone();
         rt.spawn(async move {
-            while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
+            'reconnect: while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
                 let mut grpc = tonic::client::Grpc::new(ch.clone());
                 if grpc.ready().await.is_ok() {
                     let path = http::uri::PathAndQuery::from_static(
@@ -873,20 +919,44 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
                     );
                     let codec = tonic::codec::ProstCodec::<Empty, Groups>::default();
                     let req = grpc_req(Empty {}, &secret);
-                    if let Ok(resp) = grpc.server_streaming(req, path, codec).await {
-                        let mut stream = resp.into_inner();
-                        while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
-                            match stream.message().await {
-                                Ok(Some(gs)) => {
-                                    let mapped = map_groups(gs);
-                                    if let Ok(mut g) = tel.lock() {
-                                        g.groups = mapped;
+                    match grpc.server_streaming(req, path, codec).await {
+                        Ok(resp) => {
+                            let mut stream = resp.into_inner();
+                            while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
+                                match stream.message().await {
+                                    Ok(Some(gs)) => {
+                                        let mapped = map_groups(gs);
+                                        if let Ok(mut g) = tel.lock() {
+                                            g.groups = mapped;
+                                        }
+                                        gn.notify_waiters();
                                     }
-                                    gn.notify_waiters();
+                                    Ok(None) => break,
+                                    Err(status) if is_terminal_grpc_status(&status) => {
+                                        if let Ok(mut g) = tel.lock() {
+                                            g.push_log(
+                                                now_hms(),
+                                                "error",
+                                                format!("SubscribeGroups aborted ({}): {}", status.code(), status.message()),
+                                            );
+                                        }
+                                        break 'reconnect;
+                                    }
+                                    Err(_) => break,
                                 }
-                                _ => break,
                             }
                         }
+                        Err(status) if is_terminal_grpc_status(&status) => {
+                            if let Ok(mut g) = tel.lock() {
+                                g.push_log(
+                                    now_hms(),
+                                    "error",
+                                    format!("SubscribeGroups rejected ({}): {}", status.code(), status.message()),
+                                );
+                            }
+                            break 'reconnect;
+                        }
+                        Err(_) => {}
                     }
                 }
                 tokio::time::sleep(Duration::from_millis(300)).await;
@@ -918,30 +988,54 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
                     }
                 }
             }
-            while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
+            'reconnect: while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
                 let mut grpc = tonic::client::Grpc::new(ch.clone());
                 if grpc.ready().await.is_ok() {
                     let path = http::uri::PathAndQuery::from_static(
                         "/daemon.StartedService/SubscribeClashMode",
                     );
                     let codec = tonic::codec::ProstCodec::<Empty, ClashMode>::default();
-                    if let Ok(resp) = grpc
+                    match grpc
                         .server_streaming(grpc_req(Empty {}, &secret), path, codec)
                         .await
                     {
-                        let mut stream = resp.into_inner();
-                        while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
-                            match stream.message().await {
-                                Ok(Some(cm)) => {
-                                    if let Ok(mut g) = tel.lock()
-                                        && let Some(ref mut cur) = g.clash_mode
-                                    {
-                                        cur.current_mode = cm.mode;
+                        Ok(resp) => {
+                            let mut stream = resp.into_inner();
+                            while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
+                                match stream.message().await {
+                                    Ok(Some(cm)) => {
+                                        if let Ok(mut g) = tel.lock()
+                                            && let Some(ref mut cur) = g.clash_mode
+                                        {
+                                            cur.current_mode = cm.mode;
+                                        }
                                     }
+                                    Ok(None) => break,
+                                    Err(status) if is_terminal_grpc_status(&status) => {
+                                        if let Ok(mut g) = tel.lock() {
+                                            g.push_log(
+                                                now_hms(),
+                                                "error",
+                                                format!("SubscribeClashMode aborted ({}): {}", status.code(), status.message()),
+                                            );
+                                        }
+                                        break 'reconnect;
+                                    }
+                                    Err(_) => break,
                                 }
-                                _ => break,
                             }
                         }
+                        Err(status) if is_terminal_grpc_status(&status) => {
+                            if let Ok(mut g) = tel.lock() {
+                                g.push_log(
+                                    now_hms(),
+                                    "error",
+                                    format!("SubscribeClashMode rejected ({}): {}", status.code(), status.message()),
+                                );
+                            }
+                            break 'reconnect;
+                        }
+                        Err(_) => {}
                     }
                 }
                 tokio::time::sleep(Duration::from_millis(400)).await;
@@ -959,39 +1053,64 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
         let tel = telemetry.clone();
         let gl = grpc_logs_connected;
         rt.spawn(async move {
-            while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
+            'reconnect: while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
                 let mut grpc = tonic::client::Grpc::new(ch.clone());
                 if grpc.ready().await.is_ok() {
                     let path = http::uri::PathAndQuery::from_static(
                         "/daemon.StartedService/SubscribeLog",
                     );
                     let codec = tonic::codec::ProstCodec::<Empty, Log>::default();
-                    if let Ok(resp) = grpc
+                    match grpc
                         .server_streaming(grpc_req(Empty {}, &secret), path, codec)
                         .await
                     {
-                        gl.store(true, Ordering::SeqCst);
-                        let mut stream = resp.into_inner();
-                        while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
-                            match stream.message().await {
-                                Ok(Some(batch)) => {
-                                    if let Ok(mut g) = tel.lock() {
-                                        for msg in batch.messages {
-                                            if msg.level > threshold {
-                                                continue;
+                        Ok(resp) => {
+                            gl.store(true, Ordering::SeqCst);
+                            let mut stream = resp.into_inner();
+                            while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
+                                match stream.message().await {
+                                    Ok(Some(batch)) => {
+                                        if let Ok(mut g) = tel.lock() {
+                                            for msg in batch.messages {
+                                                if msg.level > threshold {
+                                                    continue;
+                                                }
+                                                let lvl = log_level_to_str(msg.level);
+                                                let clean = strip_ansi(&msg.message);
+                                                let (ts, norm_lvl, text) =
+                                                    parse_log_line(&clean, lvl, &now_hms());
+                                                g.push_log(ts, &norm_lvl, text);
                                             }
-                                            let lvl = log_level_to_str(msg.level);
-                                            let clean = strip_ansi(&msg.message);
-                                            let (ts, norm_lvl, text) =
-                                                parse_log_line(&clean, lvl, &now_hms());
-                                            g.push_log(ts, &norm_lvl, text);
                                         }
                                     }
+                                    Ok(None) => break,
+                                    Err(status) if is_terminal_grpc_status(&status) => {
+                                        gl.store(false, Ordering::SeqCst);
+                                        if let Ok(mut g) = tel.lock() {
+                                            g.push_log(
+                                                now_hms(),
+                                                "error",
+                                                format!("SubscribeLog aborted ({}): {}", status.code(), status.message()),
+                                            );
+                                        }
+                                        break 'reconnect;
+                                    }
+                                    Err(_) => break,
                                 }
-                                _ => break,
                             }
+                            gl.store(false, Ordering::SeqCst);
                         }
-                        gl.store(false, Ordering::SeqCst);
+                        Err(status) if is_terminal_grpc_status(&status) => {
+                            if let Ok(mut g) = tel.lock() {
+                                g.push_log(
+                                    now_hms(),
+                                    "error",
+                                    format!("SubscribeLog rejected ({}): {}", status.code(), status.message()),
+                                );
+                            }
+                            break 'reconnect;
+                        }
+                        Err(_) => {}
                     }
                 }
                 tokio::time::sleep(Duration::from_millis(350)).await;
@@ -1009,7 +1128,7 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
         let active_flag = connections_active;
         let notify = connections_notify;
         rt.spawn(async move {
-            while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
+            'reconnect: while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
                 if !active_flag.load(Ordering::Relaxed) {
                     notify.notified().await;
                     continue;
@@ -1030,47 +1149,71 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
                         },
                         &secret,
                     );
-                    if let Ok(resp) = grpc.server_streaming(req, path, codec).await {
-                        let mut stream = resp.into_inner();
-                        while !sf.load(Ordering::Relaxed)
-                            && rf.load(Ordering::Relaxed)
-                            && active_flag.load(Ordering::Relaxed)
-                        {
-                            let next_msg = tokio::select! {
-                                m = stream.message() => m,
-                                _ = notify.notified() => break,
-                            };
-                            match next_msg {
-                                Ok(Some(evts)) => {
-                                    if evts.reset {
-                                        active_map.clear();
-                                        closed_list.clear();
+                    match grpc.server_streaming(req, path, codec).await {
+                        Ok(resp) => {
+                            let mut stream = resp.into_inner();
+                            while !sf.load(Ordering::Relaxed)
+                                && rf.load(Ordering::Relaxed)
+                                && active_flag.load(Ordering::Relaxed)
+                            {
+                                let next_msg = tokio::select! {
+                                    m = stream.message() => m,
+                                    _ = notify.notified() => break,
+                                };
+                                match next_msg {
+                                    Ok(Some(evts)) => {
+                                        if evts.reset {
+                                            active_map.clear();
+                                            closed_list.clear();
+                                        }
+                                        for ev in evts.events {
+                                            apply_connection_event(
+                                                ev,
+                                                &mut active_map,
+                                                &mut closed_list,
+                                            );
+                                        }
+                                        let mut items: Vec<UiConnectionItem> = active_map
+                                            .values()
+                                            .map(|c| to_ui_connection(c, true, 0))
+                                            .collect();
+                                        items.sort_by(|a, b| {
+                                            b.start.cmp(&a.start).then_with(|| b.id.cmp(&a.id))
+                                        });
+                                        for closed in closed_list.iter().rev() {
+                                            items.push(closed.clone());
+                                        }
+                                        let json = serde_json::json!({ "connections": items }).to_string();
+                                        if let Ok(mut g) = tel.lock() {
+                                            g.connections_json = Some(json);
+                                        }
                                     }
-                                    for ev in evts.events {
-                                        apply_connection_event(
-                                            ev,
-                                            &mut active_map,
-                                            &mut closed_list,
-                                        );
+                                    Ok(None) => break,
+                                    Err(status) if is_terminal_grpc_status(&status) => {
+                                        if let Ok(mut g) = tel.lock() {
+                                            g.push_log(
+                                                now_hms(),
+                                                "error",
+                                                format!("SubscribeConnections aborted ({}): {}", status.code(), status.message()),
+                                            );
+                                        }
+                                        break 'reconnect;
                                     }
-                                    let mut items: Vec<UiConnectionItem> = active_map
-                                        .values()
-                                        .map(|c| to_ui_connection(c, true, 0))
-                                        .collect();
-                                    items.sort_by(|a, b| {
-                                        b.start.cmp(&a.start).then_with(|| b.id.cmp(&a.id))
-                                    });
-                                    for closed in closed_list.iter().rev() {
-                                        items.push(closed.clone());
-                                    }
-                                    let json = serde_json::json!({ "connections": items }).to_string();
-                                    if let Ok(mut g) = tel.lock() {
-                                        g.connections_json = Some(json);
-                                    }
+                                    Err(_) => break,
                                 }
-                                _ => break,
                             }
                         }
+                        Err(status) if is_terminal_grpc_status(&status) => {
+                            if let Ok(mut g) = tel.lock() {
+                                g.push_log(
+                                    now_hms(),
+                                    "error",
+                                    format!("SubscribeConnections rejected ({}): {}", status.code(), status.message()),
+                                );
+                            }
+                            break 'reconnect;
+                        }
+                        Err(_) => {}
                     }
                 }
                 tokio::time::sleep(Duration::from_millis(250)).await;

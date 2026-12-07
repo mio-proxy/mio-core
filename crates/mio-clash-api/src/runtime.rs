@@ -1,3 +1,4 @@
+use mio_os::crash::{KernelCrashCapture, is_crash_start_line};
 use mio_os::helper::{self, HelperStartRequest};
 use mio_os::privilege::is_elevated;
 use mio_os::process::{
@@ -38,7 +39,7 @@ struct TelemetryState {
     logs: VecDeque<CoreLogEntry>,
     next_log_id: u32,
     unexpected_exit: Option<String>,
-    recent_stderr: VecDeque<String>,
+    crash_capture: KernelCrashCapture,
 }
 
 impl Default for TelemetryState {
@@ -53,7 +54,7 @@ impl Default for TelemetryState {
             logs: VecDeque::with_capacity(MAX_LOG_ENTRIES),
             next_log_id: 1,
             unexpected_exit: None,
-            recent_stderr: VecDeque::with_capacity(16),
+            crash_capture: KernelCrashCapture::default(),
         }
     }
 }
@@ -82,14 +83,27 @@ impl TelemetryState {
     }
 
     fn push_stderr(&mut self, line: &str) {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            return;
+        self.crash_capture.record_stderr(line);
+    }
+
+    fn finalize_and_record_crash(
+        &mut self,
+        data_dir: &str,
+        exit_code: Option<i32>,
+        fallback_msg: &str,
+        record_unexpected_exit: bool,
+    ) -> String {
+        let msg = self.crash_capture.finalize_crash_report(
+            data_dir,
+            "mihomo",
+            exit_code,
+            fallback_msg,
+        );
+        self.push_log(now_hms(), "fatal", msg.clone());
+        if record_unexpected_exit {
+            self.unexpected_exit = Some(msg.clone());
         }
-        if self.recent_stderr.len() >= 15 {
-            self.recent_stderr.pop_front();
-        }
-        self.recent_stderr.push_back(trimmed.to_string());
+        msg
     }
 }
 
@@ -304,16 +318,24 @@ fn ingest_helper_logs(
     if let Some(last) = status.logs.last() {
         *helper_seq = last.sequence;
     }
-    if !status.logs.is_empty()
+    if (!status.logs.is_empty() || !status.crash_stderr.is_empty())
         && let Ok(mut guard) = telemetry.lock()
     {
         for line in &status.logs {
             let clean = strip_ansi(&line.message);
-            guard.push_stderr(&clean);
+            if line.is_stderr || is_crash_start_line(&clean) {
+                guard.push_stderr(&clean);
+            }
             if emit_logs {
-                let (ts, lvl, msg) = parse_log_line(&clean, "info", &now_hms());
+                let default_lvl = if line.is_stderr { "warn" } else { "info" };
+                let (ts, lvl, msg) = parse_log_line(&clean, default_lvl, &now_hms());
                 guard.push_log(ts, &lvl, msg);
             }
+        }
+        if !status.crash_stderr.is_empty() {
+            guard
+                .crash_capture
+                .ingest_helper_crash_lines(&status.crash_stderr);
         }
     }
     Some(status)
@@ -468,15 +490,16 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
                 && !st.is_running
             {
                 let _ = stop_core();
-                let recent = telemetry
-                    .lock()
-                    .map(|t| t.recent_stderr.iter().cloned().collect::<Vec<_>>().join(" | "))
-                    .unwrap_or_default();
-                let err_msg = st
+                let fallback = st
                     .error
                     .filter(|e| !e.trim().is_empty())
-                    .or_else(|| (!recent.is_empty()).then_some(recent))
                     .unwrap_or_else(|| "mihomo exited immediately".to_string());
+                let err_msg = telemetry
+                    .lock()
+                    .map(|mut t| {
+                        t.finalize_and_record_crash(&req.data_dir, st.exit_code, &fallback, false)
+                    })
+                    .unwrap_or(fallback);
                 return Err(err_msg);
             }
         } else {
@@ -486,18 +509,18 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
             if let Some(ref mut ch) = mgr.child
                 && let Ok(Some(status)) = ch.try_wait()
             {
-                let recent = mgr
-                    .telemetry
-                    .lock()
-                    .map(|t| t.recent_stderr.iter().cloned().collect::<Vec<_>>().join(" | "))
-                    .unwrap_or_default();
+                let tel_arc = mgr.telemetry.clone();
                 drop(mgr);
+                std::thread::sleep(Duration::from_millis(50));
                 let _ = stop_core();
-                return Err(if recent.is_empty() {
-                    format!("mihomo exited immediately ({status})")
-                } else {
-                    recent
-                });
+                let fallback = format!("mihomo exited immediately ({status})");
+                let err_msg = tel_arc
+                    .lock()
+                    .map(|mut t| {
+                        t.finalize_and_record_crash(&req.data_dir, status.code(), &fallback, false)
+                    })
+                    .unwrap_or(fallback);
+                return Err(err_msg);
             }
         }
 
@@ -517,19 +540,16 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
     }
 
     if !ready {
-        let recent = telemetry
-            .lock()
-            .map(|t| t.recent_stderr.iter().cloned().collect::<Vec<_>>().join(" | "))
-            .unwrap_or_default();
+        let fallback = format!(
+            "mihomo Clash API did not become ready within {}s",
+            ready_timeout.as_secs()
+        );
         let _ = stop_core();
-        return Err(if recent.is_empty() {
-            format!(
-                "mihomo Clash API did not become ready within {}s",
-                ready_timeout.as_secs()
-            )
-        } else {
-            recent
-        });
+        let err_msg = telemetry
+            .lock()
+            .map(|mut t| t.finalize_and_record_crash(&req.data_dir, None, &fallback, false))
+            .unwrap_or(fallback);
+        return Err(err_msg);
     }
 
     // Monitor unexpected exits (child or helper-managed process)
@@ -538,18 +558,23 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
         let rf = running_flag.clone();
         let tel = telemetry.clone();
         let ws_conn = ws_logs_connected.clone();
+        let crash_data_dir = req.data_dir.clone();
         std::thread::spawn(move || {
             let mut seq = helper_log_seq;
             while !sf.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(350));
                 if use_helper {
                     let status_opt = ingest_helper_logs(&tel, &mut seq, !ws_conn.load(Ordering::Relaxed));
-                    let mut exit_msg: Option<String> = None;
                     let still_mine = global_mgr()
                         .lock()
                         .map(|m| m.via_helper && m.pid == pid)
                         .unwrap_or(false);
                     if !still_mine {
+                        break;
+                    }
+                    if let Some(ref st) = status_opt
+                        && st.pid.is_some_and(|hp| hp != pid)
+                    {
                         break;
                     }
                     if let Some(st) = status_opt
@@ -565,22 +590,24 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
                             mgr.started_at = None;
                             rf.store(false, Ordering::SeqCst);
                         }
-                        exit_msg = Some(
-                            st.error
-                                .filter(|e| !e.trim().is_empty())
-                                .unwrap_or_else(|| "mihomo elevated helper exited unexpectedly".to_string()),
-                        );
-                    }
-                    if let Some(msg) = exit_msg {
+                        let fallback = st
+                            .error
+                            .filter(|e| !e.trim().is_empty())
+                            .unwrap_or_else(|| "mihomo elevated helper exited unexpectedly".to_string());
                         if let Ok(mut guard) = tel.lock() {
-                            guard.unexpected_exit = Some(msg);
+                            guard.finalize_and_record_crash(
+                                &crash_data_dir,
+                                st.exit_code,
+                                &fallback,
+                                true,
+                            );
                         }
                         break;
                     }
                     continue;
                 }
 
-                let mut exit_msg: Option<String> = None;
+                let mut exited_status: Option<std::process::ExitStatus> = None;
                 if let Ok(mut mgr) = global_mgr().try_lock() {
                     if mgr.pid != pid {
                         break;
@@ -593,26 +620,7 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
                                 mgr.started_at = None;
                                 rf.store(false, Ordering::SeqCst);
                                 if !sf.load(Ordering::Relaxed) {
-                                    let recent = tel
-                                        .lock()
-                                        .map(|t| {
-                                            t.recent_stderr
-                                                .iter()
-                                                .rev()
-                                                .take(3)
-                                                .cloned()
-                                                .collect::<Vec<_>>()
-                                                .into_iter()
-                                                .rev()
-                                                .collect::<Vec<_>>()
-                                                .join(" | ")
-                                        })
-                                        .unwrap_or_default();
-                                    exit_msg = Some(if recent.is_empty() {
-                                        format!("mihomo exited unexpectedly ({status})")
-                                    } else {
-                                        recent
-                                    });
+                                    exited_status = Some(status);
                                 }
                             }
                             Ok(None) => {}
@@ -622,9 +630,16 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
                         break;
                     }
                 }
-                if let Some(msg) = exit_msg {
+                if let Some(status) = exited_status {
+                    std::thread::sleep(Duration::from_millis(50));
+                    let fallback = format!("mihomo exited unexpectedly ({status})");
                     if let Ok(mut guard) = tel.lock() {
-                        guard.unexpected_exit = Some(msg);
+                        guard.finalize_and_record_crash(
+                            &crash_data_dir,
+                            status.code(),
+                            &fallback,
+                            true,
+                        );
                     }
                     break;
                 }

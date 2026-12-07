@@ -65,6 +65,8 @@ pub struct HelperActionResponse {
 pub struct HelperStartupLogLine {
     pub sequence: u64,
     pub message: String,
+    #[serde(default)]
+    pub is_stderr: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -79,7 +81,11 @@ pub struct HelperStatusResponse {
     #[serde(default)]
     pub error: Option<String>,
     #[serde(default)]
+    pub log_session: u64,
+    #[serde(default)]
     pub logs: Vec<HelperStartupLogLine>,
+    #[serde(default)]
+    pub crash_stderr: Vec<String>,
 }
 
 #[derive(Serialize)]
