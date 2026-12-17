@@ -907,7 +907,10 @@ pub fn extract_to_staging(
             if entry.is_dir() {
                 continue;
             }
-            let file_name = Path::new(entry.name())
+            let Ok(entry_name) = entry.name() else {
+                continue;
+            };
+            let file_name = Path::new(entry_name.as_ref())
                 .file_name()
                 .and_then(|s| s.to_str())
                 .unwrap_or("")

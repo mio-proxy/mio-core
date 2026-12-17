@@ -569,7 +569,7 @@ pub fn delete_task(app_slug: &str) -> Result<bool, String> {
 
 fn generate_token() -> String {
     let mut bytes = [0_u8; 16];
-    if getrandom::getrandom(&mut bytes).is_err() {
+    if getrandom::fill(&mut bytes).is_err() {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
