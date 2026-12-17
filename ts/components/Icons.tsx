@@ -662,3 +662,27 @@ export function FolderIcon(props: IconProps) {
     />
   );
 }
+
+export function MaximizeIcon(props: IconProps) {
+  return (
+    <VectorIcon
+      {...props}
+      shapes={[
+        { kind: "path", d: "M15 3h6v6M9 21H3v-6" },
+        { kind: "path", d: "M21 3l-7 7M3 21l7-7" },
+      ]}
+    />
+  );
+}
+
+export function MinimizeIcon(props: IconProps) {
+  return (
+    <VectorIcon
+      {...props}
+      shapes={[
+        { kind: "path", d: "M4 14h6v6M20 10h-6V4" },
+        { kind: "path", d: "M14 10l7-7M3 21l7-7" },
+      ]}
+    />
+  );
+}

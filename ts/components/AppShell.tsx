@@ -107,7 +107,6 @@ export function AppShell() {
       navPillY.set(targetY);
     } else if (current !== prevTab) {
       void navPillY.spring(targetY, MOTION_SPRING.selection);
-      navIconTriggers.get(current)?.update((n) => n + 1);
     }
     prevTab = current;
   });
@@ -268,9 +267,10 @@ export function AppShell() {
                   role="tab"
                   accessible
                   onPress={() => {
-                    if (tab() === item.id) {
+                    if (!reduceMotion()) {
                       navIconTriggers.get(item.id)?.update((n) => n + 1);
-                    } else {
+                    }
+                    if (tab() !== item.id) {
                       activeTab.set(item.id);
                     }
                   }}

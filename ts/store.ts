@@ -2,7 +2,7 @@ import fs from "fs/promises";
 import os from "os";
 import path from "path";
 import process from "process";
-import { Clipboard, Picker, batch, computed, effect, openUrl, setColorScheme, signal, type ImageAsset } from "nsh";
+import { Clipboard, Picker, batch, computed, effect, linkedSignal, openUrl, setColorScheme, signal, type ImageAsset } from "nsh";
 import { AlertDialog } from "nsh/base";
 import { Application, type WindowProgress } from "nsh/desktop";
 import {
@@ -218,7 +218,13 @@ export const connectivityResults = signal<ConnectivityResult[]>(
 );
 
 export const groups = signal<OutboundGroup[]>([]);
-export const connections = signal<ConnectionItem[]>([]);
+const connectionsStreaming = computed(
+  () => serviceStatus() === "running" && activeTab() === "connections" && windowVisible(),
+);
+export const connections = linkedSignal<ConnectionItem[]>(() => {
+  connectionsStreaming();
+  return [];
+});
 export const logs = signal<LogEntry[]>([]);
 export const toasts = signal<ToastItem[]>([]);
 export const privilegeStatus = signal<PrivilegeStatus>({
@@ -565,16 +571,14 @@ export async function initializeApp(): Promise<void> {
   adapter.setCrashLogDir?.(paths.root);
   const defaults = buildDefaultPreferences(activeBrand);
 
-  // Wire P1-1 connection tracking pause/resume reactively
+  // Wire P1-1 connection tracking pause/resume reactively without writing signals inside effect()
   if (!connectionsSyncWired) {
     connectionsSyncWired = true;
     effect(() => {
-      const shouldStream =
-        serviceStatus() === "running" && activeTab() === "connections" && windowVisible();
+      const shouldStream = connectionsStreaming();
       adapter.setConnectionsActive(shouldStream);
       if (!shouldStream) {
         lastConnectionsRaw = null;
-        if (connections().length > 0) connections.set([]);
       }
     });
   }

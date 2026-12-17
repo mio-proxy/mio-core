@@ -1,15 +1,15 @@
-import { Picker, Scroll, Text, View, createMotion, signal } from "nsh";
+import { Picker, Scroll, Text, View, computed, signal } from "nsh";
 import { AlertDialog, Editor, Input, type EditorRef, type EditorSearchResult } from "nsh/base";
 import { AppleButton, AppleCard, AppleSegmented, AppleSwitch, TABULAR_NUMS_STYLE, isDark } from "../components/AppleUI";
 import {
   CheckIcon,
   ChevronDownIcon,
-  ChevronRightIcon,
   CopyIcon,
-  EditIcon,
   ExternalLinkIcon,
   FileCodeIcon,
   FolderIcon,
+  MaximizeIcon,
+  MinimizeIcon,
   PlusIcon,
   RefreshCwIcon,
   SearchIcon,
@@ -30,6 +30,7 @@ import {
   profiles,
   readProfileContent,
   saveProfile,
+  selectProfile,
   selectedProfile,
   serviceStatus,
   syncRemoteProfile,
@@ -40,16 +41,20 @@ import {
 import { useAccentPalette } from "../theme";
 import type { ConfigFormat, ProfileItem, ProfileType } from "../types";
 
+type DetailTab = "content" | "settings";
+
 function ProfileContentEditor(props: {
   initialContent: string;
   readOnly: boolean;
   language: ConfigFormat;
   busy: () => boolean;
   dark: () => boolean;
-  onBack: (latestContent: string) => void;
+  onRegisterReader?: (reader: (() => Promise<string>) | null) => void;
   onValidate: (content: string) => Promise<void>;
   onFormat: (content: string) => Promise<string | null>;
   onSave: (content: string) => Promise<void>;
+  onOpenExternal?: () => void;
+  onCopyAsLocal?: () => void;
 }) {
   let editorRef: EditorRef | null = null;
   const searchOpen = signal(false);
@@ -67,6 +72,8 @@ function ProfileContentEditor(props: {
     return await editorRef.value();
   };
 
+  props.onRegisterReader?.(readCurrentValue);
+
   const adjustEditorFontSize = (delta: number) => {
     const next = Math.min(22, Math.max(10, editorFontSize() + delta));
     if (next === editorFontSize()) return;
@@ -82,15 +89,6 @@ function ProfileContentEditor(props: {
       highlightTimer = null;
       highlightActive.set(true);
     }, 16);
-  };
-
-  const handleBack = async () => {
-    if (highlightTimer !== null) {
-      clearTimeout(highlightTimer);
-      highlightTimer = null;
-    }
-    const current = props.readOnly ? props.initialContent : await readCurrentValue();
-    props.onBack(current);
   };
 
   const handleValidateClick = async () => {
@@ -112,20 +110,8 @@ function ProfileContentEditor(props: {
   };
 
   return (
-    <View class="flex-1 flex-col min-h-0 min-w-0 p-3.5 gap-3">
-      <View class="flex-row items-center justify-between gap-3 shrink-0">
-        <View class="flex-row items-center gap-2.5 min-w-0">
-          <AppleButton
-            size="sm"
-            variant="secondary"
-            label={t("profilesCancel")}
-            onPress={() => void handleBack()}
-          />
-          <Text class="text-[15px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
-            {props.readOnly ? t("profilesContentTitleView") : t("profilesContentTitleEdit")}
-          </Text>
-        </View>
-
+    <View class="flex-1 flex-col min-h-0 min-w-0 p-3.5 gap-2.5">
+      <View class="flex-row items-center justify-between gap-2 flex-wrap shrink-0">
         <View class="flex-row items-center gap-2 shrink-0">
           <View class="flex-row items-center gap-1 px-1.5 h-[28px] rounded-[7px] bg-black/[0.04] dark:bg-white/[0.07] border border-black/[0.07] dark:border-white/[0.1]">
             <View
@@ -166,6 +152,27 @@ function ProfileContentEditor(props: {
               }
             }}
           />
+        </View>
+
+        <View class="flex-row items-center gap-2 shrink-0">
+          {props.readOnly && props.onCopyAsLocal && (
+            <AppleButton
+              size="sm"
+              variant="secondary"
+              label={t("profilesCopyAsLocal")}
+              icon={<CopyIcon size={12} color={props.dark() ? "#E5E5EA" : "#1D1D1F"} />}
+              onPress={props.onCopyAsLocal}
+            />
+          )}
+          {!props.readOnly && props.onOpenExternal && (
+            <AppleButton
+              size="sm"
+              variant="secondary"
+              label={t("profilesOpenExternal")}
+              icon={<ExternalLinkIcon size={12} color={props.dark() ? "#E5E5EA" : "#1D1D1F"} />}
+              onPress={props.onOpenExternal}
+            />
+          )}
           <AppleButton
             size="sm"
             variant="secondary"
@@ -182,11 +189,11 @@ function ProfileContentEditor(props: {
                 onPress={() => void handleFormatClick()}
               />
               <AppleButton
-                size="md"
+                size="sm"
                 variant="primary"
                 disabled={props.busy()}
                 label={t("profilesSave")}
-                icon={<CheckIcon size={14} color="#FFFFFF" />}
+                icon={<CheckIcon size={13} color="#FFFFFF" />}
                 onPress={() => void handleSaveClick()}
               />
             </>
@@ -309,9 +316,11 @@ export function ProfilesPage() {
   const isYaml = brand.configFormat === "yaml";
   const defaultPlaceholderName = isYaml ? "config.yaml" : "config.json";
 
-  const inspectorOpen = signal(false);
-  const contentOpen = signal(false);
-  const editingId = signal<string | undefined>(undefined);
+  const rawInspectedId = signal<string | null>(null);
+  const creating = signal(false);
+  const detailTab = signal<DetailTab>("content");
+  const editorExpanded = signal(false);
+
   const draftName = signal("");
   const draftType = signal<ProfileType>("local");
   const draftLocalMode = signal<"blank" | "import">("blank");
@@ -320,51 +329,92 @@ export function ProfilesPage() {
   const draftAutoUpdate = signal(true);
   const draftInterval = signal("60");
   const draftUpdatedAt = signal("");
-  const draftContent = signal(getSampleProfileText());
-  const contentLoaded = signal(false);
+  const createContent = signal(getSampleProfileText());
+
+  const loadedEditorState = signal<{ id: string; content: string } | null>(null);
+  const contentLoading = signal(false);
   const busyAction = signal(false);
   const syncingProfileId = signal<string | null>(null);
-
-  const runSyncProfile = (id: string, onSynced?: () => void) => {
-    syncingProfileId.set(id);
-    void syncRemoteProfile(id)
-      .then(() => {
-        onSynced?.();
-      })
-      .finally(() => {
-        if (syncingProfileId() === id) syncingProfileId.set(null);
-      });
-  };
-
-  const inspectorMotion = createMotion({
-    initial: { opacity: 0, translateX: 18 },
-  });
-
-  const playInspectorSlide = () => {
-    inspectorMotion.opacity.set(0.15);
-    inspectorMotion.translateX.set(32);
-    setTimeout(() => {
-      void inspectorMotion.opacity.timing(1, { duration: 180 });
-      void inspectorMotion.translateX.spring(0, { stiffness: 420, damping: 32, mass: 0.85 });
-    }, 0);
-  };
+  let activeEditorReader: (() => Promise<string>) | null = null;
 
   const dark = () => isDark();
-  const isEditingExisting = () => editingId() !== undefined;
-  const editingProfile = (): ProfileItem | undefined => {
-    const id = editingId();
-    return id ? profiles().find((p) => p.id === id) : undefined;
-  };
-  const isRemoteEditing = () => isEditingExisting() && draftType() === "remote";
 
-  const closeInspector = () => {
-    inspectorOpen.set(false);
-    contentOpen.set(false);
+  const inspectedProfile = computed<ProfileItem | null>(() => {
+    const list = profiles();
+    if (list.length === 0) return null;
+    const explicit = rawInspectedId();
+    if (explicit) {
+      const found = list.find((p) => p.id === explicit);
+      if (found) return found;
+    }
+    const active = selectedProfile();
+    if (active) {
+      const found = list.find((p) => p.id === active.id);
+      if (found) return found;
+    }
+    return list[0] ?? null;
+  });
+
+  const syncFormFieldsFromProfile = (item: ProfileItem) => {
+    draftName.set(item.name);
+    draftType.set(item.type);
+    draftUrl.set(item.url ?? "");
+    draftAutoUpdate.set(item.autoUpdate ?? true);
+    draftInterval.set(String(item.autoUpdateIntervalMinutes ?? 60));
+    draftUpdatedAt.set(item.updatedAt);
   };
 
-  const openCreate = () => {
-    const wasOpen = inspectorOpen();
-    editingId.set(undefined);
+  const loadContentForProfile = async (item: ProfileItem, forceReload = false) => {
+    if (!forceReload && loadedEditorState()?.id === item.id) {
+      return;
+    }
+    loadedEditorState.set(null);
+    activeEditorReader = null;
+    contentLoading.set(true);
+    try {
+      const content = await readProfileContent(item);
+      if (inspectedProfile()?.id === item.id) {
+        loadedEditorState.set({ id: item.id, content });
+      }
+    } catch (err) {
+      addToast("error", t("profilesEdit"), err instanceof Error ? err.message : String(err));
+    } finally {
+      contentLoading.set(false);
+    }
+  };
+
+  const selectInspectProfile = (item: ProfileItem) => {
+    creating.set(false);
+    rawInspectedId.set(item.id);
+    syncFormFieldsFromProfile(item);
+    void loadContentForProfile(item);
+  };
+
+  // Seed initial inspection on mount without writing signals inside effect()
+  const initialProfile = inspectedProfile();
+  if (initialProfile) {
+    syncFormFieldsFromProfile(initialProfile);
+    void loadContentForProfile(initialProfile);
+  }
+
+  const switchDetailTab = async (next: DetailTab) => {
+    if (next === detailTab()) return;
+    if (detailTab() === "content" && activeEditorReader && loadedEditorState()) {
+      const snapshot = await activeEditorReader().catch(() => null);
+      const cur = loadedEditorState();
+      if (snapshot !== null && cur) {
+        loadedEditorState.set({ id: cur.id, content: snapshot });
+      }
+    }
+    if (next !== "content") {
+      editorExpanded.set(false);
+    }
+    detailTab.set(next);
+  };
+
+  const enterCreateMode = () => {
+    editorExpanded.set(false);
+    creating.set(true);
     draftName.set("");
     draftType.set("local");
     draftLocalMode.set("blank");
@@ -372,47 +422,27 @@ export function ProfilesPage() {
     draftUrl.set("");
     draftAutoUpdate.set(true);
     draftInterval.set("60");
-    draftUpdatedAt.set("");
-    draftContent.set(getSampleProfileText());
-    contentLoaded.set(true);
-    contentOpen.set(false);
-    inspectorOpen.set(true);
-    if (!wasOpen) playInspectorSlide();
+    createContent.set(getSampleProfileText());
   };
 
-  const openEdit = (item: ProfileItem) => {
-    const wasOpen = inspectorOpen();
-    editingId.set(item.id);
-    draftName.set(item.name);
-    draftType.set(item.type);
-    draftLocalMode.set("blank");
-    draftPickedFileName.set("");
-    draftUrl.set(item.url ?? "");
-    draftAutoUpdate.set(item.autoUpdate ?? true);
-    draftInterval.set(String(item.autoUpdateIntervalMinutes ?? 60));
-    draftUpdatedAt.set(item.updatedAt);
-    contentLoaded.set(false);
-    contentOpen.set(false);
-    inspectorOpen.set(true);
-    if (!wasOpen) playInspectorSlide();
+  const parsedInterval = () => {
+    const n = Number(draftInterval().trim());
+    return Number.isFinite(n) && n >= 1 ? Math.round(n) : 60;
   };
 
-  const openContentView = async () => {
-    const existing = editingProfile();
-    if (existing && !contentLoaded()) {
-      busyAction.set(true);
-      try {
-        const content = await readProfileContent(existing);
-        draftContent.set(content);
-        contentLoaded.set(true);
-      } catch (err) {
-        addToast("error", t("profilesEdit"), err instanceof Error ? err.message : String(err));
-        return;
-      } finally {
-        busyAction.set(false);
-      }
-    }
-    contentOpen.set(true);
+  const runSyncProfile = (id: string) => {
+    syncingProfileId.set(id);
+    void syncRemoteProfile(id)
+      .then(() => {
+        const cur = profiles().find((p) => p.id === id);
+        if (cur && inspectedProfile()?.id === id) {
+          draftUpdatedAt.set(cur.updatedAt);
+          void loadContentForProfile(cur, true);
+        }
+      })
+      .finally(() => {
+        if (syncingProfileId() === id) syncingProfileId.set(null);
+      });
   };
 
   const handleBrowseLocalFile = async () => {
@@ -422,9 +452,8 @@ export function ProfilesPage() {
     try {
       const text = await first.file.text();
       const formatted = await inspectAndFormatDraft(text);
-      draftContent.set(formatted);
+      createContent.set(formatted);
       draftPickedFileName.set(first.name);
-      contentLoaded.set(true);
       if (!draftName().trim()) {
         draftName.set(first.name.replace(/\.(json|ya?ml)$/i, ""));
       }
@@ -433,34 +462,7 @@ export function ProfilesPage() {
     }
   };
 
-  const handleFormatContent = async (raw: string): Promise<string | null> => {
-    try {
-      const formatted = await inspectAndFormatDraft(raw);
-      draftContent.set(formatted);
-      return formatted;
-    } catch (err) {
-      addToast("error", t("profilesInvalidSyntax"), err instanceof Error ? err.message : String(err));
-      return null;
-    }
-  };
-
-  const handleValidateContent = async (raw: string) => {
-    draftContent.set(raw);
-    busyAction.set(true);
-    try {
-      const res = await validateProfileContent(raw);
-      addToast(res.ok ? "success" : "error", res.ok ? t("profilesValidOk") : t("profilesInvalidSyntax"), res.message);
-    } finally {
-      busyAction.set(false);
-    }
-  };
-
-  const parsedInterval = () => {
-    const n = Number(draftInterval().trim());
-    return Number.isFinite(n) && n >= 1 ? Math.round(n) : 60;
-  };
-
-  const handleSaveForm = async () => {
+  const handleCreateSubmit = async () => {
     const name = draftName().trim();
     if (!name) {
       addToast("warning", t("profilesInvalidName"));
@@ -472,24 +474,16 @@ export function ProfilesPage() {
       addToast("warning", t("profilesInvalidUrl"));
       return;
     }
-    if (!isEditingExisting() && type === "local" && draftLocalMode() === "import" && !draftPickedFileName()) {
+    if (type === "local" && draftLocalMode() === "import" && !draftPickedFileName()) {
       addToast("warning", t("profilesPickFileFirst"));
       return;
     }
 
     busyAction.set(true);
     try {
-      let contentToSave: string | undefined;
-      if (!isEditingExisting()) {
-        if (type === "remote") {
-          contentToSave = await fetchRemoteSubscription(url);
-        } else {
-          contentToSave = draftContent();
-        }
-      }
-
-      await saveProfile({
-        id: editingId(),
+      const contentToSave =
+        type === "remote" ? await fetchRemoteSubscription(url) : createContent();
+      const saved = await saveProfile({
         name,
         type,
         url,
@@ -498,7 +492,11 @@ export function ProfilesPage() {
         content: contentToSave,
       });
       addToast("success", t("profilesSavedOk"));
-      inspectorOpen.set(false);
+      creating.set(false);
+      rawInspectedId.set(saved.id);
+      syncFormFieldsFromProfile(saved);
+      detailTab.set("content");
+      void loadContentForProfile(saved, true);
     } catch (err) {
       addToast("error", t("profilesSave"), err instanceof Error ? err.message : String(err));
     } finally {
@@ -506,36 +504,82 @@ export function ProfilesPage() {
     }
   };
 
-  const handleSaveContent = async (rawContent: string) => {
-    draftContent.set(rawContent);
-    const existing = editingProfile();
-    const name = draftName().trim() || existing?.name || "Profile";
-    if (!existing) {
-      try {
-        draftContent.set(await inspectAndFormatDraft(rawContent));
-        contentOpen.set(false);
-      } catch (err) {
-        addToast("error", t("profilesInvalidSyntax"), err instanceof Error ? err.message : String(err));
-      }
+  const handleSaveProperties = async () => {
+    const existing = inspectedProfile();
+    if (!existing) return;
+    const name = draftName().trim();
+    if (!name) {
+      addToast("warning", t("profilesInvalidName"));
+      return;
+    }
+    const url = draftUrl().trim();
+    if (existing.type === "remote" && !/^https?:\/\//i.test(url)) {
+      addToast("warning", t("profilesInvalidUrl"));
       return;
     }
 
     busyAction.set(true);
     try {
-      const formatted = await inspectAndFormatDraft(rawContent);
-      draftContent.set(formatted);
       const saved = await saveProfile({
         id: existing.id,
         name,
         type: existing.type,
-        url: draftUrl().trim(),
+        url,
         autoUpdate: draftAutoUpdate(),
         autoUpdateIntervalMinutes: parsedInterval(),
-        content: formatted,
       });
       draftUpdatedAt.set(saved.updatedAt);
       addToast("success", t("profilesSavedOk"));
-      contentOpen.set(false);
+    } catch (err) {
+      addToast("error", t("profilesSave"), err instanceof Error ? err.message : String(err));
+    } finally {
+      busyAction.set(false);
+    }
+  };
+
+  const handleFormatContent = async (raw: string): Promise<string | null> => {
+    try {
+      const formatted = await inspectAndFormatDraft(raw);
+      const cur = loadedEditorState();
+      if (cur) {
+        loadedEditorState.set({ id: cur.id, content: formatted });
+      }
+      return formatted;
+    } catch (err) {
+      addToast("error", t("profilesInvalidSyntax"), err instanceof Error ? err.message : String(err));
+      return null;
+    }
+  };
+
+  const handleValidateContent = async (raw: string) => {
+    busyAction.set(true);
+    try {
+      const res = await validateProfileContent(raw);
+      addToast(res.ok ? "success" : "error", res.ok ? t("profilesValidOk") : t("profilesInvalidSyntax"), res.message);
+    } finally {
+      busyAction.set(false);
+    }
+  };
+
+  const handleSaveContent = async (rawContent: string) => {
+    const existing = inspectedProfile();
+    if (!existing) return;
+
+    busyAction.set(true);
+    try {
+      const formatted = await inspectAndFormatDraft(rawContent);
+      const saved = await saveProfile({
+        id: existing.id,
+        name: existing.name,
+        type: existing.type,
+        url: existing.url,
+        autoUpdate: existing.autoUpdate,
+        autoUpdateIntervalMinutes: existing.autoUpdateIntervalMinutes,
+        content: formatted,
+      });
+      loadedEditorState.set({ id: existing.id, content: formatted });
+      draftUpdatedAt.set(saved.updatedAt);
+      addToast("success", t("profilesSavedOk"));
     } catch (err) {
       addToast("error", t("profilesInvalidSyntax"), err instanceof Error ? err.message : String(err));
     } finally {
@@ -553,395 +597,462 @@ export function ProfilesPage() {
       ],
     });
     if (result.action === "delete") {
-      if (editingId() === item.id) {
-        closeInspector();
-      }
       await deleteProfile(item.id);
+      const nextProf = inspectedProfile();
+      if (nextProf) {
+        syncFormFieldsFromProfile(nextProf);
+        void loadContentForProfile(nextProf, true);
+      } else {
+        loadedEditorState.set(null);
+      }
     }
   };
 
-  const renderInspectorDrawer = () => (
-    <View class="absolute inset-0 flex-row justify-end p-3.5">
-      <View
-        accessible
-        accessibilityLabel={t("cancel")}
-        onPress={closeInspector}
-        class="absolute inset-0 bg-black/[0.14] dark:bg-black/[0.34]"
-      />
-
-      <View
-        class="relative w-[380px] max-w-[92%] h-full flex-col rounded-[14px] bg-white/96 dark:bg-[#262629]/96 border border-black/[0.08] dark:border-white/[0.12] shadow-[0_12px_36px_rgba(0,0,0,0.18)] dark:shadow-[0_14px_40px_rgba(0,0,0,0.48)]"
-        style={inspectorMotion.style}
-      >
-        <View class="flex-row items-center justify-between gap-2 px-4 pt-3.5 pb-2.5 border-b border-black/[0.06] dark:border-white/[0.08] shrink-0">
-          <Text class="text-[14px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">
-            {isEditingExisting() ? t("profilesEditTitle") : t("profilesNewTitle")}
-          </Text>
-          <View
-            role="button"
-            accessible
-            accessibilityLabel={t("cancel")}
-            onPress={closeInspector}
-            class="p-1.5 rounded-[7px] hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
-          >
-            <XIcon size={13} color={dark() ? "#98989D" : "#5C5C62"} />
-          </View>
-        </View>
-
-        <Scroll class="flex-1 min-h-0" contentClass="p-4 flex-col gap-3.5">
-          <View class="flex-col gap-1.5">
-            <Text class="text-[12px] font-medium text-[#515156] dark:text-[#98989D]">{t("profilesName")}</Text>
-            <Input
-              value={draftName()}
-              onChange={({ value }) => draftName.set(value)}
-              placeholder={t("profilesNamePlaceholder")}
-              class="h-[34px] px-3 rounded-[9px] bg-black/[0.04] dark:bg-white/[0.08] border border-black/[0.06] dark:border-white/[0.09] text-[13px] text-[#1D1D1F] dark:text-[#F5F5F7]"
-            />
-          </View>
-
-          <View class="flex-col gap-1.5 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
-            <Text class="text-[12px] font-medium text-[#515156] dark:text-[#98989D]">{t("profilesType")}</Text>
-            <AppleSegmented<ProfileType>
-              size="sm"
-              disabled={isEditingExisting()}
-              value={draftType()}
-              options={[
-                { value: "local", label: t("profilesLocal") },
-                { value: "remote", label: t("profilesRemote") },
-              ]}
-              onChange={draftType.set}
-            />
-          </View>
-
-          {!isEditingExisting() && draftType() === "local" && (
-            <View class="flex-col gap-2.5 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
-              <Text class="text-[12px] font-medium text-[#515156] dark:text-[#98989D]">
-                {t("profilesCreateMode")}
-              </Text>
-              <AppleSegmented<"blank" | "import">
-                size="sm"
-                value={draftLocalMode()}
-                options={[
-                  { value: "blank", label: t("profilesCreateBlank") },
-                  { value: "import", label: t("profilesCreateImport") },
-                ]}
-                onChange={draftLocalMode.set}
-              />
-
-              {draftLocalMode() === "import" ? (
-                <View class="flex-row items-center gap-2 pt-1 min-w-0">
-                  <View class="flex-1 h-[32px] px-2.5 rounded-[8px] bg-black/[0.03] dark:bg-white/[0.06] border border-black/[0.06] dark:border-white/[0.08] justify-center min-w-0">
-                    <Text
-                      class={`text-[12px] truncate ${
-                        draftPickedFileName()
-                          ? "text-[#1D1D1F] dark:text-[#F5F5F7]"
-                          : "text-[#6E6E73] dark:text-[#8E8E93]"
-                      }`}
-                    >
-                      {draftPickedFileName() || defaultPlaceholderName}
-                    </Text>
-                  </View>
-                  <AppleButton
-                    size="sm"
-                    variant="secondary"
-                    label={t("profilesBrowseFile")}
-                    icon={<FolderIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
-                    onPress={() => void handleBrowseLocalFile()}
-                  />
-                </View>
-              ) : (
-                <View class="flex-row items-center pt-1">
-                  <AppleButton
-                    size="sm"
-                    variant="secondary"
-                    class="w-full"
-                    label={t("profilesEditContent")}
-                    icon={<EditIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
-                    onPress={() => void openContentView()}
-                  />
-                </View>
-              )}
-            </View>
-          )}
-
-          {draftType() === "remote" && (
-            <View class="flex-col gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
-              <View class="flex-col gap-1.5">
-                <Text class="text-[12px] font-medium text-[#515156] dark:text-[#98989D]">{t("profilesUrl")}</Text>
-                <Input
-                  value={draftUrl()}
-                  onChange={({ value }) => draftUrl.set(value)}
-                  placeholder={t("profilesUrlPlaceholder")}
-                  class="h-[34px] px-3 rounded-[9px] bg-black/[0.04] dark:bg-white/[0.08] border border-black/[0.06] dark:border-white/[0.09] text-[12.5px] text-[#1D1D1F] dark:text-[#F5F5F7]"
-                />
-              </View>
-
-              <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-[12.5px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
-                  {t("profilesAutoUpdate")}
-                </Text>
-                <AppleSwitch
-                  checked={draftAutoUpdate()}
-                  accessibilityLabel={t("profilesAutoUpdate")}
-                  onChange={draftAutoUpdate.set}
-                />
-              </View>
-
-              <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-[12.5px] text-[#515156] dark:text-[#98989D]">
-                  {t("profilesUpdateInterval")}
-                </Text>
-                <Input
-                  value={draftInterval()}
-                  onChange={({ value }) => draftInterval.set(value)}
-                  class="w-[82px] h-[30px] px-2.5 rounded-[8px] bg-black/[0.04] dark:bg-white/[0.08] border border-black/[0.06] dark:border-white/[0.09] text-[12.5px] text-[#1D1D1F] dark:text-[#F5F5F7]"
-                  style={TABULAR_NUMS_STYLE}
-                />
-              </View>
-
-              {isEditingExisting() && Boolean(draftUpdatedAt()) && (
-                <View class="flex-row items-center justify-between gap-2">
-                  <Text class="text-[12px] text-[#515156] dark:text-[#98989D]">{t("profilesUpdatedAt")}</Text>
-                  <Text class="text-[12px] text-[#515156] dark:text-[#AEAEB2]" style={TABULAR_NUMS_STYLE}>
-                    {formatDateTime(draftUpdatedAt())}
-                  </Text>
-                </View>
-              )}
-            </View>
-          )}
-
-          {isEditingExisting() && (
-            <View class="flex-col gap-2 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
-              <Text class="text-[12px] font-medium text-[#515156] dark:text-[#98989D]">{t("profilesActions")}</Text>
-              <AppleButton
-                size="sm"
-                variant="secondary"
-                class="w-full"
-                disabled={busyAction()}
-                label={isRemoteEditing() ? t("profilesViewContent") : t("profilesEditContent")}
-                icon={<FileCodeIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
-                onPress={() => void openContentView()}
-              />
-              {!isRemoteEditing() && (
-                <AppleButton
-                  size="sm"
-                  variant="secondary"
-                  class="w-full"
-                  label={t("profilesOpenExternal")}
-                  icon={<ExternalLinkIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
-                  onPress={() => {
-                    const prof = editingProfile();
-                    if (prof) void openProfileInExternalEditor(prof);
-                  }}
-                />
-              )}
-              {isRemoteEditing() && (
-                <>
-                  <AppleButton
-                    size="sm"
-                    variant="secondary"
-                    class="w-full"
-                    label={t("profilesCopyAsLocal")}
-                    icon={<CopyIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
-                    onPress={() => {
-                      const prof = editingProfile();
-                      if (prof) {
-                        void copyProfileAsLocal(prof).then(() => inspectorOpen.set(false));
-                      }
-                    }}
-                  />
-                  <AppleButton
-                    size="sm"
-                    variant="secondary"
-                    class="w-full"
-                    label={t("profilesUpdateNow")}
-                    icon={
-                      <View
-                        class={
-                          editingId() && syncingProfileId() === editingId()
-                            ? "animate-spin motion-reduce:animate-none"
-                            : ""
-                        }
-                      >
-                        <RefreshCwIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />
-                      </View>
-                    }
-                    onPress={() => {
-                      const prof = editingProfile();
-                      if (prof) {
-                        runSyncProfile(prof.id, () => {
-                          const refreshed = editingProfile();
-                          if (refreshed) draftUpdatedAt.set(refreshed.updatedAt);
-                        });
-                      }
-                    }}
-                  />
-                </>
-              )}
-            </View>
-          )}
-        </Scroll>
-
-        <View class="flex-row items-center gap-2 px-4 py-3 border-t border-black/[0.06] dark:border-white/[0.08] shrink-0">
-          <AppleButton
-            size="sm"
-            variant="secondary"
-            class="flex-1"
-            disabled={busyAction()}
-            label={t("cancel")}
-            onPress={closeInspector}
-          />
-          <AppleButton
-            size="sm"
-            variant="primary"
-            class="flex-1"
-            disabled={busyAction()}
-            label={isEditingExisting() ? t("profilesSave") : t("profilesCreateBtn")}
-            icon={<CheckIcon size={13} color="#FFFFFF" />}
-            onPress={() => void handleSaveForm()}
-          />
-        </View>
+  const renderLeftMasterList = () => (
+    <View class="w-[252px] shrink-0 flex-col border-r border-black/[0.06] dark:border-white/[0.08] bg-black/[0.015] dark:bg-white/[0.015] min-h-0">
+      <View class="px-3 py-2.5 border-b border-black/[0.06] dark:border-white/[0.08] flex-row items-center justify-between gap-2 shrink-0">
+        <Text class="text-[12.5px] font-semibold text-[#515156] dark:text-[#98989D]">
+          {preferences().language === "en" ? `${profiles().length} Profiles` : `${profiles().length} 个配置`}
+        </Text>
+        <AppleButton
+          size="sm"
+          variant="primary"
+          label={t("profilesAdd")}
+          icon={<PlusIcon size={12} color="#FFFFFF" />}
+          onPress={enterCreateMode}
+        />
       </View>
-    </View>
-  );
 
-  const renderMasterDetail = () => (
-    <View class="relative flex-1 flex-col min-h-0 min-w-0">
-      <Scroll class="flex-1 min-h-0" contentClass="p-3.5 flex-col gap-3 pb-6">
-        <View class="flex-row items-center justify-between">
-          <Text class="text-[13px] font-medium text-[#515156] dark:text-[#98989D]">
-            {preferences().language === "en" ? `${profiles().length} Profiles` : `${profiles().length} 个配置`}
-          </Text>
-          <AppleButton
-            size="md"
-            variant="primary"
-            label={t("profilesAdd")}
-            icon={<PlusIcon size={14} color="#FFFFFF" />}
-            onPress={openCreate}
-          />
-        </View>
-
+      <Scroll class="flex-1 min-h-0" contentClass="p-2 flex-col gap-1 pb-6">
         {profiles().length === 0 ? (
-          <AppleCard>
-            <View class="py-10 items-center justify-center gap-2">
-              <FileCodeIcon size={24} color={dark() ? "#98989D" : "#86868B"} />
-              <Text class="text-[14px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] mt-1">
-                {t("profilesEmptyTitle")}
-              </Text>
-              <Text class="text-[12.5px] text-[#86868B] dark:text-[#98989D] text-center max-w-[360px]">
-                {t("profilesEmptyDesc")}
-              </Text>
-            </View>
-          </AppleCard>
+          <View class="py-10 px-3 items-center justify-center gap-1.5">
+            <FileCodeIcon size={22} color={dark() ? "#98989D" : "#86868B"} />
+            <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7] text-center">
+              {t("profilesEmptyTitle")}
+            </Text>
+          </View>
         ) : (
           profiles().map((item) => {
-            const active = () => selectedProfile()?.id === item.id;
-            const inspected = () => inspectorOpen() && editingId() === item.id;
-            const canDelete = () => !(serviceStatus() === "running" && active());
+            const isActive = () => selectedProfile()?.id === item.id;
+            const isInspected = () => !creating() && inspectedProfile()?.id === item.id;
             return (
-              <AppleCard class={inspected() ? "border-black/[0.22] dark:border-white/[0.28]" : ""}>
-                <View class="flex-row items-center justify-between gap-3">
+              <View
+                role="button"
+                accessible
+                accessibilityLabel={item.name}
+                onPress={() => selectInspectProfile(item)}
+                class={`flex-row items-center gap-2.5 px-2.5 py-2 rounded-[10px] transition-colors duration-150 ${
+                  isInspected()
+                    ? "bg-black/[0.08] dark:bg-white/[0.12] border border-black/[0.08] dark:border-white/[0.14]"
+                    : "hover:bg-black/[0.04] dark:hover:bg-white/[0.06] border border-transparent"
+                }`}
+              >
+                <View
+                  class="w-8 h-8 rounded-[8px] items-center justify-center shrink-0"
+                  style={
+                    isActive()
+                      ? { backgroundColor: useAccentPalette().softBg }
+                      : { backgroundColor: dark() ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.05)" }
+                  }
+                >
+                  <FileCodeIcon
+                    size={15}
+                    color={isActive() ? useAccentPalette().icon : dark() ? "#98989D" : "#515156"}
+                  />
+                </View>
+
+                <View class="flex-1 min-w-0 gap-0.5">
+                  <View class="flex-row items-center gap-1.5 min-w-0">
+                    <Text class="text-[13px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate flex-1 min-w-0">
+                      {item.name}
+                    </Text>
+                    {isActive() && (
+                      <View class="px-1.5 py-0.5 rounded-full bg-[#34C759]/14 dark:bg-[#30D158]/20 shrink-0">
+                        <Text class="text-[9.5px] font-semibold text-[#1F7A35] dark:text-[#30D158]">
+                          {t("profilesInUse")}
+                        </Text>
+                      </View>
+                    )}
+                  </View>
+                  <Text class="text-[11px] text-[#5C5C62] dark:text-[#8E8E93] truncate" style={TABULAR_NUMS_STYLE}>
+                    {item.type === "remote" ? t("profilesRemote") : t("profilesLocal")} · {formatDateTime(item.updatedAt)}
+                  </Text>
+                </View>
+
+                {item.type === "remote" && (
                   <View
                     role="button"
                     accessible
-                    accessibilityLabel={t("profilesEdit")}
-                    onPress={() => openEdit(item)}
-                    class="flex-row items-center gap-3 flex-1 min-w-0 py-0.5 rounded-[9px] hover:bg-black/[0.03] dark:hover:bg-white/[0.04] px-1 -mx-1 transition-colors duration-150"
+                    accessibilityLabel={t("profilesSync")}
+                    onPress={() => runSyncProfile(item.id)}
+                    class="p-1.5 rounded-[7px] hover:bg-black/[0.06] dark:hover:bg-white/[0.10] shrink-0"
                   >
-                    <View
-                      class="w-9 h-9 rounded-[10px] items-center justify-center shrink-0"
-                      style={
-                        active()
-                          ? { backgroundColor: useAccentPalette().softBg }
-                          : { backgroundColor: dark() ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.05)" }
-                      }
-                    >
-                      <FileCodeIcon
-                        size={17}
-                        color={active() ? useAccentPalette().icon : dark() ? "#98989D" : "#515156"}
-                      />
+                    <View class={syncingProfileId() === item.id ? "animate-spin motion-reduce:animate-none" : ""}>
+                      <RefreshCwIcon size={12} color={dark() ? "#AEAEB2" : "#515156"} />
                     </View>
-
-                    <View class="flex-1 min-w-0 gap-0.5">
-                      <View class="flex-row items-center gap-2 min-w-0">
-                        <Text class="text-[13.5px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
-                          {item.name}
-                        </Text>
-                        <View class="px-2 py-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.08] shrink-0">
-                          <Text class="text-[10.5px] font-medium text-[#515156] dark:text-[#AEAEB2]">
-                            {item.type === "remote" ? t("profilesRemote") : t("profilesLocal")}
-                          </Text>
-                        </View>
-                        {active() && (
-                          <View class="px-2 py-0.5 rounded-full bg-[#34C759]/14 dark:bg-[#30D158]/20 shrink-0">
-                            <Text class="text-[10.5px] font-semibold text-[#1F7A35] dark:text-[#30D158]">
-                              {t("profilesInUse")}
-                            </Text>
-                          </View>
-                        )}
-                      </View>
-                      <Text class="text-[11.5px] text-[#5C5C62] dark:text-[#8E8E93] truncate" style={TABULAR_NUMS_STYLE}>
-                        {t("profilesUpdatedAt")} {formatDateTime(item.updatedAt)}
-                      </Text>
-                    </View>
-
-                    <ChevronRightIcon size={14} color={dark() ? "#636366" : "#AEAEB2"} />
                   </View>
-
-                  <View class="flex-row items-center gap-1.5 shrink-0">
-                    {item.type === "remote" && (
-                      <AppleButton
-                        size="sm"
-                        variant="secondary"
-                        accessibilityLabel={t("profilesSync")}
-                        icon={
-                          <View class={syncingProfileId() === item.id ? "animate-spin motion-reduce:animate-none" : ""}>
-                            <RefreshCwIcon size={13} color={dark() ? "#E5E5EA" : "#1D1D1F"} />
-                          </View>
-                        }
-                        onPress={() => runSyncProfile(item.id)}
-                      />
-                    )}
-                    <AppleButton
-                      size="sm"
-                      variant="destructive"
-                      disabled={!canDelete()}
-                      accessibilityLabel={t("profilesDelete")}
-                      icon={<TrashIcon size={13} color="#FF3B30" />}
-                      onPress={() => void confirmDelete(item)}
-                    />
-                  </View>
-                </View>
-              </AppleCard>
+                )}
+              </View>
             );
           })
         )}
       </Scroll>
-
-      {inspectorOpen() && renderInspectorDrawer()}
     </View>
   );
 
-  return (
+  const renderCreatePane = () => (
     <View class="flex-1 flex-col min-h-0 min-w-0">
-      {contentOpen() ? (
-        <ProfileContentEditor
-          initialContent={draftContent()}
-          readOnly={isRemoteEditing()}
-          language={brand.configFormat}
-          busy={busyAction}
-          dark={dark}
-          onBack={(latest) => {
-            draftContent.set(latest);
-            contentOpen.set(false);
-          }}
-          onValidate={handleValidateContent}
-          onFormat={handleFormatContent}
-          onSave={handleSaveContent}
-        />
-      ) : (
-        renderMasterDetail()
-      )}
+      <View class="px-3.5 py-2.5 border-b border-black/[0.06] dark:border-white/[0.08] flex-row items-center justify-between gap-3 shrink-0">
+        <Text class="text-[14.5px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">
+          {t("profilesNewTitle")}
+        </Text>
+        <View class="flex-row items-center gap-2 shrink-0">
+          <AppleButton
+            size="sm"
+            variant="secondary"
+            disabled={busyAction()}
+            label={t("cancel")}
+            onPress={() => creating.set(false)}
+          />
+          <AppleButton
+            size="sm"
+            variant="primary"
+            disabled={busyAction()}
+            label={t("profilesCreateBtn")}
+            icon={<CheckIcon size={13} color="#FFFFFF" />}
+            onPress={() => void handleCreateSubmit()}
+          />
+        </View>
+      </View>
+
+      <Scroll class="flex-1 min-h-0" contentClass="p-3.5 flex-col gap-3 pb-8">
+        <AppleCard>
+          <View class="flex-col gap-3.5">
+            <View class="flex-col gap-1.5">
+              <Text class="text-[12px] font-medium text-[#515156] dark:text-[#98989D]">{t("profilesName")}</Text>
+              <Input
+                value={draftName()}
+                onChange={({ value }) => draftName.set(value)}
+                placeholder={t("profilesNamePlaceholder")}
+                class="h-[34px] px-3 rounded-[9px] bg-black/[0.04] dark:bg-white/[0.08] border border-black/[0.06] dark:border-white/[0.09] text-[13px] text-[#1D1D1F] dark:text-[#F5F5F7]"
+              />
+            </View>
+
+            <View class="flex-col gap-1.5 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
+              <Text class="text-[12px] font-medium text-[#515156] dark:text-[#98989D]">{t("profilesType")}</Text>
+              <AppleSegmented<ProfileType>
+                size="sm"
+                class="w-[240px]"
+                value={draftType()}
+                options={[
+                  { value: "local", label: t("profilesLocal") },
+                  { value: "remote", label: t("profilesRemote") },
+                ]}
+                onChange={draftType.set}
+              />
+            </View>
+
+            {draftType() === "local" ? (
+              <View class="flex-col gap-2.5 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
+                <Text class="text-[12px] font-medium text-[#515156] dark:text-[#98989D]">
+                  {t("profilesCreateMode")}
+                </Text>
+                <AppleSegmented<"blank" | "import">
+                  size="sm"
+                  class="w-[240px]"
+                  value={draftLocalMode()}
+                  options={[
+                    { value: "blank", label: t("profilesCreateBlank") },
+                    { value: "import", label: t("profilesCreateImport") },
+                  ]}
+                  onChange={draftLocalMode.set}
+                />
+                {draftLocalMode() === "import" && (
+                  <View class="flex-row items-center gap-2 pt-1 min-w-0">
+                    <View class="flex-1 h-[32px] px-2.5 rounded-[8px] bg-black/[0.03] dark:bg-white/[0.06] border border-black/[0.06] dark:border-white/[0.08] justify-center min-w-0">
+                      <Text
+                        class={`text-[12px] truncate ${
+                          draftPickedFileName()
+                            ? "text-[#1D1D1F] dark:text-[#F5F5F7]"
+                            : "text-[#6E6E73] dark:text-[#8E8E93]"
+                        }`}
+                      >
+                        {draftPickedFileName() || defaultPlaceholderName}
+                      </Text>
+                    </View>
+                    <AppleButton
+                      size="sm"
+                      variant="secondary"
+                      label={t("profilesBrowseFile")}
+                      icon={<FolderIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                      onPress={() => void handleBrowseLocalFile()}
+                    />
+                  </View>
+                )}
+              </View>
+            ) : (
+              <View class="flex-col gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
+                <View class="flex-col gap-1.5">
+                  <Text class="text-[12px] font-medium text-[#515156] dark:text-[#98989D]">{t("profilesUrl")}</Text>
+                  <Input
+                    value={draftUrl()}
+                    onChange={({ value }) => draftUrl.set(value)}
+                    placeholder={t("profilesUrlPlaceholder")}
+                    class="h-[34px] px-3 rounded-[9px] bg-black/[0.04] dark:bg-white/[0.08] border border-black/[0.06] dark:border-white/[0.09] text-[12.5px] text-[#1D1D1F] dark:text-[#F5F5F7]"
+                  />
+                </View>
+
+                <View class="flex-row items-center justify-between gap-2">
+                  <Text class="text-[12.5px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
+                    {t("profilesAutoUpdate")}
+                  </Text>
+                  <AppleSwitch
+                    checked={draftAutoUpdate()}
+                    accessibilityLabel={t("profilesAutoUpdate")}
+                    onChange={draftAutoUpdate.set}
+                  />
+                </View>
+
+                <View class="flex-row items-center justify-between gap-2">
+                  <Text class="text-[12.5px] text-[#515156] dark:text-[#98989D]">
+                    {t("profilesUpdateInterval")}
+                  </Text>
+                  <Input
+                    value={draftInterval()}
+                    onChange={({ value }) => draftInterval.set(value)}
+                    class="w-[82px] h-[30px] px-2.5 rounded-[8px] bg-black/[0.04] dark:bg-white/[0.08] border border-black/[0.06] dark:border-white/[0.09] text-[12.5px] text-[#1D1D1F] dark:text-[#F5F5F7]"
+                    style={TABULAR_NUMS_STYLE}
+                  />
+                </View>
+              </View>
+            )}
+          </View>
+        </AppleCard>
+      </Scroll>
+    </View>
+  );
+
+  const renderRightDetailPane = () => {
+    if (creating()) {
+      return renderCreatePane();
+    }
+
+    const prof = inspectedProfile();
+    if (!prof) {
+      return (
+        <View class="flex-1 items-center justify-center p-6 gap-2.5">
+          <FileCodeIcon size={28} color={dark() ? "#98989D" : "#86868B"} />
+          <Text class="text-[14px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">
+            {t("profilesEmptyTitle")}
+          </Text>
+          <Text class="text-[12.5px] text-[#86868B] dark:text-[#98989D] text-center max-w-[340px]">
+            {t("profilesSelectOrCreate")}
+          </Text>
+        </View>
+      );
+    }
+
+    const isActive = () => selectedProfile()?.id === prof.id;
+    const isRemote = () => prof.type === "remote";
+    const canDelete = () => !(serviceStatus() === "running" && isActive());
+
+    return (
+      <View class="flex-1 flex-col min-h-0 min-w-0">
+        <View class="px-3.5 py-2.5 border-b border-black/[0.06] dark:border-white/[0.08] flex-row items-center justify-between gap-3 shrink-0">
+          <View class="flex-row items-center gap-2 min-w-0 flex-1">
+            <Text class="text-[14.5px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
+              {prof.name}
+            </Text>
+            <View class="px-2 py-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.08] shrink-0">
+              <Text class="text-[10.5px] font-medium text-[#515156] dark:text-[#AEAEB2]">
+                {isRemote() ? t("profilesRemote") : t("profilesLocal")}
+              </Text>
+            </View>
+            {isActive() ? (
+              <View class="px-2 py-0.5 rounded-full bg-[#34C759]/14 dark:bg-[#30D158]/20 shrink-0">
+                <Text class="text-[10.5px] font-semibold text-[#1F7A35] dark:text-[#30D158]">
+                  {t("profilesInUse")}
+                </Text>
+              </View>
+            ) : (
+              <AppleButton
+                size="sm"
+                variant="secondary"
+                label={t("profilesUse")}
+                onPress={() => void selectProfile(prof.id)}
+              />
+            )}
+          </View>
+
+          <View class="flex-row items-center gap-2 shrink-0">
+            <AppleSegmented<DetailTab>
+              size="sm"
+              class="w-[184px]"
+              value={detailTab()}
+              options={[
+                { value: "content", label: t("profilesTabContent") },
+                { value: "settings", label: t("profilesTabSettings") },
+              ]}
+              onChange={(next) => void switchDetailTab(next)}
+            />
+            {detailTab() === "content" && (
+              <AppleButton
+                size="sm"
+                variant="secondary"
+                label={editorExpanded() ? t("profilesCollapseEditor") : t("profilesExpandEditor")}
+                icon={
+                  editorExpanded()
+                    ? <MinimizeIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />
+                    : <MaximizeIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />
+                }
+                onPress={() => editorExpanded.update((v) => !v)}
+              />
+            )}
+          </View>
+        </View>
+
+        {detailTab() === "content" ? (
+          (() => {
+            const loaded = loadedEditorState();
+            if (contentLoading() || !loaded || loaded.id !== prof.id) {
+              return (
+                <View class="flex-1 items-center justify-center">
+                  <Text class="text-[12.5px] text-[#5C5C62] dark:text-[#8E8E93]">...</Text>
+                </View>
+              );
+            }
+            return (
+              <ProfileContentEditor
+                initialContent={loaded.content}
+                readOnly={isRemote()}
+                language={brand.configFormat}
+                busy={busyAction}
+                dark={dark}
+                onRegisterReader={(reader) => {
+                  activeEditorReader = reader;
+                }}
+                onValidate={handleValidateContent}
+                onFormat={handleFormatContent}
+                onSave={handleSaveContent}
+                onOpenExternal={isRemote() ? undefined : () => void openProfileInExternalEditor(prof)}
+                onCopyAsLocal={isRemote() ? () => void copyProfileAsLocal(prof) : undefined}
+              />
+            );
+          })()
+        ) : (
+          <Scroll class="flex-1 min-h-0" contentClass="p-3.5 flex-col gap-3 pb-8">
+            <AppleCard>
+              <View class="flex-col gap-3.5">
+                <View class="flex-col gap-1.5">
+                  <Text class="text-[12px] font-medium text-[#515156] dark:text-[#98989D]">{t("profilesName")}</Text>
+                  <Input
+                    value={draftName()}
+                    onChange={({ value }) => draftName.set(value)}
+                    placeholder={t("profilesNamePlaceholder")}
+                    class="h-[34px] px-3 rounded-[9px] bg-black/[0.04] dark:bg-white/[0.08] border border-black/[0.06] dark:border-white/[0.09] text-[13px] text-[#1D1D1F] dark:text-[#F5F5F7]"
+                  />
+                </View>
+
+                {isRemote() && (
+                  <View class="flex-col gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
+                    <View class="flex-col gap-1.5">
+                      <Text class="text-[12px] font-medium text-[#515156] dark:text-[#98989D]">{t("profilesUrl")}</Text>
+                      <Input
+                        value={draftUrl()}
+                        onChange={({ value }) => draftUrl.set(value)}
+                        placeholder={t("profilesUrlPlaceholder")}
+                        class="h-[34px] px-3 rounded-[9px] bg-black/[0.04] dark:bg-white/[0.08] border border-black/[0.06] dark:border-white/[0.09] text-[12.5px] text-[#1D1D1F] dark:text-[#F5F5F7]"
+                      />
+                    </View>
+
+                    <View class="flex-row items-center justify-between gap-2">
+                      <Text class="text-[12.5px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
+                        {t("profilesAutoUpdate")}
+                      </Text>
+                      <AppleSwitch
+                        checked={draftAutoUpdate()}
+                        accessibilityLabel={t("profilesAutoUpdate")}
+                        onChange={draftAutoUpdate.set}
+                      />
+                    </View>
+
+                    <View class="flex-row items-center justify-between gap-2">
+                      <Text class="text-[12.5px] text-[#515156] dark:text-[#98989D]">
+                        {t("profilesUpdateInterval")}
+                      </Text>
+                      <Input
+                        value={draftInterval()}
+                        onChange={({ value }) => draftInterval.set(value)}
+                        class="w-[82px] h-[30px] px-2.5 rounded-[8px] bg-black/[0.04] dark:bg-white/[0.08] border border-black/[0.06] dark:border-white/[0.09] text-[12.5px] text-[#1D1D1F] dark:text-[#F5F5F7]"
+                        style={TABULAR_NUMS_STYLE}
+                      />
+                    </View>
+
+                    <View class="flex-row items-center justify-between gap-2">
+                      <Text class="text-[12px] text-[#515156] dark:text-[#98989D]">{t("profilesUpdatedAt")}</Text>
+                      <Text class="text-[12px] text-[#515156] dark:text-[#AEAEB2]" style={TABULAR_NUMS_STYLE}>
+                        {formatDateTime(draftUpdatedAt())}
+                      </Text>
+                    </View>
+                  </View>
+                )}
+
+                <View class="flex-row items-center gap-2 flex-wrap pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
+                  <AppleButton
+                    size="sm"
+                    variant="primary"
+                    disabled={busyAction()}
+                    label={t("profilesSave")}
+                    icon={<CheckIcon size={13} color="#FFFFFF" />}
+                    onPress={() => void handleSaveProperties()}
+                  />
+                  {isRemote() ? (
+                    <>
+                      <AppleButton
+                        size="sm"
+                        variant="secondary"
+                        label={t("profilesUpdateNow")}
+                        icon={<RefreshCwIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                        onPress={() => runSyncProfile(prof.id)}
+                      />
+                      <AppleButton
+                        size="sm"
+                        variant="secondary"
+                        label={t("profilesCopyAsLocal")}
+                        icon={<CopyIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                        onPress={() => void copyProfileAsLocal(prof)}
+                      />
+                    </>
+                  ) : (
+                    <AppleButton
+                      size="sm"
+                      variant="secondary"
+                      label={t("profilesOpenExternal")}
+                      icon={<ExternalLinkIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                      onPress={() => void openProfileInExternalEditor(prof)}
+                    />
+                  )}
+                  <AppleButton
+                    size="sm"
+                    variant="destructive"
+                    disabled={!canDelete()}
+                    label={t("profilesDelete")}
+                    icon={<TrashIcon size={12} color="#FF3B30" />}
+                    onPress={() => void confirmDelete(prof)}
+                  />
+                </View>
+              </View>
+            </AppleCard>
+          </Scroll>
+        )}
+      </View>
+    );
+  };
+
+  return (
+    <View class="flex-1 flex-row min-h-0 min-w-0">
+      {!editorExpanded() && renderLeftMasterList()}
+      {renderRightDetailPane()}
     </View>
   );
 }
