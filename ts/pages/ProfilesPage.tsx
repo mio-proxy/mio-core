@@ -4,12 +4,12 @@ import { AppleButton, AppleCard, AppleSegmented, AppleSwitch, TABULAR_NUMS_STYLE
 import {
   CheckIcon,
   ChevronDownIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
   CopyIcon,
   ExternalLinkIcon,
   FileCodeIcon,
   FolderIcon,
-  MaximizeIcon,
-  MinimizeIcon,
   PlusIcon,
   RefreshCwIcon,
   SearchIcon,
@@ -41,7 +41,8 @@ import {
 import { useAccentPalette } from "../theme";
 import type { ConfigFormat, ProfileItem, ProfileType } from "../types";
 
-type DetailTab = "content" | "settings";
+type DetailTab = "settings" | "content";
+type ProfileViewMode = "list" | "detail" | "create";
 
 function ProfileContentEditor(props: {
   initialContent: string;
@@ -316,10 +317,9 @@ export function ProfilesPage() {
   const isYaml = brand.configFormat === "yaml";
   const defaultPlaceholderName = isYaml ? "config.yaml" : "config.json";
 
-  const rawInspectedId = signal<string | null>(null);
-  const creating = signal(false);
-  const detailTab = signal<DetailTab>("content");
-  const editorExpanded = signal(false);
+  const viewMode = signal<ProfileViewMode>("list");
+  const activeDetailId = signal<string | null>(null);
+  const detailTab = signal<DetailTab>("settings");
 
   const draftName = signal("");
   const draftType = signal<ProfileType>("local");
@@ -339,20 +339,10 @@ export function ProfilesPage() {
 
   const dark = () => isDark();
 
-  const inspectedProfile = computed<ProfileItem | null>(() => {
-    const list = profiles();
-    if (list.length === 0) return null;
-    const explicit = rawInspectedId();
-    if (explicit) {
-      const found = list.find((p) => p.id === explicit);
-      if (found) return found;
-    }
-    const active = selectedProfile();
-    if (active) {
-      const found = list.find((p) => p.id === active.id);
-      if (found) return found;
-    }
-    return list[0] ?? null;
+  const activeDetailProfile = computed<ProfileItem | null>(() => {
+    const id = activeDetailId();
+    if (!id) return null;
+    return profiles().find((p) => p.id === id) ?? null;
   });
 
   const syncFormFieldsFromProfile = (item: ProfileItem) => {
@@ -373,7 +363,7 @@ export function ProfilesPage() {
     contentLoading.set(true);
     try {
       const content = await readProfileContent(item);
-      if (inspectedProfile()?.id === item.id) {
+      if (activeDetailProfile()?.id === item.id) {
         loadedEditorState.set({ id: item.id, content });
       }
     } catch (err) {
@@ -383,19 +373,25 @@ export function ProfilesPage() {
     }
   };
 
-  const selectInspectProfile = (item: ProfileItem) => {
-    creating.set(false);
-    rawInspectedId.set(item.id);
+  const openDetail = (item: ProfileItem, initialTab: DetailTab = "settings") => {
+    activeDetailId.set(item.id);
     syncFormFieldsFromProfile(item);
-    void loadContentForProfile(item);
+    detailTab.set(initialTab);
+    viewMode.set("detail");
+    if (initialTab === "content") {
+      void loadContentForProfile(item);
+    } else {
+      loadedEditorState.set(null);
+      activeEditorReader = null;
+    }
   };
 
-  // Seed initial inspection on mount without writing signals inside effect()
-  const initialProfile = inspectedProfile();
-  if (initialProfile) {
-    syncFormFieldsFromProfile(initialProfile);
-    void loadContentForProfile(initialProfile);
-  }
+  const returnToList = () => {
+    viewMode.set("list");
+    activeDetailId.set(null);
+    loadedEditorState.set(null);
+    activeEditorReader = null;
+  };
 
   const switchDetailTab = async (next: DetailTab) => {
     if (next === detailTab()) return;
@@ -406,15 +402,16 @@ export function ProfilesPage() {
         loadedEditorState.set({ id: cur.id, content: snapshot });
       }
     }
-    if (next !== "content") {
-      editorExpanded.set(false);
-    }
     detailTab.set(next);
+    if (next === "content") {
+      const prof = activeDetailProfile();
+      if (prof) {
+        void loadContentForProfile(prof);
+      }
+    }
   };
 
   const enterCreateMode = () => {
-    editorExpanded.set(false);
-    creating.set(true);
     draftName.set("");
     draftType.set("local");
     draftLocalMode.set("blank");
@@ -423,6 +420,7 @@ export function ProfilesPage() {
     draftAutoUpdate.set(true);
     draftInterval.set("60");
     createContent.set(getSampleProfileText());
+    viewMode.set("create");
   };
 
   const parsedInterval = () => {
@@ -435,9 +433,11 @@ export function ProfilesPage() {
     void syncRemoteProfile(id)
       .then(() => {
         const cur = profiles().find((p) => p.id === id);
-        if (cur && inspectedProfile()?.id === id) {
+        if (cur && activeDetailProfile()?.id === id) {
           draftUpdatedAt.set(cur.updatedAt);
-          void loadContentForProfile(cur, true);
+          if (detailTab() === "content") {
+            void loadContentForProfile(cur, true);
+          }
         }
       })
       .finally(() => {
@@ -483,7 +483,7 @@ export function ProfilesPage() {
     try {
       const contentToSave =
         type === "remote" ? await fetchRemoteSubscription(url) : createContent();
-      const saved = await saveProfile({
+      await saveProfile({
         name,
         type,
         url,
@@ -492,11 +492,7 @@ export function ProfilesPage() {
         content: contentToSave,
       });
       addToast("success", t("profilesSavedOk"));
-      creating.set(false);
-      rawInspectedId.set(saved.id);
-      syncFormFieldsFromProfile(saved);
-      detailTab.set("content");
-      void loadContentForProfile(saved, true);
+      returnToList();
     } catch (err) {
       addToast("error", t("profilesSave"), err instanceof Error ? err.message : String(err));
     } finally {
@@ -505,7 +501,7 @@ export function ProfilesPage() {
   };
 
   const handleSaveProperties = async () => {
-    const existing = inspectedProfile();
+    const existing = activeDetailProfile();
     if (!existing) return;
     const name = draftName().trim();
     if (!name) {
@@ -562,7 +558,7 @@ export function ProfilesPage() {
   };
 
   const handleSaveContent = async (rawContent: string) => {
-    const existing = inspectedProfile();
+    const existing = activeDetailProfile();
     if (!existing) return;
 
     busyAction.set(true);
@@ -597,132 +593,157 @@ export function ProfilesPage() {
       ],
     });
     if (result.action === "delete") {
+      const deletingActiveDetail = activeDetailId() === item.id;
       await deleteProfile(item.id);
-      const nextProf = inspectedProfile();
-      if (nextProf) {
-        syncFormFieldsFromProfile(nextProf);
-        void loadContentForProfile(nextProf, true);
-      } else {
-        loadedEditorState.set(null);
+      if (deletingActiveDetail) {
+        returnToList();
       }
     }
   };
 
-  const renderLeftMasterList = () => (
-    <View class="w-[252px] shrink-0 flex-col border-r border-black/[0.06] dark:border-white/[0.08] bg-black/[0.015] dark:bg-white/[0.015] min-h-0">
-      <View class="px-3 py-2.5 border-b border-black/[0.06] dark:border-white/[0.08] flex-row items-center justify-between gap-2 shrink-0">
-        <Text class="text-[12.5px] font-semibold text-[#515156] dark:text-[#98989D]">
+  const renderListView = () => (
+    <Scroll class="flex-1 min-h-0" contentClass="p-3.5 flex-col gap-3 pb-6">
+      <View class="flex-row items-center justify-between">
+        <Text class="text-[13px] font-medium text-[#515156] dark:text-[#98989D]">
           {preferences().language === "en" ? `${profiles().length} Profiles` : `${profiles().length} 个配置`}
         </Text>
         <AppleButton
-          size="sm"
+          size="md"
           variant="primary"
           label={t("profilesAdd")}
-          icon={<PlusIcon size={12} color="#FFFFFF" />}
+          icon={<PlusIcon size={14} color="#FFFFFF" />}
           onPress={enterCreateMode}
         />
       </View>
 
-      <Scroll class="flex-1 min-h-0" contentClass="p-2 flex-col gap-1 pb-6">
-        {profiles().length === 0 ? (
-          <View class="py-10 px-3 items-center justify-center gap-1.5">
-            <FileCodeIcon size={22} color={dark() ? "#98989D" : "#86868B"} />
-            <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7] text-center">
+      {profiles().length === 0 ? (
+        <AppleCard>
+          <View class="py-10 items-center justify-center gap-2">
+            <FileCodeIcon size={24} color={dark() ? "#98989D" : "#86868B"} />
+            <Text class="text-[14px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] mt-1">
               {t("profilesEmptyTitle")}
             </Text>
+            <Text class="text-[12.5px] text-[#86868B] dark:text-[#98989D] text-center max-w-[360px]">
+              {t("profilesEmptyDesc")}
+            </Text>
           </View>
-        ) : (
-          profiles().map((item) => {
-            const isActive = () => selectedProfile()?.id === item.id;
-            const isInspected = () => !creating() && inspectedProfile()?.id === item.id;
-            return (
-              <View
-                role="button"
-                accessible
-                accessibilityLabel={item.name}
-                onPress={() => selectInspectProfile(item)}
-                class={`flex-row items-center gap-2.5 px-2.5 py-2 rounded-[10px] transition-colors duration-150 ${
-                  isInspected()
-                    ? "bg-black/[0.08] dark:bg-white/[0.12] border border-black/[0.08] dark:border-white/[0.14]"
-                    : "hover:bg-black/[0.04] dark:hover:bg-white/[0.06] border border-transparent"
-                }`}
-              >
+        </AppleCard>
+      ) : (
+        profiles().map((item) => {
+          const isActive = () => selectedProfile()?.id === item.id;
+          const canDelete = () => !(serviceStatus() === "running" && isActive());
+          return (
+            <AppleCard>
+              <View class="flex-row items-center justify-between gap-3">
                 <View
-                  class="w-8 h-8 rounded-[8px] items-center justify-center shrink-0"
-                  style={
-                    isActive()
-                      ? { backgroundColor: useAccentPalette().softBg }
-                      : { backgroundColor: dark() ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.05)" }
-                  }
+                  role="button"
+                  accessible
+                  accessibilityLabel={item.name}
+                  onPress={() => openDetail(item, "settings")}
+                  class="flex-row items-center gap-3 flex-1 min-w-0 py-0.5 rounded-[9px] hover:bg-black/[0.03] dark:hover:bg-white/[0.04] px-1 -mx-1 transition-colors duration-150"
                 >
-                  <FileCodeIcon
-                    size={15}
-                    color={isActive() ? useAccentPalette().icon : dark() ? "#98989D" : "#515156"}
-                  />
-                </View>
+                  <View
+                    class="w-9 h-9 rounded-[10px] items-center justify-center shrink-0"
+                    style={
+                      isActive()
+                        ? { backgroundColor: useAccentPalette().softBg }
+                        : { backgroundColor: dark() ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.05)" }
+                    }
+                  >
+                    <FileCodeIcon
+                      size={17}
+                      color={isActive() ? useAccentPalette().icon : dark() ? "#98989D" : "#515156"}
+                    />
+                  </View>
 
-                <View class="flex-1 min-w-0 gap-0.5">
-                  <View class="flex-row items-center gap-1.5 min-w-0">
-                    <Text class="text-[13px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate flex-1 min-w-0">
-                      {item.name}
-                    </Text>
-                    {isActive() && (
-                      <View class="px-1.5 py-0.5 rounded-full bg-[#34C759]/14 dark:bg-[#30D158]/20 shrink-0">
-                        <Text class="text-[9.5px] font-semibold text-[#1F7A35] dark:text-[#30D158]">
-                          {t("profilesInUse")}
+                  <View class="flex-1 min-w-0 gap-0.5">
+                    <View class="flex-row items-center gap-2 min-w-0">
+                      <Text class="text-[13.5px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
+                        {item.name}
+                      </Text>
+                      <View class="px-2 py-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.08] shrink-0">
+                        <Text class="text-[10.5px] font-medium text-[#515156] dark:text-[#AEAEB2]">
+                          {item.type === "remote" ? t("profilesRemote") : t("profilesLocal")}
                         </Text>
                       </View>
-                    )}
+                      {isActive() && (
+                        <View class="px-2 py-0.5 rounded-full bg-[#34C759]/14 dark:bg-[#30D158]/20 shrink-0">
+                          <Text class="text-[10.5px] font-semibold text-[#1F7A35] dark:text-[#30D158]">
+                            {t("profilesInUse")}
+                          </Text>
+                        </View>
+                      )}
+                    </View>
+                    <Text class="text-[11.5px] text-[#5C5C62] dark:text-[#8E8E93] truncate" style={TABULAR_NUMS_STYLE}>
+                      {t("profilesUpdatedAt")} {formatDateTime(item.updatedAt)}
+                    </Text>
                   </View>
-                  <Text class="text-[11px] text-[#5C5C62] dark:text-[#8E8E93] truncate" style={TABULAR_NUMS_STYLE}>
-                    {item.type === "remote" ? t("profilesRemote") : t("profilesLocal")} · {formatDateTime(item.updatedAt)}
-                  </Text>
+
+                  <ChevronRightIcon size={14} color={dark() ? "#636366" : "#AEAEB2"} />
                 </View>
 
-                {item.type === "remote" && (
-                  <View
-                    role="button"
-                    accessible
-                    accessibilityLabel={t("profilesSync")}
-                    onPress={() => runSyncProfile(item.id)}
-                    class="p-1.5 rounded-[7px] hover:bg-black/[0.06] dark:hover:bg-white/[0.10] shrink-0"
-                  >
-                    <View class={syncingProfileId() === item.id ? "animate-spin motion-reduce:animate-none" : ""}>
-                      <RefreshCwIcon size={12} color={dark() ? "#AEAEB2" : "#515156"} />
-                    </View>
-                  </View>
-                )}
+                <View class="flex-row items-center gap-1.5 shrink-0">
+                  <AppleButton
+                    size="sm"
+                    variant="secondary"
+                    label={item.type === "remote" ? t("profilesViewContent") : t("profilesEditContent")}
+                    icon={<FileCodeIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                    onPress={() => openDetail(item, "content")}
+                  />
+                  {item.type === "remote" && (
+                    <AppleButton
+                      size="sm"
+                      variant="secondary"
+                      accessibilityLabel={t("profilesSync")}
+                      icon={
+                        <View class={syncingProfileId() === item.id ? "animate-spin motion-reduce:animate-none" : ""}>
+                          <RefreshCwIcon size={13} color={dark() ? "#E5E5EA" : "#1D1D1F"} />
+                        </View>
+                      }
+                      onPress={() => runSyncProfile(item.id)}
+                    />
+                  )}
+                  <AppleButton
+                    size="sm"
+                    variant="destructive"
+                    disabled={!canDelete()}
+                    accessibilityLabel={t("profilesDelete")}
+                    icon={<TrashIcon size={13} color="#FF3B30" />}
+                    onPress={() => void confirmDelete(item)}
+                  />
+                </View>
               </View>
-            );
-          })
-        )}
-      </Scroll>
-    </View>
+            </AppleCard>
+          );
+        })
+      )}
+    </Scroll>
   );
 
-  const renderCreatePane = () => (
+  const renderCreateView = () => (
     <View class="flex-1 flex-col min-h-0 min-w-0">
       <View class="px-3.5 py-2.5 border-b border-black/[0.06] dark:border-white/[0.08] flex-row items-center justify-between gap-3 shrink-0">
-        <Text class="text-[14.5px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">
-          {t("profilesNewTitle")}
-        </Text>
-        <View class="flex-row items-center gap-2 shrink-0">
+        <View class="flex-row items-center gap-2.5 min-w-0">
           <AppleButton
             size="sm"
             variant="secondary"
             disabled={busyAction()}
-            label={t("cancel")}
-            onPress={() => creating.set(false)}
+            label={t("profilesCancel")}
+            icon={<ChevronLeftIcon size={13} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+            onPress={returnToList}
           />
-          <AppleButton
-            size="sm"
-            variant="primary"
-            disabled={busyAction()}
-            label={t("profilesCreateBtn")}
-            icon={<CheckIcon size={13} color="#FFFFFF" />}
-            onPress={() => void handleCreateSubmit()}
-          />
+          <Text class="text-[14.5px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">
+            {t("profilesNewTitle")}
+          </Text>
         </View>
+        <AppleButton
+          size="sm"
+          variant="primary"
+          disabled={busyAction()}
+          label={t("profilesCreateBtn")}
+          icon={<CheckIcon size={13} color="#FFFFFF" />}
+          onPress={() => void handleCreateSubmit()}
+        />
       </View>
 
       <Scroll class="flex-1 min-h-0" contentClass="p-3.5 flex-col gap-3 pb-8">
@@ -832,24 +853,10 @@ export function ProfilesPage() {
     </View>
   );
 
-  const renderRightDetailPane = () => {
-    if (creating()) {
-      return renderCreatePane();
-    }
-
-    const prof = inspectedProfile();
+  const renderDetailView = () => {
+    const prof = activeDetailProfile();
     if (!prof) {
-      return (
-        <View class="flex-1 items-center justify-center p-6 gap-2.5">
-          <FileCodeIcon size={28} color={dark() ? "#98989D" : "#86868B"} />
-          <Text class="text-[14px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">
-            {t("profilesEmptyTitle")}
-          </Text>
-          <Text class="text-[12.5px] text-[#86868B] dark:text-[#98989D] text-center max-w-[340px]">
-            {t("profilesSelectOrCreate")}
-          </Text>
-        </View>
-      );
+      return renderListView();
     }
 
     const isActive = () => selectedProfile()?.id === prof.id;
@@ -860,6 +867,13 @@ export function ProfilesPage() {
       <View class="flex-1 flex-col min-h-0 min-w-0">
         <View class="px-3.5 py-2.5 border-b border-black/[0.06] dark:border-white/[0.08] flex-row items-center justify-between gap-3 shrink-0">
           <View class="flex-row items-center gap-2 min-w-0 flex-1">
+            <AppleButton
+              size="sm"
+              variant="secondary"
+              label={t("profilesCancel")}
+              icon={<ChevronLeftIcon size={13} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+              onPress={returnToList}
+            />
             <Text class="text-[14.5px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
               {prof.name}
             </Text>
@@ -884,31 +898,16 @@ export function ProfilesPage() {
             )}
           </View>
 
-          <View class="flex-row items-center gap-2 shrink-0">
-            <AppleSegmented<DetailTab>
-              size="sm"
-              class="w-[184px]"
-              value={detailTab()}
-              options={[
-                { value: "content", label: t("profilesTabContent") },
-                { value: "settings", label: t("profilesTabSettings") },
-              ]}
-              onChange={(next) => void switchDetailTab(next)}
-            />
-            {detailTab() === "content" && (
-              <AppleButton
-                size="sm"
-                variant="secondary"
-                label={editorExpanded() ? t("profilesCollapseEditor") : t("profilesExpandEditor")}
-                icon={
-                  editorExpanded()
-                    ? <MinimizeIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />
-                    : <MaximizeIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />
-                }
-                onPress={() => editorExpanded.update((v) => !v)}
-              />
-            )}
-          </View>
+          <AppleSegmented<DetailTab>
+            size="sm"
+            class="w-[184px] shrink-0"
+            value={detailTab()}
+            options={[
+              { value: "settings", label: t("profilesTabSettings") },
+              { value: "content", label: t("profilesTabContent") },
+            ]}
+            onChange={(next) => void switchDetailTab(next)}
+          />
         </View>
 
         {detailTab() === "content" ? (
@@ -1050,9 +1049,12 @@ export function ProfilesPage() {
   };
 
   return (
-    <View class="flex-1 flex-row min-h-0 min-w-0">
-      {!editorExpanded() && renderLeftMasterList()}
-      {renderRightDetailPane()}
+    <View class="flex-1 flex-col min-h-0 min-w-0">
+      {viewMode() === "create"
+        ? renderCreateView()
+        : viewMode() === "detail"
+          ? renderDetailView()
+          : renderListView()}
     </View>
   );
 }

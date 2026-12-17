@@ -576,6 +576,10 @@ export function ChevronDownIcon(props: IconProps) {
   return <VectorIcon {...props} shapes={[{ kind: "path", d: "M6 9l6 6 6-6" }]} />;
 }
 
+export function ChevronLeftIcon(props: IconProps) {
+  return <VectorIcon {...props} shapes={[{ kind: "path", d: "M15 18l-6-6 6-6" }]} />;
+}
+
 export function ChevronRightIcon(props: IconProps) {
   return <VectorIcon {...props} shapes={[{ kind: "path", d: "M9 6l6 6-6 6" }]} />;
 }
@@ -659,30 +663,6 @@ export function FolderIcon(props: IconProps) {
     <VectorIcon
       {...props}
       shapes={[{ kind: "path", d: "M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" }]}
-    />
-  );
-}
-
-export function MaximizeIcon(props: IconProps) {
-  return (
-    <VectorIcon
-      {...props}
-      shapes={[
-        { kind: "path", d: "M15 3h6v6M9 21H3v-6" },
-        { kind: "path", d: "M21 3l-7 7M3 21l7-7" },
-      ]}
-    />
-  );
-}
-
-export function MinimizeIcon(props: IconProps) {
-  return (
-    <VectorIcon
-      {...props}
-      shapes={[
-        { kind: "path", d: "M4 14h6v6M20 10h-6V4" },
-        { kind: "path", d: "M14 10l7-7M3 21l7-7" },
-      ]}
     />
   );
 }

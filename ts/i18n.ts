@@ -137,9 +137,6 @@ const zhCN = {
   profilesAutoUpdateFailed: "自动更新订阅失败，已使用本地缓存启动",
   profilesTabContent: "配置内容",
   profilesTabSettings: "属性设置",
-  profilesExpandEditor: "全屏编辑",
-  profilesCollapseEditor: "退出全屏",
-  profilesSelectOrCreate: "从左侧选择一个配置，或点击“新建”添加本地/订阅配置。",
 
   // Connections
   connSearchPlaceholder: "搜索主机、规则、链路或进程...",
@@ -439,10 +436,7 @@ const en: typeof zhCN = {
   profilesCopiedAsLocalOk: "Copied as local profile",
   profilesPickFileFirst: "Please choose a profile file first",
   profilesTabContent: "Content",
-  profilesTabSettings: "Properties",
-  profilesExpandEditor: "Expand",
-  profilesCollapseEditor: "Exit Fullscreen",
-  profilesSelectOrCreate: "Select a profile on the left, or click New to add a config.",
+  profilesTabSettings: "Settings",
   profilesAutoUpdateFailed: "Auto-update failed; starting with cached profile",
 
   connSearchPlaceholder: "Search host, rule, chain, or process...",
