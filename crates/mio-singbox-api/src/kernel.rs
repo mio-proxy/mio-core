@@ -1,14 +1,149 @@
 use crate::version::validate_singbox_version;
 use mio_os::archive::{
     KERNEL_CANCELLED_ERR, KernelProgressGuard, begin_kernel_progress, copy_adjacent_sidecars,
-    create_staging_dir, download_with_mirror, extract_to_staging, fetch_github_atom_latest_tag,
-    github_release_asset, is_archive_file_name, is_kernel_download_cancelled,
-    remove_managed_kernel_and_sidecars, set_kernel_progress_phase, swap_staged_kernel,
+    create_staging_dir, download_with_mirror, extract_to_staging, is_archive_file_name,
+    is_kernel_download_cancelled, remove_managed_kernel_and_sidecars,
+    resolve_latest_github_release_asset, set_kernel_progress_phase, swap_staged_kernel,
 };
 use mio_os::process::{ConfigCheckResult, KernelInfo, cmd_no_window, find_in_path};
 use std::path::{Path, PathBuf};
 
-const OWNER_REPO: &str = "SagerNet/sing-box";
+const OFFICIAL_OWNER_REPO: &str = "SagerNet/sing-box";
+const REF1ND_OWNER_REPO: &str = "reF1nd/sing-box-releases";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SingBoxKernelType {
+    OfficialStable,
+    OfficialPrerelease,
+    Ref1ndStable,
+    Ref1ndPrerelease,
+}
+
+fn parse_kernel_type(kernel_type: &str) -> Result<SingBoxKernelType, String> {
+    match kernel_type {
+        "stable" => Ok(SingBoxKernelType::OfficialStable),
+        "prerelease" => Ok(SingBoxKernelType::OfficialPrerelease),
+        "ref1nd-stable" => Ok(SingBoxKernelType::Ref1ndStable),
+        "ref1nd-prerelease" => Ok(SingBoxKernelType::Ref1ndPrerelease),
+        other => Err(format!("Unsupported sing-box kernel type: {other}")),
+    }
+}
+
+fn supports_x64_v3() -> bool {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        std::arch::is_x86_feature_detected!("avx2")
+            && std::arch::is_x86_feature_detected!("bmi1")
+            && std::arch::is_x86_feature_detected!("bmi2")
+            && std::arch::is_x86_feature_detected!("fma")
+            && std::arch::is_x86_feature_detected!("lzcnt")
+    }
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    {
+        false
+    }
+}
+
+fn is_likely_musl_linux() -> bool {
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
+    Path::new("/etc/alpine-release").exists()
+        || Path::new("/lib/ld-musl-x86_64.so.1").exists()
+        || Path::new("/lib/ld-musl-aarch64.so.1").exists()
+}
+
+fn build_official_asset_candidates(tag: &str, os: &str, arch: &str, ext: &str) -> Vec<String> {
+    let ver = tag.trim_start_matches(['v', 'V']);
+    vec![format!("sing-box-{ver}-{os}-{arch}.{ext}")]
+}
+
+fn build_linux_ref1nd_candidates(
+    version: &str,
+    primary_arch: &str,
+    fallback_arch: Option<&str>,
+    preferred_libc: &str,
+    alternate_libc: &str,
+) -> Vec<String> {
+    let mut out = vec![
+        format!("sing-box-{version}-linux-{primary_arch}-{preferred_libc}.tar.gz"),
+        format!("sing-box-{version}-linux-{primary_arch}-purego.tar.gz"),
+        format!("sing-box-{version}-linux-{primary_arch}-{alternate_libc}.tar.gz"),
+    ];
+    if let Some(fb) = fallback_arch {
+        out.push(format!("sing-box-{version}-linux-{fb}-{preferred_libc}.tar.gz"));
+        out.push(format!("sing-box-{version}-linux-{fb}-purego.tar.gz"));
+        out.push(format!("sing-box-{version}-linux-{fb}-{alternate_libc}.tar.gz"));
+    }
+    out
+}
+
+fn build_ref1nd_asset_candidates(
+    tag: &str,
+    os: &str,
+    arch: &str,
+    prefer_v3: bool,
+    prefer_musl: bool,
+) -> Vec<String> {
+    let version = tag.trim_start_matches(['v', 'V']);
+    match (os, arch) {
+        ("windows", "amd64") => {
+            if prefer_v3 {
+                vec![
+                    format!("sing-box-{version}-windows-amd64v3.zip"),
+                    format!("sing-box-{version}-windows-amd64.zip"),
+                ]
+            } else {
+                vec![
+                    format!("sing-box-{version}-windows-amd64.zip"),
+                    format!("sing-box-{version}-windows-amd64v3.zip"),
+                ]
+            }
+        }
+        ("windows", "arm64") => vec![format!("sing-box-{version}-windows-arm64.zip")],
+        ("darwin", "amd64") => {
+            if prefer_v3 {
+                vec![
+                    format!("sing-box-{version}-darwin-amd64v3.tar.gz"),
+                    format!("sing-box-{version}-darwin-amd64.tar.gz"),
+                ]
+            } else {
+                vec![
+                    format!("sing-box-{version}-darwin-amd64.tar.gz"),
+                    format!("sing-box-{version}-darwin-amd64v3.tar.gz"),
+                ]
+            }
+        }
+        ("darwin", "arm64") => vec![format!("sing-box-{version}-darwin-arm64.tar.gz")],
+        ("linux", "amd64") => {
+            let preferred_libc = if prefer_musl { "musl" } else { "glibc" };
+            let alternate_libc = if prefer_musl { "glibc" } else { "musl" };
+            let (primary, fallback) = if prefer_v3 {
+                ("amd64v3", Some("amd64"))
+            } else {
+                ("amd64", Some("amd64v3"))
+            };
+            build_linux_ref1nd_candidates(version, primary, fallback, preferred_libc, alternate_libc)
+        }
+        ("linux", "arm64") => {
+            let preferred_libc = if prefer_musl { "musl" } else { "glibc" };
+            let alternate_libc = if prefer_musl { "glibc" } else { "musl" };
+            build_linux_ref1nd_candidates(version, "arm64", None, preferred_libc, alternate_libc)
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn extract_semver_for_gate(tag: &str) -> &str {
+    let stripped = tag.trim().trim_start_matches(['v', 'V']);
+    if stripped.len() > "-reF1nd".len()
+        && stripped[stripped.len() - "-reF1nd".len()..].eq_ignore_ascii_case("-ref1nd")
+    {
+        &stripped[..stripped.len() - "-reF1nd".len()]
+    } else {
+        stripped
+    }
+}
 
 pub fn binary_filename() -> &'static str {
     if cfg!(target_os = "windows") {
@@ -192,49 +327,39 @@ fn install_bytes_staged(
 
 pub fn install_latest_kernel(
     data_dir: &str,
-    channel: &str,
+    kernel_type: &str,
     mirror: Option<&str>,
 ) -> Result<KernelInfo, String> {
     let _progress_guard = KernelProgressGuard;
     begin_kernel_progress("checking");
 
     let (os, arch, ext) = target_asset_suffix();
-    let expected_suffix = format!("-{os}-{arch}.{ext}");
+    let parsed_type = parse_kernel_type(kernel_type)?;
+    let (owner_repo, want_prerelease, is_ref1nd) = match parsed_type {
+        SingBoxKernelType::OfficialStable => (OFFICIAL_OWNER_REPO, false, false),
+        SingBoxKernelType::OfficialPrerelease => (OFFICIAL_OWNER_REPO, true, false),
+        SingBoxKernelType::Ref1ndStable => (REF1ND_OWNER_REPO, false, true),
+        SingBoxKernelType::Ref1ndPrerelease => (REF1ND_OWNER_REPO, true, true),
+    };
+    let prefer_v3 = supports_x64_v3();
+    let prefer_musl = is_likely_musl_linux();
 
-    let (tag, asset_url, asset_name) = match github_release_asset(
-        OWNER_REPO,
+    let (tag, asset_url, asset_name) = resolve_latest_github_release_asset(
+        owner_repo,
+        want_prerelease,
         "MioBox",
-        channel,
-        |name| {
-            if name.ends_with(&expected_suffix)
-                && !name.contains("legacy")
-                && !name.contains("v8")
-                && !name.contains("with_")
-            {
-                100
-            } else if name.ends_with(&expected_suffix)
-                && !name.contains("legacy")
-                && !name.contains("v8")
-            {
-                80
+        mirror,
+        4,
+        |tag| {
+            if is_ref1nd {
+                build_ref1nd_asset_candidates(tag, os, arch, prefer_v3, prefer_musl)
             } else {
-                0
+                build_official_asset_candidates(tag, os, arch, ext)
             }
         },
-    ) {
-        Ok(found) => found,
-        Err(_) => {
-            if is_kernel_download_cancelled() {
-                return Err(KERNEL_CANCELLED_ERR.to_string());
-            }
-            let tag = fetch_github_atom_latest_tag(OWNER_REPO, "MioBox")?;
-            let ver = tag.trim_start_matches('v');
-            let asset_name = format!("sing-box-{ver}-{os}-{arch}.{ext}");
-            let asset_url =
-                format!("https://github.com/{OWNER_REPO}/releases/download/{tag}/{asset_name}");
-            (tag, asset_url, asset_name)
-        }
-    };
+    )?;
+
+    validate_singbox_version(extract_semver_for_gate(&tag))?;
 
     if is_kernel_download_cancelled() {
         return Err(KERNEL_CANCELLED_ERR.to_string());
@@ -314,5 +439,53 @@ mod tests {
         assert!(err.contains("not a valid sing-box executable"));
         assert_eq!(std::fs::read(&existing).unwrap(), b"existing-working-singbox");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_singbox_kernel_types_and_builds_ref1nd_candidates() {
+        assert_eq!(
+            parse_kernel_type("stable"),
+            Ok(SingBoxKernelType::OfficialStable)
+        );
+        assert_eq!(
+            parse_kernel_type("prerelease"),
+            Ok(SingBoxKernelType::OfficialPrerelease)
+        );
+        assert_eq!(
+            parse_kernel_type("ref1nd-stable"),
+            Ok(SingBoxKernelType::Ref1ndStable)
+        );
+        assert_eq!(
+            parse_kernel_type("ref1nd-prerelease"),
+            Ok(SingBoxKernelType::Ref1ndPrerelease)
+        );
+        assert!(parse_kernel_type("legacy-alias").is_err());
+
+        assert_eq!(
+            build_official_asset_candidates("v1.14.9", "windows", "amd64", "zip"),
+            vec!["sing-box-1.14.9-windows-amd64.zip"]
+        );
+
+        assert_eq!(
+            build_ref1nd_asset_candidates("v1.14.9-reF1nd", "windows", "amd64", true, false),
+            vec![
+                "sing-box-1.14.9-reF1nd-windows-amd64v3.zip",
+                "sing-box-1.14.9-reF1nd-windows-amd64.zip",
+            ]
+        );
+        assert_eq!(
+            build_ref1nd_asset_candidates("v1.14.9-reF1nd", "windows", "amd64", false, false),
+            vec![
+                "sing-box-1.14.9-reF1nd-windows-amd64.zip",
+                "sing-box-1.14.9-reF1nd-windows-amd64v3.zip",
+            ]
+        );
+    }
+
+    #[test]
+    fn extracts_semver_from_ref1nd_tags_for_version_gate() {
+        assert_eq!(extract_semver_for_gate("v1.14.9-reF1nd"), "1.14.9");
+        assert!(validate_singbox_version(extract_semver_for_gate("v1.14.9-reF1nd")).is_ok());
+        assert!(validate_singbox_version(extract_semver_for_gate("v1.13.9-reF1nd")).is_err());
     }
 }

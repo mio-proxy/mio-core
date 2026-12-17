@@ -24,6 +24,7 @@ import type {
   InboundOutboundSummary,
   KernelDownloadProgress,
   KernelInfo,
+  KernelType,
   LogEntry,
   LogLevel,
   LogSource,
@@ -82,6 +83,7 @@ const DEFAULT_BRAND: AppBrandConfig = {
   defaultApiPort: 9091,
   defaultSubscriptionUa: "sing-box miobox",
   minKernelLabel: "1.14.0",
+  kernelTypes: ["stable", "prerelease", "ref1nd-stable", "ref1nd-prerelease"],
   githubUrl: "https://github.com/mio-proxy/miobox",
   subtitleZh: "Mio Proxy · Apple 风格原生桌面客户端",
   subtitleEn: "Native Apple HIG desktop client by Mio Proxy",
@@ -185,9 +187,9 @@ export const windowTaskbarProgress = computed<WindowProgress | null>(() => {
     return {
       state: "normal",
       value: Math.max(0, Math.min(1, p.downloadedBytes / p.totalBytes)),
-    };
+    } satisfies WindowProgress;
   }
-  return { state: "indeterminate" };
+  return { state: "indeterminate" } satisfies WindowProgress;
 });
 
 export const trafficStats = signal<TrafficStats>({
@@ -1895,7 +1897,7 @@ export async function updateKernelLatest(): Promise<void> {
     kernelBusyMessage.set(t("kernelInstalling"));
     const info = await adapter.installLatestKernel(
       paths.root,
-      preferences().kernelChannel,
+      preferences().kernelType,
       preferences().downloadMirror,
     );
     kernelInfo.set(info);

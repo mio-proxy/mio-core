@@ -1,11 +1,16 @@
 use base64::Engine;
+use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const BUILTIN_MIRROR_FALLBACKS: [&str; 2] = ["https://ghfast.top/", "https://gh-proxy.com/"];
+const BUILTIN_MIRROR_FALLBACKS: [&str; 3] = [
+    "https://gh-proxy.com/",
+    "https://gh-proxy.org/",
+    "https://ghfast.top/",
+];
 pub const KERNEL_CANCELLED_ERR: &str = "KERNEL_DOWNLOAD_CANCELLED";
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -150,6 +155,102 @@ fn download_http_agent() -> ureq::Agent {
     config.into()
 }
 
+pub fn strip_known_mirror_prefix(url: &str) -> &str {
+    let trimmed = url.trim();
+    for prefix in BUILTIN_MIRROR_FALLBACKS {
+        if trimmed.len() >= prefix.len()
+            && trimmed[..prefix.len()].eq_ignore_ascii_case(prefix)
+        {
+            return trimmed[prefix.len()..].trim_start_matches('/');
+        }
+    }
+    trimmed
+}
+
+pub fn is_mirror_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    for prefix in BUILTIN_MIRROR_FALLBACKS {
+        if trimmed.len() >= prefix.len()
+            && trimmed[..prefix.len()].eq_ignore_ascii_case(prefix)
+        {
+            return true;
+        }
+    }
+    let rest = trimmed
+        .split_once("://")
+        .map(|(_, after)| after)
+        .unwrap_or(trimmed);
+    let host = rest.split('/').next().unwrap_or(rest).trim();
+    !(host.eq_ignore_ascii_case("github.com")
+        || host.eq_ignore_ascii_case("githubusercontent.com")
+        || host.to_ascii_lowercase().ends_with(".githubusercontent.com"))
+}
+
+pub fn build_mirror_candidate_urls(raw_url: &str, preferred_mirror: Option<&str>) -> Vec<String> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let stripped = strip_known_mirror_prefix(trimmed);
+    let canonical = if stripped.starts_with("http://") || stripped.starts_with("https://") {
+        stripped.to_string()
+    } else if !std::ptr::eq(stripped, trimmed) {
+        format!("https://{stripped}")
+    } else {
+        trimmed.to_string()
+    };
+
+    if !(canonical.starts_with("https://github.com/")
+        || canonical.starts_with("https://objects.githubusercontent.com/")
+        || canonical.starts_with("https://raw.githubusercontent.com/"))
+    {
+        return vec![trimmed.to_string()];
+    }
+
+    let mut out = Vec::with_capacity(BUILTIN_MIRROR_FALLBACKS.len() + 2);
+    let mut push_unique = |cand: String| {
+        if !cand.is_empty()
+            && !out
+                .iter()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(&cand))
+        {
+            out.push(cand);
+        }
+    };
+
+    let custom = preferred_mirror.map(str::trim).unwrap_or("");
+    if !custom.is_empty() {
+        push_unique(apply_mirror_url(&canonical, custom));
+        for fallback in BUILTIN_MIRROR_FALLBACKS {
+            push_unique(apply_mirror_url(&canonical, fallback));
+        }
+        push_unique(canonical);
+    } else {
+        push_unique(canonical.clone());
+        for fallback in BUILTIN_MIRROR_FALLBACKS {
+            push_unique(apply_mirror_url(&canonical, fallback));
+        }
+    }
+    out
+}
+
+fn is_html_content_type<B>(resp: &ureq::http::Response<B>) -> bool {
+    resp.headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_ascii_lowercase().contains("text/html"))
+        .unwrap_or(false)
+}
+
+fn lookup_http_agent(timeout_secs: u64) -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(5)))
+        .timeout_global(Some(Duration::from_secs(timeout_secs)))
+        .http_status_as_error(false)
+        .build();
+    config.into()
+}
+
 pub fn apply_mirror_url(raw_url: &str, mirror_base: &str) -> String {
     let trimmed = mirror_base.trim();
     if trimmed.is_empty() {
@@ -183,116 +284,372 @@ pub fn ensure_executable(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn github_release_asset<F>(
-    owner_repo: &str,
-    user_agent: &str,
-    channel: &str,
-    score_asset: F,
-) -> Result<(String, String, String), String>
-where
-    F: Fn(&str) -> i32,
-{
-    let agent = http_agent(25);
-    let is_prerelease = channel.trim().eq_ignore_ascii_case("prerelease");
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AtomReleaseEntry {
+    pub tag: String,
+    pub title: String,
+    pub is_prerelease: bool,
+}
 
-    if is_prerelease {
-        let url = format!("https://api.github.com/repos/{owner_repo}/releases?per_page=10");
-        if let Ok(mut resp) = agent
-            .get(&url)
-            .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", user_agent)
-            .call()
-            && let Ok(text) = resp.body_mut().read_to_string()
-            && let Ok(serde_json::Value::Array(releases)) = serde_json::from_str(&text)
-        {
-            for rel in releases {
-                if rel.get("draft").and_then(|v| v.as_bool()) == Some(true) {
-                    continue;
-                }
-                if let Some(found) = pick_best_asset(&rel, &score_asset) {
-                    return Ok(found);
-                }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssetProbeOutcome {
+    Available,
+    NotFound,
+    Unreachable,
+}
+
+pub fn is_likely_prerelease_tag(value: &str) -> bool {
+    let lower = value.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    for token in lower.split(|c: char| matches!(c, '.' | '-' | '_' | '/') || c.is_whitespace()) {
+        if matches!(token, "alpha" | "beta" | "preview" | "pre" | "rc") {
+            return true;
+        }
+        for prefix in ["alpha", "beta", "preview", "pre", "rc"] {
+            if let Some(rest) = token.strip_prefix(prefix)
+                && !rest.is_empty()
+                && rest.chars().all(|c| c.is_ascii_digit())
+            {
+                return true;
             }
         }
     }
-
-    let latest_url = format!("https://api.github.com/repos/{owner_repo}/releases/latest");
-    if let Ok(mut resp) = agent
-        .get(&latest_url)
-        .header("Accept", "application/vnd.github+json")
-        .header("User-Agent", user_agent)
-        .call()
-        && let Ok(text) = resp.body_mut().read_to_string()
-        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&text)
-        && let Some(found) = pick_best_asset(&val, &score_asset)
-    {
-        return Ok(found);
-    }
-
-    Err(format!(
-        "Failed finding matching release asset for {owner_repo} ({channel})"
-    ))
+    false
 }
 
-fn pick_best_asset<F>(
-    release: &serde_json::Value,
-    score_asset: &F,
-) -> Option<(String, String, String)>
-where
-    F: Fn(&str) -> i32,
-{
-    let tag = release.get("tag_name").and_then(|v| v.as_str()).unwrap_or("");
-    if tag.is_empty() {
-        return None;
-    }
-    let assets = release.get("assets").and_then(|v| v.as_array())?;
-    let mut best: Option<(i32, String, String, String)> = None;
-    for asset in assets {
-        let name = asset.get("name").and_then(|v| v.as_str()).unwrap_or("");
-        let url = asset
-            .get("browser_download_url")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        if name.is_empty() || url.is_empty() {
-            continue;
-        }
-        let score = score_asset(name);
-        if score <= 0 {
-            continue;
-        }
-        if best.as_ref().is_none_or(|b| score > b.0) {
-            best = Some((score, tag.to_string(), url.to_string(), name.to_string()));
-        }
-    }
-    best.map(|(_, tag, url, name)| (tag, url, name))
+fn decode_xml_entities(input: &str) -> String {
+    input
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
 }
 
-pub fn fetch_github_atom_latest_tag(owner_repo: &str, user_agent: &str) -> Result<String, String> {
-    let agent = http_agent(20);
-    let atom_url = format!("https://github.com/{owner_repo}/releases.atom");
-    let mut resp = agent
-        .get(&atom_url)
-        .header("User-Agent", user_agent)
-        .call()
-        .map_err(|e| format!("Failed fetching releases feed: {e}"))?;
-    let xml = resp
-        .body_mut()
-        .read_to_string()
-        .map_err(|e| format!("Failed reading releases feed: {e}"))?;
+fn percent_decode_tag(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(val) = u8::from_str_radix(hex, 16)
+        {
+            out.push(val);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
 
+fn extract_tag_text(block: &str, tag_name: &str) -> String {
+    let open = format!("<{tag_name}");
+    let close = format!("</{tag_name}>");
+    let Some(open_pos) = block.find(&open) else {
+        return String::new();
+    };
+    let after_open = &block[open_pos + open.len()..];
+    let Some(gt_pos) = after_open.find('>') else {
+        return String::new();
+    };
+    let content_start = &after_open[gt_pos + 1..];
+    let Some(close_pos) = content_start.find(&close) else {
+        return String::new();
+    };
+    decode_xml_entities(content_start[..close_pos].trim())
+}
+
+fn extract_release_tag_from_entry(entry_xml: &str) -> Option<String> {
     let marker = "releases/tag/";
     let mut search_from = 0usize;
-    while let Some(pos) = xml[search_from..].find(marker) {
+    while let Some(pos) = entry_xml[search_from..].find(marker) {
         let start = search_from + pos + marker.len();
-        if let Some(end_rel) = xml[start..].find(['"', '<', '&']) {
-            let candidate = xml[start..start + end_rel].trim();
-            if candidate.starts_with('v') && candidate.contains('.') {
-                return Ok(candidate.to_string());
-            }
+        let tail = &entry_xml[start..];
+        let end_rel = tail
+            .find(|c: char| matches!(c, '"' | '\'' | '<' | '&' | '#' | '?' | '/') || c.is_whitespace())
+            .unwrap_or(tail.len());
+        let raw_tag = tail[..end_rel].trim();
+        if !raw_tag.is_empty() {
+            return Some(percent_decode_tag(raw_tag));
         }
         search_from = start;
     }
-    Err(format!("Could not locate latest release tag for {owner_repo}"))
+    None
+}
+
+pub fn parse_github_releases_atom(xml: &str) -> Vec<AtomReleaseEntry> {
+    if !xml.to_ascii_lowercase().contains("<feed") {
+        return Vec::new();
+    }
+    let mut entries = Vec::new();
+    let mut seen_tags = HashSet::new();
+    let mut cursor = 0usize;
+
+    while let Some(start_rel) = xml[cursor..].find("<entry") {
+        let entry_start = cursor + start_rel;
+        let Some(end_rel) = xml[entry_start..].find("</entry>") else {
+            break;
+        };
+        let entry_end = entry_start + end_rel + "</entry>".len();
+        let entry_xml = &xml[entry_start..entry_end];
+        cursor = entry_end;
+
+        let Some(tag) = extract_release_tag_from_entry(entry_xml) else {
+            continue;
+        };
+        if !seen_tags.insert(tag.to_ascii_lowercase()) {
+            continue;
+        }
+        let raw_title = extract_tag_text(entry_xml, "title");
+        let title = if raw_title.is_empty() {
+            tag.clone()
+        } else {
+            raw_title
+        };
+        let is_prerelease = is_likely_prerelease_tag(&tag) || is_likely_prerelease_tag(&title);
+        entries.push(AtomReleaseEntry {
+            tag,
+            title,
+            is_prerelease,
+        });
+    }
+
+    entries
+}
+
+pub fn fetch_github_releases_atom_page(
+    owner_repo: &str,
+    after_tag: Option<&str>,
+    user_agent: &str,
+    preferred_mirror: Option<&str>,
+) -> Result<Vec<AtomReleaseEntry>, String> {
+    let base = format!("https://github.com/{owner_repo}/releases.atom");
+    let page_url = match after_tag {
+        Some(tag) if !tag.trim().is_empty() => format!("{base}?after={}", tag.trim()),
+        _ => base,
+    };
+
+    let agent = lookup_http_agent(10);
+    let mut last_err = String::new();
+    for candidate in build_mirror_candidate_urls(&page_url, preferred_mirror) {
+        if is_kernel_download_cancelled() {
+            return Err(KERNEL_CANCELLED_ERR.to_string());
+        }
+        match agent
+            .get(&candidate)
+            .header("User-Agent", user_agent)
+            .header("Accept", "application/atom+xml, application/xml")
+            .call()
+        {
+            Ok(mut resp) => {
+                let status = resp.status().as_u16();
+                if !(200..300).contains(&status) || is_html_content_type(&resp) {
+                    last_err = format!("HTTP {status} from {}", download_source_label(&candidate));
+                    continue;
+                }
+                if let Ok(xml) = resp.body_mut().read_to_string() {
+                    let parsed = parse_github_releases_atom(&xml);
+                    if xml.to_ascii_lowercase().contains("<feed") {
+                        return Ok(parsed);
+                    }
+                }
+                last_err = format!("Invalid Atom feed from {}", download_source_label(&candidate));
+            }
+            Err(e) => {
+                last_err = format!("{e}");
+            }
+        }
+    }
+
+    Err(if last_err.is_empty() {
+        format!("Failed fetching releases feed for {owner_repo}")
+    } else {
+        format!("Failed fetching releases feed for {owner_repo}: {last_err}")
+    })
+}
+
+pub fn fetch_github_text_with_mirror(
+    raw_url: &str,
+    user_agent: &str,
+    preferred_mirror: Option<&str>,
+) -> Result<String, String> {
+    let agent = lookup_http_agent(10);
+    let mut last_err = String::new();
+    for candidate in build_mirror_candidate_urls(raw_url, preferred_mirror) {
+        if is_kernel_download_cancelled() {
+            return Err(KERNEL_CANCELLED_ERR.to_string());
+        }
+        match agent.get(&candidate).header("User-Agent", user_agent).call() {
+            Ok(mut resp) => {
+                let status = resp.status().as_u16();
+                if !(200..300).contains(&status) || is_html_content_type(&resp) {
+                    last_err = format!("HTTP {status}");
+                    continue;
+                }
+                if let Ok(text) = resp.body_mut().read_to_string() {
+                    let trimmed = text.trim().to_string();
+                    if !trimmed.is_empty() {
+                        return Ok(trimmed);
+                    }
+                }
+            }
+            Err(e) => last_err = format!("{e}"),
+        }
+    }
+    Err(if last_err.is_empty() {
+        format!("Failed fetching {raw_url}")
+    } else {
+        last_err
+    })
+}
+
+pub fn probe_github_asset_url(
+    asset_url: &str,
+    user_agent: &str,
+    preferred_mirror: Option<&str>,
+) -> AssetProbeOutcome {
+    let agent = lookup_http_agent(8);
+    let mut saw_not_found = false;
+
+    for candidate in build_mirror_candidate_urls(asset_url, preferred_mirror) {
+        if is_kernel_download_cancelled() {
+            return AssetProbeOutcome::Unreachable;
+        }
+        let head_res = agent.head(&candidate).header("User-Agent", user_agent).call();
+        let resp_opt = match head_res {
+            Ok(resp) if matches!(resp.status().as_u16(), 403 | 405 | 501) => agent
+                .get(&candidate)
+                .header("User-Agent", user_agent)
+                .header("Range", "bytes=0-0")
+                .call()
+                .ok(),
+            Ok(resp) => Some(resp),
+            Err(_) => None,
+        };
+
+        let Some(resp) = resp_opt else {
+            continue;
+        };
+        let status = resp.status().as_u16();
+        if (200..300).contains(&status) {
+            if is_html_content_type(&resp) {
+                continue;
+            }
+            return AssetProbeOutcome::Available;
+        }
+        if status == 404 {
+            saw_not_found = true;
+            if !is_mirror_url(&candidate) || resp.headers().contains_key("x-github-request-id") {
+                return AssetProbeOutcome::NotFound;
+            }
+        }
+    }
+
+    if saw_not_found {
+        AssetProbeOutcome::NotFound
+    } else {
+        AssetProbeOutcome::Unreachable
+    }
+}
+
+pub fn resolve_latest_github_release_asset<F>(
+    owner_repo: &str,
+    want_prerelease: bool,
+    user_agent: &str,
+    preferred_mirror: Option<&str>,
+    max_pages: usize,
+    mut build_candidates: F,
+) -> Result<(String, String, String), String>
+where
+    F: FnMut(&str) -> Vec<String>,
+{
+    let pages = max_pages.max(1);
+    let mut seen_tags = HashSet::new();
+    let mut after_tag: Option<String> = None;
+    let mut last_feed_err: Option<String> = None;
+    let mut saw_unreachable = false;
+
+    for _page in 0..pages {
+        if is_kernel_download_cancelled() {
+            return Err(KERNEL_CANCELLED_ERR.to_string());
+        }
+
+        let entries = match fetch_github_releases_atom_page(
+            owner_repo,
+            after_tag.as_deref(),
+            user_agent,
+            preferred_mirror,
+        ) {
+            Ok(list) => list,
+            Err(err) => {
+                if err.contains(KERNEL_CANCELLED_ERR) {
+                    return Err(err);
+                }
+                last_feed_err = Some(err);
+                break;
+            }
+        };
+
+        let mut added_any = false;
+        for entry in entries {
+            if !seen_tags.insert(entry.tag.to_ascii_lowercase()) {
+                continue;
+            }
+            added_any = true;
+            after_tag = Some(entry.tag.clone());
+
+            if entry.is_prerelease != want_prerelease {
+                continue;
+            }
+
+            let candidates = build_candidates(&entry.tag);
+            for asset_name in candidates {
+                if is_kernel_download_cancelled() {
+                    return Err(KERNEL_CANCELLED_ERR.to_string());
+                }
+                let asset_url = format!(
+                    "https://github.com/{owner_repo}/releases/download/{}/{asset_name}",
+                    entry.tag
+                );
+                match probe_github_asset_url(&asset_url, user_agent, preferred_mirror) {
+                    AssetProbeOutcome::Available => {
+                        return Ok((entry.tag, asset_url, asset_name));
+                    }
+                    AssetProbeOutcome::NotFound => {}
+                    AssetProbeOutcome::Unreachable => {
+                        saw_unreachable = true;
+                    }
+                }
+            }
+        }
+
+        if !added_any || after_tag.is_none() {
+            break;
+        }
+    }
+
+    if is_kernel_download_cancelled() {
+        return Err(KERNEL_CANCELLED_ERR.to_string());
+    }
+    if let Some(err) = last_feed_err {
+        return Err(err);
+    }
+    if saw_unreachable {
+        return Err(format!(
+            "Kernel release assets for {owner_repo} are unreachable across GitHub and mirrors"
+        ));
+    }
+    Err(format!(
+        "No downloadable release asset found for {owner_repo} ({})",
+        if want_prerelease { "prerelease" } else { "stable" }
+    ))
 }
 
 pub fn download_with_mirror(
@@ -301,18 +658,7 @@ pub fn download_with_mirror(
     preferred_mirror: Option<&str>,
 ) -> Result<Vec<u8>, String> {
     let agent = download_http_agent();
-    let mut candidates: Vec<String> = Vec::new();
-    let custom = preferred_mirror.map(str::trim).unwrap_or("");
-
-    if !custom.is_empty() {
-        candidates.push(apply_mirror_url(asset_url, custom));
-        candidates.push(asset_url.to_string());
-    } else {
-        candidates.push(asset_url.to_string());
-        for prefix in BUILTIN_MIRROR_FALLBACKS {
-            candidates.push(apply_mirror_url(asset_url, prefix));
-        }
-    }
+    let candidates = build_mirror_candidate_urls(asset_url, preferred_mirror);
 
     let total_attempts = u32::try_from(candidates.len()).unwrap_or(1);
     let mut last_err = String::new();
@@ -337,6 +683,10 @@ pub fn download_with_mirror(
 
         match agent.get(&url).header("User-Agent", user_agent).call() {
             Ok(mut resp) => {
+                if is_html_content_type(&resp) {
+                    last_err = "Unexpected HTML response from download source".to_string();
+                    continue;
+                }
                 let total_bytes = resp
                     .headers()
                     .get("content-length")
@@ -760,111 +1110,6 @@ pub fn remove_managed_kernel_and_sidecars(
     Ok(())
 }
 
-pub fn extract_zip_binary(
-    archive_bytes: &[u8],
-    target_names: &[&str],
-    dest_path: &Path,
-) -> Result<(), String> {
-    let cursor = std::io::Cursor::new(archive_bytes);
-    let mut archive =
-        zip::ZipArchive::new(cursor).map_err(|e| format!("Invalid zip archive: {e}"))?;
-
-    for i in 0..archive.len() {
-        let mut entry = archive
-            .by_index(i)
-            .map_err(|e| format!("Zip read error: {e}"))?;
-        if entry.is_dir() {
-            continue;
-        }
-        let name = Path::new(entry.name())
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("");
-        if is_matching_binary_name(name, target_names) {
-            write_reader_atomic(&mut entry, dest_path)?;
-            return Ok(());
-        }
-    }
-
-    Err(format!(
-        "{} not found inside zip archive",
-        target_names.first().copied().unwrap_or("binary")
-    ))
-}
-
-pub fn extract_targz_binary(
-    archive_bytes: &[u8],
-    target_names: &[&str],
-    dest_path: &Path,
-) -> Result<(), String> {
-    let gz = flate2::read::GzDecoder::new(std::io::Cursor::new(archive_bytes));
-    let mut archive = tar::Archive::new(gz);
-    let entries = archive
-        .entries()
-        .map_err(|e| format!("Tar read error: {e}"))?;
-
-    for entry_res in entries {
-        let mut entry = entry_res.map_err(|e| format!("Tar entry error: {e}"))?;
-        let path = entry
-            .path()
-            .map_err(|e| format!("Tar path error: {e}"))?;
-        let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-        if target_names.iter().any(|cand| file_name == *cand) {
-            write_reader_atomic(&mut entry, dest_path)?;
-            return Ok(());
-        }
-    }
-
-    Err(format!(
-        "{} not found inside tar.gz archive",
-        target_names.first().copied().unwrap_or("binary")
-    ))
-}
-
-pub fn extract_single_gz_binary(archive_bytes: &[u8], dest_path: &Path) -> Result<(), String> {
-    let mut gz = flate2::read::GzDecoder::new(std::io::Cursor::new(archive_bytes));
-    write_reader_atomic(&mut gz, dest_path)
-}
-
-pub fn install_archive_or_binary_bytes(
-    bytes: &[u8],
-    hint_name: &str,
-    target_names: &[&str],
-    dest_path: &Path,
-) -> Result<(), String> {
-    let lower = hint_name.to_ascii_lowercase();
-    if lower.ends_with(".zip") {
-        extract_zip_binary(bytes, target_names, dest_path)
-    } else if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
-        extract_targz_binary(bytes, target_names, dest_path)
-    } else if lower.ends_with(".gz") {
-        extract_single_gz_binary(bytes, dest_path)
-    } else {
-        let mut reader = std::io::Cursor::new(bytes);
-        write_reader_atomic(&mut reader, dest_path)
-    }
-}
-
-fn write_reader_atomic(reader: &mut impl Read, dest_path: &Path) -> Result<(), String> {
-    if let Some(parent) = dest_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("Failed creating bin dir: {e}"))?;
-    }
-    let tmp_dest = dest_path.with_extension("tmp");
-    {
-        let mut out = std::fs::File::create(&tmp_dest)
-            .map_err(|e| format!("Failed creating binary file: {e}"))?;
-        std::io::copy(reader, &mut out)
-            .map_err(|e| format!("Failed writing extracted binary: {e}"))?;
-    }
-    ensure_executable(&tmp_dest)?;
-    if dest_path.exists() {
-        let _ = std::fs::remove_file(dest_path);
-    }
-    std::fs::rename(&tmp_dest, dest_path)
-        .map_err(|e| format!("Failed replacing managed binary: {e}"))?;
-    Ok(())
-}
-
 pub fn write_binary_chunk(file_path: &str, base64_data: &str, append: bool) -> Result<(), String> {
     use std::io::Write;
     let bytes = base64::engine::general_purpose::STANDARD
@@ -1089,5 +1334,62 @@ mod tests {
         assert!(!dir.join(sidecar_name).exists());
         assert!(dir.join("keep.txt").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn builds_mirror_candidate_urls_for_direct_preset_and_custom() {
+        let raw = "https://github.com/SagerNet/sing-box/releases.atom";
+
+        let direct = build_mirror_candidate_urls(raw, None);
+        assert_eq!(direct[0], raw);
+        assert_eq!(direct[1], format!("https://gh-proxy.com/{raw}"));
+        assert_eq!(direct[2], format!("https://gh-proxy.org/{raw}"));
+        assert_eq!(direct[3], format!("https://ghfast.top/{raw}"));
+
+        let preset = build_mirror_candidate_urls(raw, Some("https://gh-proxy.com/"));
+        assert_eq!(preset[0], format!("https://gh-proxy.com/{raw}"));
+        assert_eq!(preset.last().unwrap(), raw);
+        assert_eq!(preset.len(), 4);
+
+        let custom = build_mirror_candidate_urls(raw, Some("https://mirror.example.com/"));
+        assert_eq!(custom[0], format!("https://mirror.example.com/{raw}"));
+        assert_eq!(custom.last().unwrap(), raw);
+        assert_eq!(custom.len(), 5);
+    }
+
+    #[test]
+    fn classifies_prerelease_tags_accurately() {
+        assert!(!is_likely_prerelease_tag("v1.14.9"));
+        assert!(!is_likely_prerelease_tag("v1.14.9-reF1nd"));
+        assert!(is_likely_prerelease_tag("v1.15.0-beta.1"));
+        assert!(is_likely_prerelease_tag("v1.15.0-rc2"));
+        assert!(is_likely_prerelease_tag("Prerelease-Alpha"));
+        assert!(is_likely_prerelease_tag("v1.15.0-alpha.1-reF1nd"));
+    }
+
+    #[test]
+    fn parses_github_releases_atom_feed_entries() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Release notes from sing-box</title>
+  <entry>
+    <id>tag:github.com,2008:Repository/1/v1.15.0-beta.1</id>
+    <link rel="alternate" type="text/html" href="https://github.com/SagerNet/sing-box/releases/tag/v1.15.0-beta.1"/>
+    <title>1.15.0-beta.1</title>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1/v1.14.9</id>
+    <link rel="alternate" type="text/html" href="https://github.com/SagerNet/sing-box/releases/tag/v1.14.9"/>
+    <title>1.14.9 &amp; fixes</title>
+  </entry>
+</feed>"#;
+
+        let parsed = parse_github_releases_atom(xml);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].tag, "v1.15.0-beta.1");
+        assert!(parsed[0].is_prerelease);
+        assert_eq!(parsed[1].tag, "v1.14.9");
+        assert_eq!(parsed[1].title, "1.14.9 & fixes");
+        assert!(!parsed[1].is_prerelease);
     }
 }

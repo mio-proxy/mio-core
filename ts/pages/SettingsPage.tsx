@@ -51,7 +51,7 @@ import {
   updateKernelLatest,
   updatePreferences,
 } from "../store";
-import type { KernelChannel, KernelDownloadProgress, LanguageCode, ThemeMode, WindowBackdropMode } from "../types";
+import type { KernelDownloadProgress, KernelType, LanguageCode, ThemeMode, WindowBackdropMode } from "../types";
 
 function formatKernelPhaseLabel(p: KernelDownloadProgress): string {
   switch (p.phase) {
@@ -107,10 +107,27 @@ export function SettingsPage() {
   const customMirrorDraft = signal(prefs().downloadMirror || "");
   const uaDraft = signal(prefs().subscriptionUserAgent || brand.defaultSubscriptionUa);
 
+  const kernelTypeItems = () => {
+    const labelFor = (kind: KernelType): string => {
+      switch (kind) {
+        case "prerelease":
+          return t("kernelTypePrerelease");
+        case "ref1nd-stable":
+          return t("kernelTypeRef1ndStable");
+        case "ref1nd-prerelease":
+          return t("kernelTypeRef1ndPrerelease");
+        default:
+          return t("kernelTypeStable");
+      }
+    };
+    return brand.kernelTypes.map((kind) => ({ value: kind, title: labelFor(kind) }));
+  };
+
   const mirrorPresetItems = () => [
     { value: "", title: t("kernelMirrorDirect") },
-    { value: "https://ghfast.top/", title: "ghfast.top" },
     { value: "https://gh-proxy.com/", title: "gh-proxy.com" },
+    { value: "https://gh-proxy.org/", title: "gh-proxy.org" },
+    { value: "https://ghfast.top/", title: "ghfast.top" },
     { value: CUSTOM_MIRROR_SENTINEL, title: "Custom / 自定义" },
   ];
 
@@ -255,21 +272,18 @@ export function SettingsPage() {
             );
           })()}
 
-          {/* P1-4: Release Channel + Download Mirror */}
+          {/* P1-4: Kernel Type + Download Mirror */}
           <View class="flex-row items-center justify-between gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
             <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
-              {t("kernelChannel")}
+              {t("kernelType")}
             </Text>
-            <AppleSegmented<KernelChannel>
-              size="sm"
-              class="w-[196px]"
+            <AppleSelect
+              class="w-[180px]"
               disabled={busy()}
-              value={prefs().kernelChannel ?? "stable"}
-              options={[
-                { value: "stable", label: t("kernelChannelStable") },
-                { value: "prerelease", label: t("kernelChannelPrerelease") },
-              ]}
-              onChange={(kernelChannel) => void updatePreferences({ kernelChannel })}
+              value={prefs().kernelType}
+              items={kernelTypeItems()}
+              accessibilityLabel={t("kernelType")}
+              onChange={(val) => void updatePreferences({ kernelType: val as KernelType })}
             />
           </View>
 
@@ -286,7 +300,7 @@ export function SettingsPage() {
                 accessibilityLabel={t("kernelMirror")}
                 onChange={(val) => {
                   if (val === CUSTOM_MIRROR_SENTINEL) {
-                    const next = customMirrorDraft().trim() || "https://ghfast.top/";
+                    const next = customMirrorDraft().trim() || "https://gh-proxy.com/";
                     customMirrorDraft.set(next);
                     void updatePreferences({ downloadMirror: next });
                   } else {

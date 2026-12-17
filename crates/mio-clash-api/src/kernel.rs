@@ -1,8 +1,8 @@
 use mio_os::archive::{
     KERNEL_CANCELLED_ERR, KernelProgressGuard, begin_kernel_progress, copy_adjacent_sidecars,
-    create_staging_dir, download_with_mirror, extract_to_staging, fetch_github_atom_latest_tag,
-    github_release_asset, is_archive_file_name, is_kernel_download_cancelled,
-    remove_managed_kernel_and_sidecars, set_kernel_progress_phase, swap_staged_kernel,
+    create_staging_dir, download_with_mirror, extract_to_staging, fetch_github_text_with_mirror,
+    is_archive_file_name, is_kernel_download_cancelled, remove_managed_kernel_and_sidecars,
+    resolve_latest_github_release_asset, set_kernel_progress_phase, swap_staged_kernel,
 };
 use mio_os::process::{ConfigCheckResult, KernelInfo, cmd_no_window, find_in_path};
 use std::path::{Path, PathBuf};
@@ -214,55 +214,75 @@ fn install_bytes_staged(
     })
 }
 
+fn build_mihomo_asset_candidates_for_version(
+    version_token: &str,
+    os: &str,
+    arch: &str,
+    ext: &str,
+) -> Vec<String> {
+    let ver = version_token.trim();
+    match (os, arch) {
+        ("windows", "amd64") => vec![
+            format!("mihomo-windows-amd64-{ver}.zip"),
+            format!("mihomo-windows-amd64-compatible-{ver}.zip"),
+            format!("mihomo-windows-amd64-v1-{ver}.zip"),
+        ],
+        ("darwin", "amd64") => vec![
+            format!("mihomo-darwin-amd64-{ver}.gz"),
+            format!("mihomo-darwin-amd64-compatible-{ver}.gz"),
+        ],
+        ("linux", "amd64") => vec![
+            format!("mihomo-linux-amd64-{ver}.gz"),
+            format!("mihomo-linux-amd64-compatible-{ver}.gz"),
+            format!("mihomo-linux-amd64-v1-{ver}.gz"),
+        ],
+        _ => vec![format!("mihomo-{os}-{arch}-{ver}{ext}")],
+    }
+}
+
+fn resolve_mihomo_candidates_for_tag(
+    tag: &str,
+    os: &str,
+    arch: &str,
+    ext: &str,
+    mirror: Option<&str>,
+) -> Vec<String> {
+    let version_token = if tag.to_ascii_lowercase().starts_with("prerelease") {
+        let ver_url = format!("https://github.com/{OWNER_REPO}/releases/download/{tag}/version.txt");
+        fetch_github_text_with_mirror(&ver_url, "MioCat", mirror)
+            .ok()
+            .and_then(|txt| txt.lines().next().map(|l| l.trim().to_string()))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| tag.to_string())
+    } else {
+        tag.to_string()
+    };
+    build_mihomo_asset_candidates_for_version(&version_token, os, arch, ext)
+}
+
 pub fn install_latest_kernel(
     data_dir: &str,
-    channel: &str,
+    kernel_type: &str,
     mirror: Option<&str>,
 ) -> Result<KernelInfo, String> {
     let _progress_guard = KernelProgressGuard;
     begin_kernel_progress("checking");
 
     let (os, arch, ext) = target_os_arch_ext();
-    let platform_prefix = format!("mihomo-{os}-{arch}-");
-
-    let (tag, asset_url, asset_name) = match github_release_asset(
-        OWNER_REPO,
-        "MioCat",
-        channel,
-        |name| {
-            let lower = name.to_ascii_lowercase();
-            if !lower.starts_with(&platform_prefix) || !lower.ends_with(ext) {
-                return 0;
-            }
-            if lower.contains("v1") || lower.contains("v2") || lower.contains("v3") {
-                return 30;
-            }
-            if lower.contains("compatible") {
-                return 80;
-            }
-            if lower.contains("go120") || lower.contains("go121") {
-                return 40;
-            }
-            100
-        },
-    ) {
-        Ok(found) => found,
-        Err(_) => {
-            if is_kernel_download_cancelled() {
-                return Err(KERNEL_CANCELLED_ERR.to_string());
-            }
-            let tag = fetch_github_atom_latest_tag(OWNER_REPO, "MioCat")?;
-            let compat = if os == "windows" && arch == "amd64" {
-                "compatible-"
-            } else {
-                ""
-            };
-            let asset_name = format!("mihomo-{os}-{arch}-{compat}{tag}{ext}");
-            let asset_url =
-                format!("https://github.com/{OWNER_REPO}/releases/download/{tag}/{asset_name}");
-            (tag, asset_url, asset_name)
-        }
+    let want_prerelease = match kernel_type {
+        "stable" => false,
+        "prerelease" => true,
+        other => return Err(format!("Unsupported mihomo kernel type: {other}")),
     };
+
+    let (tag, asset_url, asset_name) = resolve_latest_github_release_asset(
+        OWNER_REPO,
+        want_prerelease,
+        "MioCat",
+        mirror,
+        4,
+        |tag| resolve_mihomo_candidates_for_tag(tag, os, arch, ext, mirror),
+    )?;
 
     if is_kernel_download_cancelled() {
         return Err(KERNEL_CANCELLED_ERR.to_string());
@@ -351,5 +371,21 @@ mod tests {
         assert!(err.contains("not a valid mihomo executable"));
         assert_eq!(std::fs::read(&existing).unwrap(), b"existing-working-mihomo");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn builds_mihomo_asset_candidates_for_windows_and_unix() {
+        assert_eq!(
+            build_mihomo_asset_candidates_for_version("v1.19.21", "windows", "amd64", ".zip"),
+            vec![
+                "mihomo-windows-amd64-v1.19.21.zip",
+                "mihomo-windows-amd64-compatible-v1.19.21.zip",
+                "mihomo-windows-amd64-v1-v1.19.21.zip",
+            ]
+        );
+        assert_eq!(
+            build_mihomo_asset_candidates_for_version("alpha-148bb6b", "linux", "arm64", ".gz"),
+            vec!["mihomo-linux-arm64-alpha-148bb6b.gz"]
+        );
     }
 }

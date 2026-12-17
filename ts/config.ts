@@ -8,8 +8,9 @@ import type {
 
 export const DOWNLOAD_MIRROR_OPTIONS = [
   { value: "", labelKey: "kernelMirrorDirect" as const },
-  { value: "https://ghfast.top/", label: "ghfast.top" },
   { value: "https://gh-proxy.com/", label: "gh-proxy.com" },
+  { value: "https://gh-proxy.org/", label: "gh-proxy.org" },
+  { value: "https://ghfast.top/", label: "ghfast.top" },
 ] as const;
 
 export const VALID_LOG_LEVELS = new Set<LogLevel>([
@@ -59,7 +60,7 @@ export function buildDefaultPreferences(brand: AppBrandConfig): AppPreferences {
     autoDisconnectOnSwitch: false,
     useProxyForRemoteUpdates: false,
     selectedProfileId: null,
-    kernelChannel: "stable",
+    kernelType: "stable",
     downloadMirror: "",
     subscriptionUserAgent: brand.defaultSubscriptionUa,
     autoCheckAppUpdate: true,

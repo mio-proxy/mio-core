@@ -8,7 +8,7 @@ export type ServiceStatus = "stopped" | "starting" | "running" | "restarting" | 
 export type LogLevel = "trace" | "debug" | "info" | "warn" | "error" | "fatal" | "panic";
 export type LogSource = "core" | "app";
 export type LogSourceFilter = "all" | "core" | "app";
-export type KernelChannel = "stable" | "prerelease";
+export type KernelType = "stable" | "prerelease" | "ref1nd-stable" | "ref1nd-prerelease";
 export type OutboundMode = string;
 export type ProxyScope = "local" | "lan";
 export type ConnectionFilter = "all" | "active" | "closed";
@@ -33,7 +33,7 @@ export interface AppPreferences {
   autoDisconnectOnSwitch: boolean;
   useProxyForRemoteUpdates: boolean;
   selectedProfileId: string | null;
-  kernelChannel: KernelChannel;
+  kernelType: KernelType;
   downloadMirror: string;
   subscriptionUserAgent: string;
   autoCheckAppUpdate: boolean;
@@ -247,6 +247,7 @@ export interface AppBrandConfig {
   defaultApiPort: number;
   defaultSubscriptionUa: string;
   minKernelLabel?: string;
+  kernelTypes: KernelType[];
   githubUrl: string;
   subtitleZh: string;
   subtitleEn: string;
@@ -303,7 +304,7 @@ export interface ProxyCoreAdapter {
 
   detectKernel(dataDir: string): Promise<KernelInfo>;
   checkConfig(binPath: string, dataDir: string, content: string): Promise<{ ok: boolean; message: string }>;
-  installLatestKernel(dataDir: string, channel: KernelChannel, mirror: string): Promise<KernelInfo>;
+  installLatestKernel(dataDir: string, kernelType: KernelType, mirror: string): Promise<KernelInfo>;
   installCustomKernelPath(dataDir: string, sourcePath: string): Promise<KernelInfo>;
   writeBinaryChunk(filePath: string, base64Data: string, append: boolean): Promise<void>;
   installCustomKernelStaged(dataDir: string, stagedPath: string, originalName: string): Promise<KernelInfo>;
