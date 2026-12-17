@@ -46,7 +46,8 @@ export function ConnectionsPage() {
       const rule = (c.rule || "").toLowerCase();
       const chain = c.chains.join(" ").toLowerCase();
       const proc = (c.metadata.processPath || "").toLowerCase();
-      return host.includes(q) || rule.includes(q) || chain.includes(q) || proc.includes(q);
+      const proto = (c.metadata.protocol || c.metadata.dnsMode || "").toLowerCase();
+      return host.includes(q) || rule.includes(q) || chain.includes(q) || proc.includes(q) || proto.includes(q);
     });
   });
 
@@ -227,6 +228,7 @@ export function ConnectionsPage() {
                       {detailRow(t("connDetailAddress"), `${c.metadata.destinationIP}:${c.metadata.destinationPort}`)}
                       {detailRow(t("connDetailSource"), `${c.metadata.sourceIP}:${c.metadata.sourcePort}`)}
                       {detailRow(t("connDetailInbound"), `${c.metadata.type} (${c.metadata.network})`)}
+                      {detailRow(t("connDetailProtocol"), c.metadata.protocol || c.metadata.dnsMode || "—")}
                       {detailRow(t("connDetailRule"), c.rulePayload ? `${c.rule} (${c.rulePayload})` : c.rule)}
                       {detailRow(t("connDetailChain"), c.chains.join(" → "))}
                       {detailRow(t("connDetailProcess"), c.metadata.processPath)}

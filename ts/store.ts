@@ -15,7 +15,15 @@ import {
 } from "./config";
 import { DEFAULT_CONNECTIVITY_TARGETS, probeAllTargets } from "./connectivity";
 import { translate, type TranslationKey } from "./i18n";
-import { runNativeUpdaterPrompt } from "./updater";
+import {
+  checkAppUpdateWithMirrors,
+  downloadAppUpdate,
+  installAppUpdateAndRestart,
+  installAppUpdateOnQuit,
+  type AppUpdate,
+  type AppUpdateStatus,
+  type UpdateProgress,
+} from "./updater";
 import type {
   AppBrandConfig,
   AppPreferences,
@@ -24,6 +32,7 @@ import type {
   ConnectivityResult,
   CopyShellFormat,
   CoreCapabilities,
+  DataDirInfo,
   InboundOutboundSummary,
   KernelDownloadProgress,
   KernelInfo,
@@ -46,6 +55,7 @@ import type {
   TerminalShell,
   ToastItem,
   TrafficStats,
+  UwpLoopbackStatus,
 } from "./types";
 
 const HISTORY_LEN = 48;
@@ -133,7 +143,7 @@ export interface AppPaths {
   profilesIndexFile: string;
 }
 
-export function getAppPaths(): AppPaths {
+function resolveDefaultDataRoot(): string {
   let root = process.dataDir ?? "";
   if (!root) {
     const slug = activeBrand.appSlug || "miobox";
@@ -146,6 +156,26 @@ export function getAppPaths(): AppPaths {
       root = path.join(os.homedir(), ".config", slug);
     }
   }
+  return root;
+}
+
+export function getAppPaths(): AppPaths {
+  const defaultRoot = resolveDefaultDataRoot();
+  let root = dataDirInfo().activeDir;
+  if (!root) {
+    if (activeAdapter?.getDataDirInfo) {
+      const info = activeAdapter.getDataDirInfo(defaultRoot);
+      if (info && typeof (info as Promise<DataDirInfo>).then !== "function") {
+        const syncInfo = info as DataDirInfo;
+        dataDirInfo.set(syncInfo);
+        root = syncInfo.activeDir || defaultRoot;
+      } else {
+        root = defaultRoot;
+      }
+    } else {
+      root = defaultRoot;
+    }
+  }
   return {
     root,
     profilesDir: path.join(root, "profiles"),
@@ -155,12 +185,44 @@ export function getAppPaths(): AppPaths {
   };
 }
 
+async function ensureDir(dirPath: string): Promise<void> {
+  if (dataDirInfo().isPortable && activeAdapter?.ensureDataDir) {
+    await activeAdapter.ensureDataDir(dirPath);
+    return;
+  }
+  await fs.mkdir(dirPath, { recursive: true });
+}
+
+async function readTextFile(filePath: string): Promise<string | null> {
+  if (dataDirInfo().isPortable && activeAdapter?.readDataFile) {
+    return await activeAdapter.readDataFile(filePath);
+  }
+  if (!(await fs.exists(filePath))) return null;
+  return await fs.readFile(filePath, "utf8");
+}
+
+async function writeTextFile(filePath: string, content: string): Promise<void> {
+  if (dataDirInfo().isPortable && activeAdapter?.writeDataFile) {
+    await activeAdapter.writeDataFile(filePath, content);
+    return;
+  }
+  await fs.writeFile(filePath, content);
+}
+
+async function removeFile(filePath: string): Promise<void> {
+  if (dataDirInfo().isPortable && activeAdapter?.removeDataFile) {
+    await activeAdapter.removeDataFile(filePath);
+    return;
+  }
+  await fs.unlink(filePath);
+}
+
 export async function ensureAppDirs(): Promise<AppPaths> {
   const p = getAppPaths();
   try {
-    await fs.mkdir(p.root, { recursive: true });
-    await fs.mkdir(p.profilesDir, { recursive: true });
-    await fs.mkdir(p.binDir, { recursive: true });
+    await ensureDir(p.root);
+    await ensureDir(p.profilesDir);
+    await ensureDir(p.binDir);
   } catch {
     // Headless test runs may run without filesystem permissions
   }
@@ -173,6 +235,25 @@ export const settingsActiveTab = signal<SettingsCategory>("kernel");
 export const windowVisible = signal<boolean>(true);
 export const serviceStatus = signal<ServiceStatus>("stopped");
 export const uptimeSeconds = signal<number>(0);
+
+export const dataDirInfo = signal<DataDirInfo>({
+  activeDir: "",
+  defaultDir: "",
+  portableDir: "",
+  isPortable: false,
+  canTogglePortable: false,
+});
+export const appUpdateStatus = signal<AppUpdateStatus>("idle");
+export const availableAppUpdate = signal<AppUpdate | null>(null);
+export const appUpdateProgress = signal<UpdateProgress | null>(null);
+export const appUpdateSource = signal<string>("");
+export const appUpdateError = signal<string>("");
+export const uwpLoopbackStatus = signal<UwpLoopbackStatus>({
+  supported: false,
+  exemptCount: 0,
+  totalCount: 0,
+});
+export const uwpLoopbackBusy = signal<boolean>(false);
 
 export const preferences = signal<AppPreferences>(buildDefaultPreferences(DEFAULT_BRAND));
 export const profiles = signal<ProfileItem[]>([]);
@@ -462,6 +543,7 @@ function pollOnce(): void {
                 destinationPort: String(c.metadata?.destinationPort ?? ""),
                 host: c.metadata?.host ?? "",
                 dnsMode: c.metadata?.dnsMode ?? "",
+                protocol: c.metadata?.protocol ?? c.metadata?.dnsMode ?? "",
                 processPath: c.metadata?.processPath ?? "",
               },
             })),
@@ -526,12 +608,12 @@ export function onWindowVisibilityChanged(visible: boolean): void {
 
 async function persistPreferences(): Promise<void> {
   const paths = await ensureAppDirs();
-  await fs.writeFile(paths.preferencesFile, JSON.stringify(preferences(), null, 2)).catch(() => undefined);
+  await writeTextFile(paths.preferencesFile, JSON.stringify(preferences(), null, 2)).catch(() => undefined);
 }
 
 async function persistProfilesIndex(): Promise<void> {
   const paths = await ensureAppDirs();
-  await fs.writeFile(paths.profilesIndexFile, JSON.stringify(profiles(), null, 2)).catch(() => undefined);
+  await writeTextFile(paths.profilesIndexFile, JSON.stringify(profiles(), null, 2)).catch(() => undefined);
 }
 
 export async function readProfileContent(profile: ProfileItem | null): Promise<string> {
@@ -540,8 +622,8 @@ export async function readProfileContent(profile: ProfileItem | null): Promise<s
   try {
     const paths = await ensureAppDirs();
     const fullPath = path.join(paths.profilesDir, profile.fileName);
-    if (!(await fs.exists(fullPath))) return sample;
-    return await fs.readFile(fullPath, "utf8");
+    const content = await readTextFile(fullPath);
+    return content !== null ? content : sample;
   } catch {
     return sample;
   }
@@ -567,6 +649,14 @@ export async function initializeApp(): Promise<void> {
   initialized = true;
 
   const adapter = requireAdapter();
+  if (adapter.getDataDirInfo) {
+    try {
+      const info = await adapter.getDataDirInfo(resolveDefaultDataRoot());
+      dataDirInfo.set(info);
+    } catch {
+      // Ignore probe error in mock test runs
+    }
+  }
   const paths = await ensureAppDirs();
   adapter.setCrashLogDir?.(paths.root);
   const defaults = buildDefaultPreferences(activeBrand);
@@ -585,8 +675,8 @@ export async function initializeApp(): Promise<void> {
 
   // Load preferences
   try {
-    if (await fs.exists(paths.preferencesFile)) {
-      const raw = await fs.readFile(paths.preferencesFile, "utf8");
+    const raw = await readTextFile(paths.preferencesFile);
+    if (raw !== null) {
       const loaded = JSON.parse(raw) as Partial<AppPreferences> & { windowBackdrop?: string };
       const sanitizedBackdrop =
         loaded.windowBackdrop === "window" || loaded.windowBackdrop === "hud" || loaded.windowBackdrop === "none"
@@ -604,8 +694,8 @@ export async function initializeApp(): Promise<void> {
 
   // Load profiles list first so re-attach / auto-connect sees selected profile overrides
   try {
-    if (await fs.exists(paths.profilesIndexFile)) {
-      const raw = await fs.readFile(paths.profilesIndexFile, "utf8");
+    const raw = await readTextFile(paths.profilesIndexFile);
+    if (raw !== null) {
       const parsed = JSON.parse(raw) as ProfileItem[];
       if (Array.isArray(parsed)) {
         profiles.set(parsed);
@@ -622,7 +712,7 @@ export async function initializeApp(): Promise<void> {
     const sampleId = "default-profile";
     const sampleFile = `default-profile.${ext}`;
     const sampleBody = adapter.sampleProfileContent();
-    await fs.writeFile(path.join(paths.profilesDir, sampleFile), sampleBody).catch(() => undefined);
+    await writeTextFile(path.join(paths.profilesDir, sampleFile), sampleBody).catch(() => undefined);
     const item: ProfileItem = {
       id: sampleId,
       name: preferences().language === "en" ? "Default Sample" : "默认示例配置",
@@ -651,7 +741,7 @@ export async function initializeApp(): Promise<void> {
     }));
   }
 
-  if (preferences().silentStart) {
+  if (adapter.wasLaunchedHidden?.()) {
     windowVisible.set(false);
   }
   adapter.setUiActive?.(windowVisible());
@@ -663,6 +753,7 @@ export async function initializeApp(): Promise<void> {
   }
   await refreshSummaryFromSelectedProfile();
   void refreshPrivilegeStatus();
+  void refreshUwpLoopbackStatus();
   startAutoUpdateTimer();
 
   const reattached = await tryReattachExistingCore(paths.root);
@@ -1120,8 +1211,14 @@ export async function updatePreferences(
   if (patch.theme && patch.theme !== prev.theme) {
     setColorScheme(patch.theme);
   }
-  if (typeof patch.launchAtStartup === "boolean" && patch.launchAtStartup !== prev.launchAtStartup) {
-    Application.setLaunchAtLogin(patch.launchAtStartup).catch((err: unknown) => {
+  if (
+    (typeof patch.launchAtStartup === "boolean" && patch.launchAtStartup !== prev.launchAtStartup) ||
+    (typeof patch.silentStart === "boolean" && patch.silentStart !== prev.silentStart)
+  ) {
+    const syncLogin = adapter.applyLaunchAtLogin
+      ? adapter.applyLaunchAtLogin(next.launchAtStartup, next.silentStart)
+      : Application.setLaunchAtLogin(next.launchAtStartup);
+    syncLogin.catch((err: unknown) => {
       addToast("warning", t("generalLaunchAtStartup"), err instanceof Error ? err.message : String(err));
     });
   }
@@ -1447,7 +1544,7 @@ export async function saveProfile(input: {
       updatedAt: formatted !== undefined ? now : existing.updatedAt,
     };
     if (formatted !== undefined) {
-      await fs.writeFile(path.join(paths.profilesDir, updated.fileName), formatted).catch(() => undefined);
+      await writeTextFile(path.join(paths.profilesDir, updated.fileName), formatted).catch(() => undefined);
     }
     profiles.update((list) => list.map((p) => (p.id === updated.id ? updated : p)));
     await persistProfilesIndex();
@@ -1482,7 +1579,7 @@ export async function saveProfile(input: {
     updatedAt: now,
     fileName,
   };
-  await fs.writeFile(path.join(paths.profilesDir, fileName), bodyToWrite).catch(() => undefined);
+  await writeTextFile(path.join(paths.profilesDir, fileName), bodyToWrite).catch(() => undefined);
   profiles.update((list) => [...list, created]);
   if (!preferences().selectedProfileId) {
     preferences.update((p) => ({ ...p, selectedProfileId: created.id }));
@@ -1515,7 +1612,7 @@ export async function deleteProfile(id: string): Promise<void> {
   const existing = profiles().find((p) => p.id === id);
   if (!existing) return;
   const paths = await ensureAppDirs();
-  await fs.unlink(path.join(paths.profilesDir, existing.fileName)).catch(() => undefined);
+  await removeFile(path.join(paths.profilesDir, existing.fileName)).catch(() => undefined);
   const remaining = profiles().filter((p) => p.id !== id);
   profiles.set(remaining);
   await persistProfilesIndex();
@@ -1554,7 +1651,7 @@ export async function syncRemoteProfile(
 
   if (changed) {
     const paths = await ensureAppDirs();
-    await fs.writeFile(path.join(paths.profilesDir, existing.fileName), content).catch(() => undefined);
+    await writeTextFile(path.join(paths.profilesDir, existing.fileName), content).catch(() => undefined);
   }
 
   profiles.update((list) =>
@@ -2254,21 +2351,200 @@ export async function openWebUIInBrowser(): Promise<void> {
   await openUrl(adapter.buildWebUiUrl(host, port, secret));
 }
 
+let updateAbortController: AbortController | null = null;
+
+export async function refreshUwpLoopbackStatus(): Promise<void> {
+  const adapter = activeAdapter;
+  if (!adapter?.getUwpLoopbackStatus) return;
+  try {
+    const status = await adapter.getUwpLoopbackStatus();
+    uwpLoopbackStatus.set(status);
+  } catch {
+    // Ignore probe errors on unsupported systems
+  }
+}
+
+export async function exemptAllUwpLoopbackAction(): Promise<void> {
+  const adapter = requireAdapter();
+  if (!adapter.exemptAllUwpLoopback || uwpLoopbackBusy()) return;
+  uwpLoopbackBusy.set(true);
+  try {
+    const res = await adapter.exemptAllUwpLoopback();
+    await refreshUwpLoopbackStatus();
+    if (res.cancelled) {
+      addToast("info", t("uwpLoopbackTitle"), t("uwpLoopbackCancelled"));
+    } else if (res.success) {
+      addToast("success", t("uwpLoopbackTitle"), res.message);
+    } else {
+      addToast("error", t("uwpLoopbackTitle"), res.message);
+    }
+  } catch (err) {
+    addToast("error", t("uwpLoopbackTitle"), err instanceof Error ? err.message : String(err));
+  } finally {
+    uwpLoopbackBusy.set(false);
+  }
+}
+
+export async function clearUwpLoopbackAction(): Promise<void> {
+  const adapter = requireAdapter();
+  if (!adapter.clearUwpLoopback || uwpLoopbackBusy()) return;
+  uwpLoopbackBusy.set(true);
+  try {
+    const res = await adapter.clearUwpLoopback();
+    await refreshUwpLoopbackStatus();
+    if (res.cancelled) {
+      addToast("info", t("uwpLoopbackTitle"), t("uwpLoopbackCancelled"));
+    } else if (res.success) {
+      addToast("info", t("uwpLoopbackTitle"), res.message);
+    } else {
+      addToast("error", t("uwpLoopbackTitle"), res.message);
+    }
+  } catch (err) {
+    addToast("error", t("uwpLoopbackTitle"), err instanceof Error ? err.message : String(err));
+  } finally {
+    uwpLoopbackBusy.set(false);
+  }
+}
+
 export async function checkAppUpdate(quiet = false): Promise<void> {
+  if (appUpdateStatus() === "checking" || appUpdateStatus() === "downloading") return;
+  appUpdateStatus.set("checking");
+  appUpdateError.set("");
   try {
     if (!quiet) {
       appendAppLog("info", `Checking ${activeBrand.appName} updates...`);
     }
-    await runNativeUpdaterPrompt({
-      quiet,
+    const { update, sourceLabel } = await checkAppUpdateWithMirrors({
+      githubUrl: activeBrand.githubUrl,
+      preferredMirror: preferences().downloadMirror,
+      directLabel: t("kernelMirrorDirect"),
       locale: preferences().language,
     });
-  } catch (err) {
-    if (!quiet) {
-      const msg = err instanceof Error ? err.message : String(err);
-      appendAppLog("warn", `Update check notice: ${msg}`);
-      addToast("info", t("settingsSectionUpdate"), msg);
+    appUpdateSource.set(sourceLabel);
+    if (update) {
+      availableAppUpdate.set(update);
+      appUpdateStatus.set("available");
+      if (quiet) {
+        addToast("info", t("updateFoundVersion", { version: update.version }), update.notes || undefined);
+      }
+    } else {
+      availableAppUpdate.set(null);
+      appUpdateStatus.set("upToDate");
+      if (!quiet) {
+        addToast("success", t("settingsSectionUpdate"), t("updateUpToDate"));
+      }
     }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    appUpdateError.set(msg);
+    if (!quiet) {
+      appUpdateStatus.set("error");
+      appendAppLog("warn", `Update check failed: ${msg}`);
+      addToast("warning", t("settingsSectionUpdate"), msg);
+    } else {
+      appUpdateStatus.set("idle");
+    }
+  }
+}
+
+export async function downloadAppUpdateAction(): Promise<void> {
+  const upd = availableAppUpdate();
+  if (!upd) return;
+  if (!upd.canInstall) {
+    await openUrl(upd.url);
+    return;
+  }
+  updateAbortController?.abort();
+  updateAbortController = new AbortController();
+  appUpdateStatus.set("downloading");
+  appUpdateProgress.set({ received: 0, total: null });
+  appUpdateError.set("");
+  try {
+    await downloadAppUpdate(
+      (progress) => {
+        appUpdateProgress.set(progress);
+      },
+      updateAbortController.signal,
+    );
+    appUpdateStatus.set("ready");
+    addToast("success", t("settingsSectionUpdate"), t("updateReadyToInstall", { version: upd.version }));
+  } catch (err) {
+    const aborted =
+      updateAbortController?.signal.aborted ||
+      (err instanceof Error && (err.name === "AbortError" || (err as { code?: string }).code === "ABORT_ERR"));
+    if (aborted) {
+      appUpdateProgress.set(null);
+      appUpdateStatus.set("available");
+      return;
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    appUpdateError.set(msg);
+    appUpdateStatus.set("error");
+    addToast("error", t("settingsSectionUpdate"), msg);
+  } finally {
+    updateAbortController = null;
+  }
+}
+
+export function cancelAppUpdateDownloadAction(): void {
+  if (appUpdateStatus() !== "downloading") return;
+  updateAbortController?.abort();
+  appUpdateProgress.set(null);
+  appUpdateError.set("");
+  appUpdateStatus.set("available");
+}
+
+export async function installAppUpdateNowAction(): Promise<void> {
+  try {
+    await shutdownCleanup();
+    await installAppUpdateAndRestart();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    appUpdateError.set(msg);
+    appUpdateStatus.set("error");
+    addToast("error", t("settingsSectionUpdate"), msg);
+  }
+}
+
+export async function installAppUpdateOnQuitAction(): Promise<void> {
+  try {
+    await installAppUpdateOnQuit();
+    addToast("success", t("settingsSectionUpdate"), t("updateQueuedOnQuit"));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    appUpdateError.set(msg);
+    addToast("error", t("settingsSectionUpdate"), msg);
+  }
+}
+
+export async function setPortableModeAction(enable: boolean): Promise<void> {
+  const adapter = requireAdapter();
+  if (!adapter.setPortableMode) return;
+  try {
+    await shutdownCleanup();
+    const updated = await adapter.setPortableMode(enable, resolveDefaultDataRoot());
+    dataDirInfo.set(updated);
+    Application.restart();
+  } catch (err) {
+    addToast("error", t("dataPortableMode"), err instanceof Error ? err.message : String(err));
+  }
+}
+
+export async function clearLogsDataAction(): Promise<void> {
+  const paths = await ensureAppDirs();
+  logs.set([]);
+  await activeAdapter?.clearAppLogsFiles?.(paths.root).catch(() => 0);
+  addToast("success", t("dataClearLogs"), t("dataClearedLogsOk"));
+}
+
+export async function clearKernelCacheAction(): Promise<void> {
+  const adapter = requireAdapter();
+  const paths = await ensureAppDirs();
+  try {
+    const count = await adapter.clearKernelCache(paths.root);
+    addToast("success", t("dataClearCache"), t("dataClearedCacheOk", { count: String(count) }));
+  } catch (err) {
+    addToast("error", t("dataClearCache"), err instanceof Error ? err.message : String(err));
   }
 }
 
@@ -2300,7 +2576,7 @@ export async function exportBackupToClipboardOrFile(): Promise<void> {
   const paths = await ensureAppDirs();
   const exportPath = path.join(paths.root, `${activeBrand.appSlug}-backup-${Date.now()}.json`);
   const json = JSON.stringify(payload, null, 2);
-  await fs.writeFile(exportPath, json);
+  await writeTextFile(exportPath, json);
   await Clipboard.writeText(json).catch(() => undefined);
   addToast("success", t("dataExport"), exportPath);
 }
@@ -2336,10 +2612,10 @@ export async function resetAllDataAction(): Promise<void> {
   await stopService();
   const paths = await ensureAppDirs();
   for (const p of profiles()) {
-    await fs.unlink(path.join(paths.profilesDir, p.fileName)).catch(() => undefined);
+    await removeFile(path.join(paths.profilesDir, p.fileName)).catch(() => undefined);
   }
-  await fs.unlink(paths.preferencesFile).catch(() => undefined);
-  await fs.unlink(paths.profilesIndexFile).catch(() => undefined);
+  await removeFile(paths.preferencesFile).catch(() => undefined);
+  await removeFile(paths.profilesIndexFile).catch(() => undefined);
   preferences.set(buildDefaultPreferences(activeBrand));
   profiles.set([]);
   setColorScheme("system");

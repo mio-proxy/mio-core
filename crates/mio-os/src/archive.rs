@@ -2,7 +2,7 @@ use base64::Engine;
 use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -11,6 +11,9 @@ const BUILTIN_MIRROR_FALLBACKS: [&str; 3] = [
     "https://gh-proxy.org/",
     "https://ghfast.top/",
 ];
+const PARALLEL_MIN_BYTES: u64 = 4 * 1024 * 1024;
+const PARALLEL_CHUNK_COUNT: u64 = 6;
+const MIN_CHUNK_BYTES: u64 = 1024 * 1024;
 pub const KERNEL_CANCELLED_ERR: &str = "KERNEL_DOWNLOAD_CANCELLED";
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -684,6 +687,204 @@ where
     ))
 }
 
+fn parse_content_range_total(header_val: &str) -> Option<u64> {
+    let (_, total_part) = header_val.trim().rsplit_once('/')?;
+    let total = total_part.trim().parse::<u64>().ok()?;
+    (total > 0).then_some(total)
+}
+
+fn compute_byte_ranges(total_bytes: u64, chunk_count: u64) -> Vec<(u64, u64)> {
+    let n = chunk_count.max(1).min(total_bytes.max(1));
+    let base = total_bytes / n;
+    let rem = total_bytes % n;
+    let mut out = Vec::with_capacity(n as usize);
+    let mut offset = 0u64;
+    for i in 0..n {
+        let len = base + u64::from(i < rem);
+        if len > 0 {
+            out.push((offset, offset + len - 1));
+            offset += len;
+        }
+    }
+    out
+}
+
+fn probe_range_support(agent: &ureq::Agent, url: &str, user_agent: &str) -> Option<u64> {
+    let resp = agent
+        .get(url)
+        .header("User-Agent", user_agent)
+        .header("Range", "bytes=0-0")
+        .call()
+        .ok()?;
+    if resp.status().as_u16() != 206 || is_html_content_type(&resp) {
+        return None;
+    }
+    let cr = resp
+        .headers()
+        .get("content-range")
+        .and_then(|v| v.to_str().ok())?;
+    let total = parse_content_range_total(cr)?;
+    (total >= PARALLEL_MIN_BYTES).then_some(total)
+}
+
+fn fetch_single_range_chunk(
+    agent: &ureq::Agent,
+    url: &str,
+    user_agent: &str,
+    start: u64,
+    end: u64,
+    aggregate_bytes: &AtomicU64,
+    abort_flag: &AtomicBool,
+    speed_window: &Mutex<(Instant, u64, Instant)>,
+) -> Result<Vec<u8>, String> {
+    let expected_len = (end - start + 1) as usize;
+    let range_hdr = format!("bytes={start}-{end}");
+    let mut resp = agent
+        .get(url)
+        .header("User-Agent", user_agent)
+        .header("Range", &range_hdr)
+        .call()
+        .map_err(|e| format!("Range request failed: {e}"))?;
+    if resp.status().as_u16() != 206 || is_html_content_type(&resp) {
+        return Err("Server did not honor 206 Partial Content".to_string());
+    }
+
+    let mut out = Vec::with_capacity(expected_len);
+    let mut buf = [0u8; 64 * 1024];
+    let mut reader = resp.body_mut().as_reader();
+    loop {
+        if is_kernel_download_cancelled() {
+            return Err(KERNEL_CANCELLED_ERR.to_string());
+        }
+        if abort_flag.load(Ordering::Relaxed) {
+            return Err("Aborted due to sibling chunk error".to_string());
+        }
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                out.extend_from_slice(&buf[..n]);
+                let total_dl = aggregate_bytes.fetch_add(n as u64, Ordering::Relaxed) + n as u64;
+                if let Ok(mut win) = speed_window.try_lock() {
+                    win.1 = win.1.saturating_add(n as u64);
+                    if win.2.elapsed() >= Duration::from_millis(80) || win.1 >= 256 * 1024 {
+                        let elapsed = win.0.elapsed().as_secs_f64();
+                        let speed_bps = if elapsed > 0.05 {
+                            (win.1 as f64 / elapsed) as u64
+                        } else {
+                            0
+                        };
+                        if let Ok(mut guard) = progress_lock().lock() {
+                            guard.downloaded_bytes = total_dl;
+                            if speed_bps > 0 {
+                                guard.speed_bps = speed_bps;
+                            }
+                        }
+                        win.2 = Instant::now();
+                        if elapsed >= 1.5 {
+                            win.0 = Instant::now();
+                            win.1 = 0;
+                        }
+                    }
+                }
+            }
+            Err(e) => return Err(format!("Range chunk read failed: {e}")),
+        }
+    }
+    if out.len() != expected_len {
+        return Err(format!(
+            "Range chunk size mismatch: got {} expected {}",
+            out.len(),
+            expected_len
+        ));
+    }
+    Ok(out)
+}
+
+fn download_parallel_chunks(
+    agent: &ureq::Agent,
+    url: &str,
+    user_agent: &str,
+    total_bytes: u64,
+) -> Result<Vec<u8>, String> {
+    if let Ok(mut guard) = progress_lock().lock() {
+        guard.total_bytes = Some(total_bytes);
+        guard.downloaded_bytes = 0;
+    }
+
+    let chunk_count = (total_bytes / MIN_CHUNK_BYTES).clamp(2, PARALLEL_CHUNK_COUNT);
+    let ranges = compute_byte_ranges(total_bytes, chunk_count);
+    let aggregate_bytes = AtomicU64::new(0);
+    let abort_flag = AtomicBool::new(false);
+    let speed_window = Mutex::new((Instant::now(), 0u64, Instant::now()));
+
+    let agg_ref = &aggregate_bytes;
+    let abort_ref = &abort_flag;
+    let win_ref = &speed_window;
+
+    let parts: Vec<Result<Vec<u8>, String>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = ranges
+            .into_iter()
+            .map(|(start, end)| {
+                scope.spawn(move || {
+                    let mut last_err = String::new();
+                    for _attempt in 0..2 {
+                        if is_kernel_download_cancelled() {
+                            return Err(KERNEL_CANCELLED_ERR.to_string());
+                        }
+                        if abort_ref.load(Ordering::Relaxed) {
+                            return Err(last_err);
+                        }
+                        match fetch_single_range_chunk(
+                            agent,
+                            url,
+                            user_agent,
+                            start,
+                            end,
+                            agg_ref,
+                            abort_ref,
+                            win_ref,
+                        ) {
+                            Ok(bytes) => return Ok(bytes),
+                            Err(e) => {
+                                if e == KERNEL_CANCELLED_ERR {
+                                    abort_ref.store(true, Ordering::Relaxed);
+                                    return Err(e);
+                                }
+                                last_err = e;
+                            }
+                        }
+                    }
+                    abort_ref.store(true, Ordering::Relaxed);
+                    Err(last_err)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| {
+                h.join()
+                    .unwrap_or_else(|_| Err("Chunk worker panicked".to_string()))
+            })
+            .collect()
+    });
+
+    let mut assembled = Vec::with_capacity(usize::try_from(total_bytes).unwrap_or(0));
+    for part in parts {
+        assembled.extend_from_slice(&part?);
+    }
+    if assembled.len() as u64 != total_bytes {
+        return Err(format!(
+            "Assembled download size mismatch: {} != {}",
+            assembled.len(),
+            total_bytes
+        ));
+    }
+    if let Ok(mut guard) = progress_lock().lock() {
+        guard.downloaded_bytes = total_bytes;
+    }
+    Ok(assembled)
+}
+
 pub fn download_with_mirror(
     asset_url: &str,
     user_agent: &str,
@@ -711,6 +912,18 @@ pub fn download_with_mirror(
             guard.source = source_label;
             guard.attempt = attempt;
             guard.total_attempts = total_attempts;
+        }
+
+        if let Some(total_bytes) = probe_range_support(&agent, &url, user_agent) {
+            match download_parallel_chunks(&agent, &url, user_agent, total_bytes) {
+                Ok(buf) => return Ok(buf),
+                Err(err) if err == KERNEL_CANCELLED_ERR => return Err(err),
+                Err(_) => {
+                    if let Ok(mut guard) = progress_lock().lock() {
+                        guard.downloaded_bytes = 0;
+                    }
+                }
+            }
         }
 
         match agent.get(&url).header("User-Agent", user_agent).call() {
@@ -1616,5 +1829,66 @@ mod tests {
         assert!(!work_dir.join("cache.db.lock").exists());
         assert!(dir.join("runtime.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parallel_range_download_assembles_chunks_byte_for_byte() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let payload: Vec<u8> = (0..(4 * 1024 * 1024 + 12345))
+            .map(|i| ((i * 31 + 7) % 251) as u8)
+            .collect();
+        let expected = payload.clone();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            // Expect 1 probe + 4 parallel chunks = 5 requests
+            for _ in 0..8 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let data = payload.clone();
+                std::thread::spawn(move || {
+                    let mut req_buf = [0u8; 2048];
+                    let n = stream.read(&mut req_buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&req_buf[..n]);
+                    let range_line = req
+                        .lines()
+                        .find(|l| l.to_ascii_lowercase().starts_with("range:"))
+                        .unwrap_or("");
+                    if let Some((_, spec)) = range_line.split_once("bytes=") {
+                        let (s, e) = spec.trim().split_once('-').unwrap();
+                        let start: usize = s.parse().unwrap();
+                        let end: usize = e.parse::<usize>().unwrap().min(data.len() - 1);
+                        let slice = &data[start..=end];
+                        let header = format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{end}/{}\r\nConnection: close\r\n\r\n",
+                            slice.len(),
+                            data.len()
+                        );
+                        let _ = stream.write_all(header.as_bytes());
+                        let _ = stream.write_all(slice);
+                    }
+                });
+            }
+        });
+
+        let url = format!("http://{addr}/kernel.zip");
+        let downloaded = download_with_mirror(&url, "mio-test", None).unwrap();
+        assert_eq!(downloaded.len(), expected.len());
+        assert_eq!(downloaded, expected);
+        drop(server);
+    }
+
+    #[test]
+    fn range_probe_ignores_200_and_parses_content_range() {
+        assert_eq!(parse_content_range_total("bytes 0-0/5242880"), Some(5_242_880));
+        assert_eq!(parse_content_range_total("bytes */0"), None);
+        let ranges = compute_byte_ranges(5_242_880, 4);
+        assert_eq!(ranges.len(), 4);
+        assert_eq!(ranges[0].0, 0);
+        assert_eq!(ranges[3].1, 5_242_879);
     }
 }

@@ -23,17 +23,31 @@ import {
 import { DOWNLOAD_MIRROR_OPTIONS, supportsNativeBackdrop } from "../config";
 import { formatBytes, formatSpeed } from "../format";
 import { ACCENT_PRESETS } from "../theme";
-import { getAppShellMetadata } from "../updater";
+import { getAppShellMetadata, getRunningAppPackage } from "../updater";
 import {
+  appUpdateError,
+  appUpdateProgress,
+  appUpdateSource,
+  appUpdateStatus,
+  availableAppUpdate,
+  cancelAppUpdateDownloadAction,
   cancelKernelDownloadAction,
   checkAppUpdate,
   checkLatestKernelAction,
+  clearKernelCacheAction,
+  clearLogsDataAction,
+  clearUwpLoopbackAction,
   copyToClipboard,
+  dataDirInfo,
+  downloadAppUpdateAction,
+  exemptAllUwpLoopbackAction,
   exportBackupToClipboardOrFile,
   getAppAssets,
   getAppBrand,
   getAppDataRootPath,
   importBackupFromPicker,
+  installAppUpdateNowAction,
+  installAppUpdateOnQuitAction,
   installCustomKernelPath,
   installCustomKernelPicked,
   installHelperTask,
@@ -48,12 +62,15 @@ import {
   privilegeStatus,
   relaunchAsAdmin,
   resetAllDataAction,
+  setPortableModeAction,
   settingsActiveTab,
   t,
   uninstallHelperTask,
   uninstallKernelAction,
   updateKernelLatest,
   updatePreferences,
+  uwpLoopbackBusy,
+  uwpLoopbackStatus,
 } from "../store";
 import type {
   KernelCacheCleanupPolicy,
@@ -218,6 +235,20 @@ export function SettingsPage() {
     });
     if (res.action === "reset") {
       await resetAllDataAction();
+    }
+  };
+
+  const confirmPortableMode = async (enable: boolean) => {
+    const res = await AlertDialog.show({
+      title: t("dataPortableConfirmTitle"),
+      description: enable ? t("dataPortableConfirmEnable") : t("dataPortableConfirmDisable"),
+      actions: [
+        { id: "cancel", label: t("cancel"), role: "cancel" },
+        { id: "confirm", label: t("confirm"), role: "default" },
+      ],
+    });
+    if (res.action === "confirm") {
+      await setPortableModeAction(enable);
     }
   };
 
@@ -542,6 +573,7 @@ export function SettingsPage() {
         )}
 
         {settingsActiveTab() === "general" && (
+          <>
           <AppleCard title={t("settingsSectionGeneral")}>
             <View class="flex-col gap-3">
               <View class="flex-row items-center justify-between gap-3">
@@ -571,6 +603,7 @@ export function SettingsPage() {
                 </View>
                 <AppleSwitch
                   checked={prefs().silentStart}
+                  disabled={!prefs().launchAtStartup}
                   accessibilityLabel={t("generalSilentStart")}
                   onChange={(silentStart) => void updatePreferences({ silentStart })}
                 />
@@ -644,6 +677,46 @@ export function SettingsPage() {
               </View>
             </View>
           </AppleCard>
+
+          {uwpLoopbackStatus().supported && (
+            <AppleCard title={t("uwpLoopbackTitle")}>
+              <View class="flex-col gap-3">
+                <View class="flex-row items-center justify-between gap-3">
+                  <View class="flex-1 min-w-0 gap-0.5">
+                    <Text class="text-[12.5px] text-[#5C5C62] dark:text-[#8E8E93]">
+                      {t("uwpLoopbackDesc")}
+                    </Text>
+                    <Text
+                      class="text-[12px] font-medium text-[#1D1D1F] dark:text-[#E5E5EA]"
+                      style={TABULAR_NUMS_STYLE}
+                    >
+                      {t("uwpLoopbackCount", {
+                        exempt: String(uwpLoopbackStatus().exemptCount),
+                        total: String(uwpLoopbackStatus().totalCount),
+                      })}
+                    </Text>
+                  </View>
+                  <View class="flex-row items-center gap-2 shrink-0">
+                    <AppleButton
+                      size="sm"
+                      variant="secondary"
+                      disabled={uwpLoopbackBusy()}
+                      label={t("uwpLoopbackExemptAll")}
+                      onPress={() => void exemptAllUwpLoopbackAction()}
+                    />
+                    <AppleButton
+                      size="sm"
+                      variant="ghost"
+                      disabled={uwpLoopbackBusy()}
+                      label={t("uwpLoopbackClear")}
+                      onPress={() => void clearUwpLoopbackAction()}
+                    />
+                  </View>
+                </View>
+              </View>
+            </AppleCard>
+          )}
+          </>
         )}
 
         {settingsActiveTab() === "appearance" && (
@@ -742,30 +815,150 @@ export function SettingsPage() {
           </AppleCard>
         )}
 
-        {settingsActiveTab() === "data" && (
+        {settingsActiveTab() === "data" && (() => {
+          const runningPkg = getRunningAppPackage();
+          const updSt = appUpdateStatus();
+          const availUpd = availableAppUpdate();
+          const updProg = appUpdateProgress();
+          const updSrc = appUpdateSource();
+          const updErr = appUpdateError();
+          const dirInfo = dataDirInfo();
+          const effectiveRoot = dirInfo.activeDir || dataRoot;
+          const updPct =
+            updProg && updProg.total && updProg.total > 0
+              ? Math.min(1, Math.max(0, updProg.received / updProg.total))
+              : undefined;
+          const updProgressText = updProg
+            ? updProg.total && updProg.total > 0
+              ? `${formatBytes(updProg.received)} / ${formatBytes(updProg.total)} · ${Math.round((updProg.received / updProg.total) * 100)}%`
+              : formatBytes(updProg.received)
+            : "";
+
+          return (
           <>
             <AppleCard title={t("settingsSectionUpdate")}>
               <View class="flex-col gap-3">
-                <View class="flex-row items-center justify-between gap-3">
-                  <View class="flex-1 min-w-0 gap-0.5">
+                <View class="flex-row items-center justify-between gap-3 flex-wrap">
+                  <View class="flex-1 min-w-0 gap-1">
                     <Text class="text-[12.5px] font-medium text-[#515156] dark:text-[#98989D]">
                       {t("updateCurrentShell")}
                     </Text>
-                    <Text class="text-[14px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]" style={TABULAR_NUMS_STYLE}>
-                      v{shellMeta.version}
-                      {shellMeta.build ? ` (build ${shellMeta.build})` : ""}
-                      {shellMeta.nshVersion ? ` · NSH ${shellMeta.nshVersion}` : ""}
-                    </Text>
+                    <View class="flex-row items-center gap-2 flex-wrap">
+                      <Text class="text-[14px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]" style={TABULAR_NUMS_STYLE}>
+                        v{shellMeta.version}
+                        {shellMeta.build ? ` (build ${shellMeta.build})` : ""}
+                        {shellMeta.nshVersion ? ` · NSH ${shellMeta.nshVersion}` : ""}
+                      </Text>
+                      {runningPkg && (
+                        <View class="px-2 py-0.5 rounded-full bg-[#34C759]/14 dark:bg-[#30D158]/20">
+                          <Text class="text-[10.5px] font-semibold text-[#248A3D] dark:text-[#30D158]" style={TABULAR_NUMS_STYLE}>
+                            pkg {runningPkg.version} ({runningPkg.build})
+                          </Text>
+                        </View>
+                      )}
+                      {Boolean(updSrc) && (
+                        <View class="px-2 py-0.5 rounded-full bg-black/[0.06] dark:bg-white/[0.10]">
+                          <Text class="text-[10.5px] font-medium text-[#515156] dark:text-[#AEAEB2]">
+                            {t("updateSourceMirror", { source: updSrc })}
+                          </Text>
+                        </View>
+                      )}
+                    </View>
                   </View>
 
-                  <AppleButton
-                    size="sm"
-                    variant="secondary"
-                    label={t("updateCheckNow")}
-                    icon={<RefreshCwIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
-                    onPress={() => void checkAppUpdate(false)}
-                  />
+                  <View class="flex-row items-center gap-2 shrink-0 flex-wrap">
+                    {(updSt === "idle" || updSt === "upToDate" || updSt === "error" || updSt === "checking") && (
+                      <AppleButton
+                        size="sm"
+                        variant="secondary"
+                        disabled={updSt === "checking"}
+                        label={updSt === "checking" ? t("updateChecking") : t("updateCheckNow")}
+                        icon={<RefreshCwIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                        onPress={() => void checkAppUpdate(false)}
+                      />
+                    )}
+                    {updSt === "available" && availUpd && (
+                      <>
+                        <AppleButton
+                          size="sm"
+                          variant="secondary"
+                          label={t("updateCheckNow")}
+                          onPress={() => void checkAppUpdate(false)}
+                        />
+                        <AppleButton
+                          size="sm"
+                          variant="primary"
+                          label={availUpd.canInstall ? t("updateDownloadBtn") : t("updateOpenReleaseBtn")}
+                          icon={
+                            availUpd.canInstall
+                              ? <DownloadIcon size={12} color="#FFFFFF" />
+                              : <ExternalLinkIcon size={12} color="#FFFFFF" />
+                          }
+                          onPress={() => void downloadAppUpdateAction()}
+                        />
+                      </>
+                    )}
+                    {updSt === "downloading" && (
+                      <AppleButton
+                        size="sm"
+                        variant="secondary"
+                        label={t("updateCancelDownloadBtn")}
+                        onPress={cancelAppUpdateDownloadAction}
+                      />
+                    )}
+                    {updSt === "ready" && (
+                      <>
+                        <AppleButton
+                          size="sm"
+                          variant="secondary"
+                          label={t("updateInstallOnQuitBtn")}
+                          onPress={() => void installAppUpdateOnQuitAction()}
+                        />
+                        <AppleButton
+                          size="sm"
+                          variant="primary"
+                          label={t("updateInstallRestartBtn")}
+                          onPress={() => void installAppUpdateNowAction()}
+                        />
+                      </>
+                    )}
+                  </View>
                 </View>
+
+                {updSt !== "idle" && (
+                  <View class="flex-col gap-1.5 pt-2 border-t border-black/[0.05] dark:border-white/[0.06]">
+                    <Text class="text-[12px] text-[#515156] dark:text-[#AEAEB2]" style={TABULAR_NUMS_STYLE}>
+                      {updSt === "checking"
+                        ? t("updateChecking")
+                        : updSt === "available" && availUpd
+                          ? t("updateFoundVersion", { version: availUpd.version })
+                          : updSt === "downloading"
+                            ? t("updateDownloading", { progress: updProgressText || "..." })
+                            : updSt === "ready"
+                              ? t("updateReadyToInstall", { version: availUpd?.version ?? shellMeta.version })
+                              : updSt === "error"
+                                ? updErr
+                                : shellMeta.hasPackagedShell
+                                  ? t("updateUpToDate")
+                                  : t("updateUnconfiguredOrDev")}
+                    </Text>
+
+                    {updSt === "downloading" && (
+                      <AppleProgressBar value={updPct} indeterminate={updPct === undefined} />
+                    )}
+
+                    {availUpd && (
+                      <>
+                        <Text class="text-[11.5px] text-[#5C5C62] dark:text-[#8E8E93]">
+                          {availUpd.notes?.trim() || t("updateNoNotes")}
+                        </Text>
+                        <Text class="text-[11px] text-[#5C5C62] dark:text-[#8E8E93]">
+                          {t("updatePreserveDataHint")}
+                        </Text>
+                      </>
+                    )}
+                  </View>
+                )}
 
                 <View class="flex-row items-center justify-between gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
                   <View class="flex-1 min-w-0">
@@ -791,7 +984,7 @@ export function SettingsPage() {
                   <View class="flex-1 min-w-0">
                     <Text class="text-[12px] text-[#515156] dark:text-[#98989D]">{t("dataDirLabel")}</Text>
                     <Text class="text-[12px] font-mono text-[#1D1D1F] dark:text-[#E5E5EA] truncate">
-                      {dataRoot}
+                      {effectiveRoot}
                     </Text>
                   </View>
                   <View class="flex-row items-center gap-1.5 shrink-0">
@@ -807,12 +1000,42 @@ export function SettingsPage() {
                       variant="ghost"
                       icon={<CopyIcon size={13} color={dark() ? "#98989D" : "#515156"} />}
                       accessibilityLabel={t("copied")}
-                      onPress={() => void copyToClipboard(dataRoot)}
+                      onPress={() => void copyToClipboard(effectiveRoot)}
                     />
                   </View>
                 </View>
 
+                {(dirInfo.canTogglePortable || dirInfo.isPortable) && (
+                  <View class="flex-row items-center justify-between gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
+                    <View class="flex-1 min-w-0">
+                      <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
+                        {t("dataPortableMode")}
+                      </Text>
+                      <Text class="text-[11.5px] text-[#5C5C62] dark:text-[#8E8E93]">
+                        {t("dataPortableModeDesc")}
+                      </Text>
+                    </View>
+                    <AppleSwitch
+                      checked={dirInfo.isPortable}
+                      accessibilityLabel={t("dataPortableMode")}
+                      onChange={(next) => void confirmPortableMode(next)}
+                    />
+                  </View>
+                )}
+
                 <View class="flex-row items-center gap-2 flex-wrap pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
+                  <AppleButton
+                    size="sm"
+                    variant="secondary"
+                    label={t("dataClearLogs")}
+                    onPress={() => void clearLogsDataAction()}
+                  />
+                  <AppleButton
+                    size="sm"
+                    variant="secondary"
+                    label={t("dataClearCache")}
+                    onPress={() => void clearKernelCacheAction()}
+                  />
                   <AppleButton
                     size="sm"
                     variant="secondary"
@@ -866,7 +1089,8 @@ export function SettingsPage() {
               </View>
             </AppleCard>
           </>
-        )}
+          );
+        })()}
       </Scroll>
     </View>
   );

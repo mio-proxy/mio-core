@@ -48,6 +48,17 @@ function delayTextClass(delay: number): string {
   return "text-[#FF3B30] dark:text-[#FF453A]";
 }
 
+export function sortGroupNodesByDelay(nodes: OutboundNode[]): OutboundNode[] {
+  const rank = (delay: number): number => (delay > 0 ? 0 : delay < 0 ? 1 : 2);
+  return [...nodes].sort((a, b) => {
+    const ra = rank(a.delay);
+    const rb = rank(b.delay);
+    if (ra !== rb) return ra - rb;
+    if (ra === 0) return a.delay - b.delay;
+    return 0;
+  });
+}
+
 type GroupVirtualRow =
   | { kind: "header"; key: string; group: OutboundGroup; isFirst: boolean }
   | { kind: "preview"; key: string; group: OutboundGroup }
@@ -64,10 +75,12 @@ type GroupVirtualRow =
 
 export function GroupsPage() {
   const query = signal("");
+  const sortByDelay = signal(false);
   const dark = () => isDark();
 
   const virtualRows = computed<GroupVirtualRow[]>(() => {
     const q = query().trim().toLowerCase();
+    const shouldSort = sortByDelay();
     const currentMode = preferences().outboundMode;
     const modeList = availableModes();
     const list = groups().filter((g) => shouldDisplayGroup(g.name, currentMode, modeList));
@@ -84,7 +97,9 @@ export function GroupsPage() {
 
     const out: GroupVirtualRow[] = [];
     for (let gIdx = 0; gIdx < matched.length; gIdx++) {
-      const g = matched[gIdx]!;
+      const baseGroup = matched[gIdx]!;
+      const orderedNodes = shouldSort ? sortGroupNodesByDelay(baseGroup.nodes) : baseGroup.nodes;
+      const g = orderedNodes === baseGroup.nodes ? baseGroup : { ...baseGroup, nodes: orderedNodes };
       out.push({ kind: "header", key: `h:${g.name}`, group: g, isFirst: gIdx === 0 });
       if (!g.expanded) {
         out.push({ kind: "preview", key: `p:${g.name}`, group: g });
@@ -127,6 +142,12 @@ export function GroupsPage() {
         </View>
 
         <View class="flex-row items-center gap-2 shrink-0">
+          <AppleButton
+            size="sm"
+            variant={sortByDelay() ? "primary" : "secondary"}
+            label={t("groupsSortByDelay")}
+            onPress={() => sortByDelay.update((v) => !v)}
+          />
           <AppleButton
             size="sm"
             variant={preferences().autoDisconnectOnSwitch ? "primary" : "secondary"}

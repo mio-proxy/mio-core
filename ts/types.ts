@@ -118,6 +118,7 @@ export interface ConnectionMetadata {
   destinationPort: string;
   host: string;
   dnsMode: string;
+  protocol?: string;
   processPath: string;
 }
 
@@ -216,6 +217,27 @@ export interface KernelDownloadProgress {
   attempt: number;
   totalAttempts: number;
   cancelled: boolean;
+}
+
+export interface UwpLoopbackStatus {
+  supported: boolean;
+  exemptCount: number;
+  totalCount: number;
+}
+
+export interface UwpLoopbackActionResult {
+  success: boolean;
+  cancelled: boolean;
+  exemptCount: number;
+  message: string;
+}
+
+export interface DataDirInfo {
+  activeDir: string;
+  defaultDir: string;
+  portableDir: string;
+  isPortable: boolean;
+  canTogglePortable: boolean;
 }
 
 export interface CoreStatePoll {
@@ -381,4 +403,19 @@ export interface ProxyCoreAdapter {
     timeoutMs?: number,
   ): Promise<Array<{ id: string; latencyMs: number | null }>>;
   fetchUrlText(url: string, proxyPort?: number, timeoutMs?: number, userAgent?: string): Promise<string>;
+
+  getUwpLoopbackStatus?(): Promise<UwpLoopbackStatus>;
+  exemptAllUwpLoopback?(): Promise<UwpLoopbackActionResult>;
+  clearUwpLoopback?(): Promise<UwpLoopbackActionResult>;
+
+  getDataDirInfo?(defaultDataDir: string): Promise<DataDirInfo> | DataDirInfo;
+  setPortableMode?(enable: boolean, defaultDataDir: string): Promise<DataDirInfo>;
+  ensureDataDir?(dirPath: string): Promise<void>;
+  readDataFile?(filePath: string): Promise<string | null>;
+  writeDataFile?(filePath: string, content: string): Promise<void>;
+  removeDataFile?(filePath: string): Promise<boolean>;
+  clearAppLogsFiles?(dataDir: string): Promise<number>;
+
+  wasLaunchedHidden?(): boolean;
+  applyLaunchAtLogin?(enabled: boolean, startHidden: boolean): Promise<void>;
 }

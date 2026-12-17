@@ -9,6 +9,7 @@ import {
   onWindowVisibilityChanged,
   preferences,
   profiles,
+  requestTunToggle,
   selectGroupNode,
   selectProfile,
   selectedProfile,
@@ -153,15 +154,18 @@ export function setupDesktopIntegration(): () => void {
       Menu.setMenuBar("autoHide");
     }
 
-    const firstGroup = groupList[0];
-    const groupNodesSig = firstGroup
-      ? `${firstGroup.name}|${firstGroup.now}|${firstGroup.nodes
-          .slice(0, 20)
-          .map((n) => `${n.name}:${n.delay}`)
-          .join(",")}`
-      : "";
+    const selectableGroups = groupList.filter((g) => g.selectable && g.nodes.length > 0);
+    const groupNodesSig = selectableGroups
+      .map(
+        (g) =>
+          `${g.name}|${g.now}|${g.nodes
+            .slice(0, 40)
+            .map((n) => `${n.name}:${n.delay}`)
+            .join(",")}`,
+      )
+      .join(";");
     const profilesSig = allProfiles.map((p) => `${p.id}:${p.name}`).join("|");
-    const traySig = `${brand.appName}|${isRunning}|${lang}|${prefs.systemProxyEnabled}|${prefs.outboundMode}|${prof?.id ?? ""}|${profilesSig}|${groupNodesSig}`;
+    const traySig = `${brand.appName}|${isRunning}|${lang}|${prefs.systemProxyEnabled}|${prefs.tunEnabled}|${prefs.outboundMode}|${prof?.id ?? ""}|${profilesSig}|${groupNodesSig}`;
     if (traySig === lastTraySignature) {
       return;
     }
@@ -182,6 +186,11 @@ export function setupDesktopIntegration(): () => void {
           checked: prefs.systemProxyEnabled,
           onSelect: () => void updatePreferences({ systemProxyEnabled: !prefs.systemProxyEnabled }),
         },
+        {
+          label: t("switchTun"),
+          checked: prefs.tunEnabled,
+          onSelect: () => void requestTunToggle(!prefs.tunEnabled),
+        },
         { type: "separator" },
         {
           label: t("cardMode"),
@@ -199,12 +208,23 @@ export function setupDesktopIntegration(): () => void {
             onSelect: () => void selectProfile(p.id),
           })),
         },
-        firstGroup && {
-          label: `${firstGroup.name}: ${firstGroup.now}`,
-          submenu: firstGroup.nodes.slice(0, 20).map((n) => ({
+        selectableGroups.length === 1 && {
+          label: `${selectableGroups[0]!.name}: ${selectableGroups[0]!.now}`,
+          submenu: selectableGroups[0]!.nodes.slice(0, 40).map((n) => ({
             label: n.delay > 0 ? `${n.name} (${n.delay}ms)` : n.name,
-            checked: firstGroup.now === n.name,
-            onSelect: () => void selectGroupNode(firstGroup.name, n.name),
+            checked: selectableGroups[0]!.now === n.name,
+            onSelect: () => void selectGroupNode(selectableGroups[0]!.name, n.name),
+          })),
+        },
+        selectableGroups.length > 1 && {
+          label: t("navGroups"),
+          submenu: selectableGroups.map((g) => ({
+            label: g.now ? `${g.name}: ${g.now}` : g.name,
+            submenu: g.nodes.slice(0, 40).map((n) => ({
+              label: n.delay > 0 ? `${n.name} (${n.delay}ms)` : n.name,
+              checked: g.now === n.name,
+              onSelect: () => void selectGroupNode(g.name, n.name),
+            })),
           })),
         },
         { type: "separator" },

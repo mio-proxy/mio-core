@@ -65,6 +65,7 @@ struct UiConnectionMetadata {
     destination_port: String,
     host: String,
     dns_mode: String,
+    protocol: String,
     process_path: String,
 }
 
@@ -343,7 +344,8 @@ fn to_ui_connection(c: &Connection, active: bool, closed_at_ms: i64) -> UiConnec
             } else {
                 host_fallback
             },
-            dns_mode: c.protocol.clone(),
+            dns_mode: String::new(),
+            protocol: c.protocol.clone(),
             process_path,
         },
         upload: c.uplink_total,
@@ -1825,6 +1827,7 @@ mod tests {
                     destination_port: "443".into(),
                     host: format!("edge-{i:04}.example.com"),
                     dns_mode: "".into(),
+                    protocol: "tls".into(),
                     process_path: "C:\\Program Files\\App\\app.exe".into(),
                 },
                 upload: 1024 * i,
