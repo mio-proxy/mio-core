@@ -135,8 +135,6 @@ const zhCN = {
   profilesCopiedAsLocalOk: "已复制为本地配置",
   profilesPickFileFirst: "请先选择一个配置文件",
   profilesAutoUpdateFailed: "自动更新订阅失败，已使用本地缓存启动",
-  profilesTabContent: "配置内容",
-  profilesTabSettings: "属性设置",
 
   // Connections
   connSearchPlaceholder: "搜索主机、规则、链路或进程...",
@@ -435,8 +433,6 @@ const en: typeof zhCN = {
   profilesCreateBtn: "Create",
   profilesCopiedAsLocalOk: "Copied as local profile",
   profilesPickFileFirst: "Please choose a profile file first",
-  profilesTabContent: "Content",
-  profilesTabSettings: "Settings",
   profilesAutoUpdateFailed: "Auto-update failed; starting with cached profile",
 
   connSearchPlaceholder: "Search host, rule, chain, or process...",
