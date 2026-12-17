@@ -1,6 +1,9 @@
 import type {
   AppBrandConfig,
   AppPreferences,
+  CopyShellFormat,
+  KernelCacheCleanupPolicy,
+  KernelType,
   LogLevel,
   OutboundGroup,
   WindowBackdropMode,
@@ -61,10 +64,48 @@ export function buildDefaultPreferences(brand: AppBrandConfig): AppPreferences {
     useProxyForRemoteUpdates: false,
     selectedProfileId: null,
     kernelType: "stable",
+    kernelCacheCleanupPolicy: "clearOnChange",
+    lastInstalledKernelType: null,
     downloadMirror: "",
     subscriptionUserAgent: brand.defaultSubscriptionUa,
     autoCheckAppUpdate: true,
+    editorFontSize: 13,
+    lastApiHost: "",
+    lastApiPort: 0,
+    lastApiSecretProtected: "",
   };
+}
+
+export function shouldClearKernelCache(
+  policy: KernelCacheCleanupPolicy | undefined,
+  hadInstalledKernel: boolean,
+  prevType: KernelType | null | undefined,
+  nextType: KernelType | null | undefined,
+  isCustomInstall: boolean,
+): boolean {
+  if (policy === "never" || !hadInstalledKernel) {
+    return false;
+  }
+  if (isCustomInstall) {
+    return true;
+  }
+  if (!prevType) {
+    return true;
+  }
+  return prevType !== nextType;
+}
+
+export function buildProxyShellCommand(port: number, format: CopyShellFormat): string {
+  const httpUrl = `http://127.0.0.1:${port}`;
+  const socksUrl = `socks5://127.0.0.1:${port}`;
+  switch (format) {
+    case "powershell":
+      return `$env:HTTP_PROXY="${httpUrl}"; $env:HTTPS_PROXY="${httpUrl}"; $env:ALL_PROXY="${socksUrl}"`;
+    case "bash":
+      return `export http_proxy=${httpUrl} https_proxy=${httpUrl} all_proxy=${socksUrl}`;
+    default:
+      return `set HTTP_PROXY=${httpUrl}&& set HTTPS_PROXY=${httpUrl}&& set ALL_PROXY=${socksUrl}`;
+  }
 }
 
 export function applyTunInboundDefaults(tun: Record<string, unknown>): Record<string, unknown> {

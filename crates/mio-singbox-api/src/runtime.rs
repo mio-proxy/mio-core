@@ -41,6 +41,16 @@ pub struct StartSingBoxRequest {
     pub tun_enabled: bool,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachSingBoxRequest {
+    pub data_dir: String,
+    pub api_host: String,
+    pub api_port: u16,
+    pub api_secret: String,
+    pub log_level: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct UiConnectionMetadata {
@@ -169,6 +179,7 @@ struct SingBoxManager {
     child: Option<Child>,
     job: Option<JobHandle>,
     via_helper: bool,
+    attached: bool,
     pid: u32,
     started_at: Option<Instant>,
     endpoint_uri: String,
@@ -191,6 +202,7 @@ impl SingBoxManager {
             child: None,
             job: None,
             via_helper: false,
+            attached: false,
             pid: 0,
             started_at: None,
             endpoint_uri: String::new(),
@@ -386,16 +398,18 @@ pub fn set_ui_active(active: bool) {
 }
 
 pub fn stop_core() -> Result<bool, String> {
-    let (mut child_opt, via_helper, running_flag, stop_flag, conn_notify, ui_tx, groups_notify) = {
+    let (mut child_opt, via_helper, was_attached, running_flag, stop_flag, conn_notify, ui_tx, groups_notify) = {
         let mut mgr = global_mgr()
             .lock()
             .map_err(|_| "sing-box lock poisoned".to_string())?;
         let was_helper = mgr.via_helper;
+        let was_attached = mgr.attached;
         mgr.stop_flag.store(true, Ordering::SeqCst);
         mgr.running.store(false, Ordering::SeqCst);
         mgr.started_at = None;
         mgr.pid = 0;
         mgr.via_helper = false;
+        mgr.attached = false;
         mgr.endpoint_uri.clear();
         mgr.api_secret.clear();
         mgr.channel = None;
@@ -413,6 +427,7 @@ pub fn stop_core() -> Result<bool, String> {
         (
             mgr.child.take(),
             was_helper,
+            was_attached,
             mgr.running.clone(),
             mgr.stop_flag.clone(),
             mgr.connections_notify.clone(),
@@ -428,7 +443,7 @@ pub fn stop_core() -> Result<bool, String> {
     groups_notify.notify_waiters();
 
     let mut stopped = false;
-    if via_helper && helper::stop_kernel(true).unwrap_or(false) {
+    if (via_helper || was_attached) && helper::stop_kernel(true).unwrap_or(false) {
         stopped = true;
     }
     if let Some(ref mut child) = child_opt {
@@ -577,6 +592,7 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
         mgr.child = child_opt;
         mgr.job = job_handle;
         mgr.via_helper = use_helper;
+        mgr.attached = false;
         mgr.pid = pid;
         mgr.started_at = Some(Instant::now());
         mgr.endpoint_uri = endpoint_uri.clone();
@@ -804,11 +820,192 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
         });
     }
 
+    spawn_singbox_streams(
+        rt,
+        channel,
+        req.api_secret,
+        req.log_level,
+        stop_flag,
+        running_flag,
+        connections_active,
+        connections_notify,
+        ui_active,
+        ui_tx,
+        groups_notify,
+        telemetry,
+        grpc_logs_connected,
+    );
+    Ok(())
+}
+
+pub fn attach_core(req: AttachSingBoxRequest) -> Result<(), String> {
+    if req.api_port == 0 {
+        return Err("Invalid API port 0 for sing-box attach".to_string());
+    }
+    let host = req.api_host.trim();
+    let normalized_host = if host.is_empty() || host == "0.0.0.0" || host == "::" || host == "[::]" {
+        "127.0.0.1"
+    } else {
+        host.trim_matches(|c| c == '[' || c == ']')
+    };
+
+    if let Ok(addr) = format!("{normalized_host}:{}", req.api_port).parse::<std::net::SocketAddr>() {
+        std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(250))
+            .map_err(|e| format!("No sing-box kernel listening on {addr}: {e}"))?;
+    }
+
+    let endpoint_uri = if normalized_host.contains(':') {
+        format!("http://[{normalized_host}]:{}", req.api_port)
+    } else {
+        format!("http://{normalized_host}:{}", req.api_port)
+    };
+    let rt = tokio_rt();
+    let channel = rt.block_on(connect_channel(&endpoint_uri))?;
+    let _version = rt.block_on(fetch_version(channel.clone(), &req.api_secret))?;
+
+    let helper_status = helper::poll_status(0)
+        .ok()
+        .filter(|st| st.is_running);
+    let via_helper = helper_status.is_some();
+    let pid = helper_status.as_ref().and_then(|st| st.pid).unwrap_or(0);
+
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let running_flag = Arc::new(AtomicBool::new(true));
+    let grpc_logs_connected = Arc::new(AtomicBool::new(false));
+    let telemetry = Arc::new(Mutex::new(TelemetryState::default()));
+
+    let (connections_active, connections_notify, ui_active, ui_tx, groups_notify) = {
+        let mut mgr = global_mgr()
+            .lock()
+            .map_err(|_| "sing-box lock poisoned".to_string())?;
+        mgr.child = None;
+        mgr.job = None;
+        mgr.via_helper = via_helper;
+        mgr.attached = true;
+        mgr.pid = pid;
+        mgr.started_at = Some(Instant::now());
+        mgr.endpoint_uri = endpoint_uri;
+        mgr.api_secret = req.api_secret.clone();
+        mgr.channel = Some(channel.clone());
+        mgr.stop_flag = stop_flag.clone();
+        mgr.running = running_flag.clone();
+        mgr.telemetry = telemetry.clone();
+        (
+            mgr.connections_active.clone(),
+            mgr.connections_notify.clone(),
+            mgr.ui_active.clone(),
+            mgr.ui_tx.clone(),
+            mgr.groups_notify.clone(),
+        )
+    };
+
+    // Monitor unexpected exit of attached external sing-box instance
+    {
+        let sf = stop_flag.clone();
+        let rf = running_flag.clone();
+        let tel = telemetry.clone();
+        let ch = channel.clone();
+        let secret = req.api_secret.clone();
+        let gl = grpc_logs_connected.clone();
+        let crash_data_dir = req.data_dir.clone();
+        std::thread::spawn(move || {
+            let mut helper_seq = 0_u64;
+            let mut consecutive_failures = 0_u8;
+            while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_secs(2));
+                if sf.load(Ordering::Relaxed) || !rf.load(Ordering::Relaxed) {
+                    break;
+                }
+                if via_helper
+                    && let Some(st) = ingest_helper_logs(&tel, &mut helper_seq, !gl.load(Ordering::Relaxed))
+                    && !st.is_running
+                {
+                    if let Ok(mut mgr) = global_mgr().lock()
+                        && mgr.attached
+                    {
+                        mgr.pid = 0;
+                        mgr.via_helper = false;
+                        mgr.attached = false;
+                        mgr.started_at = None;
+                        rf.store(false, Ordering::SeqCst);
+                    }
+                    let fallback = st
+                        .error
+                        .filter(|e| !e.trim().is_empty())
+                        .unwrap_or_else(|| "Attached sing-box helper exited unexpectedly".to_string());
+                    if let Ok(mut guard) = tel.lock() {
+                        guard.finalize_and_record_crash(&crash_data_dir, st.exit_code, &fallback, true);
+                    }
+                    break;
+                }
+                if rt.block_on(fetch_version(ch.clone(), &secret)).is_ok() {
+                    consecutive_failures = 0;
+                } else {
+                    consecutive_failures += 1;
+                    if consecutive_failures >= 2 {
+                        if let Ok(mut mgr) = global_mgr().lock()
+                            && mgr.attached
+                        {
+                            mgr.pid = 0;
+                            mgr.via_helper = false;
+                            mgr.attached = false;
+                            mgr.started_at = None;
+                            rf.store(false, Ordering::SeqCst);
+                        }
+                        if let Ok(mut guard) = tel.lock() {
+                            guard.finalize_and_record_crash(
+                                &crash_data_dir,
+                                None,
+                                "Attached sing-box kernel disconnected unexpectedly",
+                                true,
+                            );
+                        }
+                        break;
+                    }
+                }
+            }
+        });
+    }
+
+    spawn_singbox_streams(
+        rt,
+        channel,
+        req.api_secret,
+        req.log_level,
+        stop_flag,
+        running_flag,
+        connections_active,
+        connections_notify,
+        ui_active,
+        ui_tx,
+        groups_notify,
+        telemetry,
+        grpc_logs_connected,
+    );
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_singbox_streams(
+    rt: &tokio::runtime::Runtime,
+    channel: Channel,
+    api_secret: String,
+    log_level: String,
+    stop_flag: Arc<AtomicBool>,
+    running_flag: Arc<AtomicBool>,
+    connections_active: Arc<AtomicBool>,
+    connections_notify: Arc<Notify>,
+    ui_active: Arc<AtomicBool>,
+    ui_tx: watch::Sender<u64>,
+    groups_notify: Arc<Notify>,
+    telemetry: Arc<Mutex<TelemetryState>>,
+    grpc_logs_connected: Arc<AtomicBool>,
+) {
     // Spawn 5 native gRPC stream tasks on shared Tokio runtime:
     // 1. SubscribeStatus (traffic + memory + goroutines; suspended while hidden in tray)
     {
         let ch = channel.clone();
-        let secret = req.api_secret.clone();
+        let secret = api_secret.clone();
         let sf = stop_flag.clone();
         let rf = running_flag.clone();
         let tel = telemetry.clone();
@@ -905,7 +1102,7 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
     // 2. SubscribeGroups (groups + URLTest delay completion notifications)
     {
         let ch = channel.clone();
-        let secret = req.api_secret.clone();
+        let secret = api_secret.clone();
         let sf = stop_flag.clone();
         let rf = running_flag.clone();
         let tel = telemetry.clone();
@@ -967,7 +1164,7 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
     // 3. SubscribeClashMode
     {
         let ch = channel.clone();
-        let secret = req.api_secret.clone();
+        let secret = api_secret.clone();
         let sf = stop_flag.clone();
         let rf = running_flag.clone();
         let tel = telemetry.clone();
@@ -1046,8 +1243,8 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
     // 4. SubscribeLog (always retained in bounded 900-entry ring buffer even while hidden in tray)
     {
         let ch = channel.clone();
-        let secret = req.api_secret.clone();
-        let threshold = log_threshold(&req.log_level);
+        let secret = api_secret.clone();
+        let threshold = log_threshold(&log_level);
         let sf = stop_flag.clone();
         let rf = running_flag.clone();
         let tel = telemetry.clone();
@@ -1121,7 +1318,7 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
     // 5. SubscribeConnections (P1-1: active only when user is on ConnectionsPage)
     {
         let ch = channel;
-        let secret = req.api_secret;
+        let secret = api_secret;
         let sf = stop_flag;
         let rf = running_flag;
         let tel = telemetry;
@@ -1220,8 +1417,6 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
             }
         });
     }
-
-    Ok(())
 }
 
 fn apply_connection_event(

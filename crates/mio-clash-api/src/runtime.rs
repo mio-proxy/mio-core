@@ -29,6 +29,16 @@ pub struct StartMihomoRequest {
     pub tun_enabled: bool,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachMihomoRequest {
+    pub data_dir: String,
+    pub controller_base_url: String,
+    pub controller_ws_base_url: String,
+    pub controller_secret: String,
+    pub log_level: String,
+}
+
 struct TelemetryState {
     upload_speed: f64,
     download_speed: f64,
@@ -111,6 +121,7 @@ struct MihomoManager {
     child: Option<Child>,
     job: Option<JobHandle>,
     via_helper: bool,
+    attached: bool,
     pid: u32,
     started_at: Option<Instant>,
     controller_base_url: String,
@@ -129,6 +140,7 @@ impl MihomoManager {
             child: None,
             job: None,
             via_helper: false,
+            attached: false,
             pid: 0,
             started_at: None,
             controller_base_url: String::new(),
@@ -262,16 +274,18 @@ pub fn set_ui_active(active: bool) {
 }
 
 pub fn stop_core() -> Result<bool, String> {
-    let (mut child_opt, via_helper, running_flag, stop_flag, ui_cond) = {
+    let (mut child_opt, via_helper, was_attached, running_flag, stop_flag, ui_cond) = {
         let mut mgr = global_mgr()
             .lock()
             .map_err(|_| "mihomo lock poisoned".to_string())?;
         let was_helper = mgr.via_helper;
+        let was_attached = mgr.attached;
         mgr.stop_flag.store(true, Ordering::SeqCst);
         mgr.running.store(false, Ordering::SeqCst);
         mgr.started_at = None;
         mgr.pid = 0;
         mgr.via_helper = false;
+        mgr.attached = false;
         mgr.controller_base_url.clear();
         mgr.controller_secret.clear();
         mgr.job = None;
@@ -285,6 +299,7 @@ pub fn stop_core() -> Result<bool, String> {
         (
             mgr.child.take(),
             was_helper,
+            was_attached,
             mgr.running.clone(),
             mgr.stop_flag.clone(),
             mgr.ui_cond.clone(),
@@ -298,7 +313,7 @@ pub fn stop_core() -> Result<bool, String> {
     }
 
     let mut stopped = false;
-    if via_helper && helper::stop_kernel(true).unwrap_or(false) {
+    if (via_helper || was_attached) && helper::stop_kernel(true).unwrap_or(false) {
         stopped = true;
     }
     if let Some(ref mut child) = child_opt {
@@ -416,6 +431,7 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
         mgr.child = child_opt;
         mgr.job = job_handle;
         mgr.via_helper = use_helper;
+        mgr.attached = false;
         mgr.pid = pid;
         mgr.started_at = Some(Instant::now());
         mgr.controller_base_url = req.controller_base_url.clone();
@@ -647,12 +663,185 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
         });
     }
 
+    spawn_mihomo_collectors(
+        req.controller_ws_base_url,
+        req.controller_secret,
+        req.log_level,
+        stop_flag,
+        running_flag,
+        connections_active,
+        ui_active,
+        ui_cond,
+        telemetry,
+        ws_logs_connected,
+    );
+    Ok(())
+}
+
+fn probe_clash_version(base_url: &str, secret: &str, timeout_ms: u64) -> Result<(), String> {
+    let check_url = format!("{}/version", base_url.trim_end_matches('/'));
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .proxy(None)
+        .timeout_connect(Some(Duration::from_millis(timeout_ms)))
+        .timeout_global(Some(Duration::from_millis(timeout_ms)))
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let mut req_builder = agent.get(&check_url);
+    if !secret.is_empty() {
+        req_builder = req_builder.header("Authorization", &format!("Bearer {secret}"));
+    }
+    let resp = req_builder
+        .call()
+        .map_err(|e| format!("Clash API probe failed ({check_url}): {e}"))?;
+    let code = resp.status().as_u16();
+    if code >= 200 && code < 300 {
+        Ok(())
+    } else {
+        Err(format!("Clash API probe returned HTTP {code}"))
+    }
+}
+
+pub fn attach_core(req: AttachMihomoRequest) -> Result<(), String> {
+    let base = req.controller_base_url.trim().trim_end_matches('/').to_string();
+    if base.is_empty() {
+        return Err("Empty controller base URL".to_string());
+    }
+    probe_clash_version(&base, &req.controller_secret, 450)?;
+
+    let helper_status = helper::poll_status(0)
+        .ok()
+        .filter(|st| st.is_running);
+    let via_helper = helper_status.is_some();
+    let pid = helper_status.as_ref().and_then(|st| st.pid).unwrap_or(0);
+
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let running_flag = Arc::new(AtomicBool::new(true));
+    let ws_logs_connected = Arc::new(AtomicBool::new(false));
+    let telemetry = Arc::new(Mutex::new(TelemetryState::default()));
+
+    let (connections_active, ui_active, ui_cond) = {
+        let mut mgr = global_mgr()
+            .lock()
+            .map_err(|_| "mihomo lock poisoned".to_string())?;
+        mgr.child = None;
+        mgr.job = None;
+        mgr.via_helper = via_helper;
+        mgr.attached = true;
+        mgr.pid = pid;
+        mgr.started_at = Some(Instant::now());
+        mgr.controller_base_url = base.clone();
+        mgr.controller_secret = req.controller_secret.clone();
+        mgr.stop_flag = stop_flag.clone();
+        mgr.running = running_flag.clone();
+        mgr.telemetry = telemetry.clone();
+        (
+            mgr.connections_active.clone(),
+            mgr.ui_active.clone(),
+            mgr.ui_cond.clone(),
+        )
+    };
+
+    {
+        let sf = stop_flag.clone();
+        let rf = running_flag.clone();
+        let tel = telemetry.clone();
+        let secret = req.controller_secret.clone();
+        let ws_conn = ws_logs_connected.clone();
+        let crash_data_dir = req.data_dir.clone();
+        std::thread::spawn(move || {
+            let mut helper_seq = 0_u64;
+            let mut consecutive_failures = 0_u8;
+            while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_secs(2));
+                if sf.load(Ordering::Relaxed) || !rf.load(Ordering::Relaxed) {
+                    break;
+                }
+                if via_helper
+                    && let Some(st) = ingest_helper_logs(&tel, &mut helper_seq, !ws_conn.load(Ordering::Relaxed))
+                    && !st.is_running
+                {
+                    if let Ok(mut mgr) = global_mgr().lock()
+                        && mgr.attached
+                    {
+                        mgr.pid = 0;
+                        mgr.via_helper = false;
+                        mgr.attached = false;
+                        mgr.started_at = None;
+                        rf.store(false, Ordering::SeqCst);
+                    }
+                    let fallback = st
+                        .error
+                        .filter(|e| !e.trim().is_empty())
+                        .unwrap_or_else(|| "Attached mihomo helper exited unexpectedly".to_string());
+                    if let Ok(mut guard) = tel.lock() {
+                        guard.finalize_and_record_crash(&crash_data_dir, st.exit_code, &fallback, true);
+                    }
+                    break;
+                }
+                if probe_clash_version(&base, &secret, 1000).is_ok() {
+                    consecutive_failures = 0;
+                } else {
+                    consecutive_failures += 1;
+                    if consecutive_failures >= 2 {
+                        if let Ok(mut mgr) = global_mgr().lock()
+                            && mgr.attached
+                        {
+                            mgr.pid = 0;
+                            mgr.via_helper = false;
+                            mgr.attached = false;
+                            mgr.started_at = None;
+                            rf.store(false, Ordering::SeqCst);
+                        }
+                        if let Ok(mut guard) = tel.lock() {
+                            guard.finalize_and_record_crash(
+                                &crash_data_dir,
+                                None,
+                                "Attached mihomo kernel disconnected unexpectedly",
+                                true,
+                            );
+                        }
+                        break;
+                    }
+                }
+            }
+        });
+    }
+
+    spawn_mihomo_collectors(
+        req.controller_ws_base_url,
+        req.controller_secret,
+        req.log_level,
+        stop_flag,
+        running_flag,
+        connections_active,
+        ui_active,
+        ui_cond,
+        telemetry,
+        ws_logs_connected,
+    );
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_mihomo_collectors(
+    controller_ws_base_url: String,
+    controller_secret: String,
+    log_level: String,
+    stop_flag: Arc<AtomicBool>,
+    running_flag: Arc<AtomicBool>,
+    connections_active: Arc<AtomicBool>,
+    ui_active: Arc<AtomicBool>,
+    ui_cond: Arc<(Mutex<()>, Condvar)>,
+    telemetry: Arc<Mutex<TelemetryState>>,
+    ws_logs_connected: Arc<AtomicBool>,
+) {
     // Telemetry WebSocket collectors (suspended while hidden in tray)
-    let ws_base = req.controller_ws_base_url.trim_end_matches('/');
+    let ws_base = controller_ws_base_url.trim_end_matches('/');
     {
         let tel = telemetry.clone();
         spawn_ws_collector(
-            build_ws_url(ws_base, &req.controller_secret, "/traffic"),
+            build_ws_url(ws_base, &controller_secret, "/traffic"),
             stop_flag.clone(),
             running_flag.clone(),
             ui_active.clone(),
@@ -674,7 +863,7 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
     {
         let tel = telemetry.clone();
         spawn_ws_collector(
-            build_ws_url(ws_base, &req.controller_secret, "/memory"),
+            build_ws_url(ws_base, &controller_secret, "/memory"),
             stop_flag.clone(),
             running_flag.clone(),
             ui_active.clone(),
@@ -694,7 +883,7 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
     // when inactive we still open a lightweight connection or skip heavy string allocation when connections_active is false.
     {
         let tel = telemetry.clone();
-        let ws_url = build_ws_url(ws_base, &req.controller_secret, "/connections");
+        let ws_url = build_ws_url(ws_base, &controller_secret, "/connections");
         let sf = stop_flag.clone();
         let rf = running_flag.clone();
         let active_flag = connections_active;
@@ -754,14 +943,14 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
     }
     {
         let tel = telemetry;
-        let mihomo_lvl = match req.log_level.to_ascii_lowercase().as_str() {
+        let mihomo_lvl = match log_level.to_ascii_lowercase().as_str() {
             "trace" | "debug" => "debug",
             "warn" | "warning" => "warning",
             "error" | "fatal" | "panic" => "error",
             _ => "info",
         };
         let path = format!("/logs?level={mihomo_lvl}");
-        let ws_url = build_ws_url(ws_base, &req.controller_secret, &path);
+        let ws_url = build_ws_url(ws_base, &controller_secret, &path);
         let sf = stop_flag;
         let rf = running_flag;
         let ws_conn = ws_logs_connected;
@@ -815,8 +1004,6 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
             }
         });
     }
-
-    Ok(())
 }
 
 pub fn poll_core_state(after_log_id: u32) -> Result<CoreStatePoll, String> {

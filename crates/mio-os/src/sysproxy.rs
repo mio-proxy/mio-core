@@ -299,7 +299,7 @@ pub fn set_system_proxy(enabled: bool, port: u16) -> Result<(), String> {
     }
 }
 
-pub fn open_proxy_terminal(port: u16, title: &str) -> Result<(), String> {
+pub fn open_proxy_terminal(port: u16, title: &str, shell: &str) -> Result<(), String> {
     let http_url = format!("http://127.0.0.1:{port}");
     let socks_url = format!("socks5://127.0.0.1:{port}");
     let clean_title = if title.trim().is_empty() {
@@ -307,9 +307,40 @@ pub fn open_proxy_terminal(port: u16, title: &str) -> Result<(), String> {
     } else {
         title.trim()
     };
+    let use_powershell = shell.trim().eq_ignore_ascii_case("powershell")
+        || shell.trim().eq_ignore_ascii_case("pwsh");
 
     #[cfg(target_os = "windows")]
     {
+        if use_powershell {
+            let ps_init = format!(
+                "$env:HTTP_PROXY='{http_url}'; $env:HTTPS_PROXY='{http_url}'; $env:ALL_PROXY='{socks_url}'; $Host.UI.RawUI.WindowTitle='{clean_title} ({port})'"
+            );
+            let pwsh_exe = if crate::process::find_in_path(&["pwsh.exe"]).is_some() {
+                "pwsh.exe"
+            } else {
+                "powershell.exe"
+            };
+            let wt_res = std::process::Command::new("wt.exe")
+                .args([pwsh_exe, "-NoExit", "-Command", &ps_init])
+                .spawn();
+            if wt_res.is_ok() {
+                return Ok(());
+            }
+            std::process::Command::new("cmd.exe")
+                .args([
+                    "/c",
+                    "start",
+                    pwsh_exe,
+                    "-NoExit",
+                    "-Command",
+                    &ps_init,
+                ])
+                .spawn()
+                .map_err(|e| format!("Failed launching PowerShell terminal: {e}"))?;
+            return Ok(());
+        }
+
         let cmd_init = format!(
             "set HTTP_PROXY={http_url}&& set HTTPS_PROXY={http_url}&& set ALL_PROXY={socks_url}&& title {clean_title} ({port})"
         );
@@ -328,6 +359,7 @@ pub fn open_proxy_terminal(port: u16, title: &str) -> Result<(), String> {
 
     #[cfg(target_os = "macos")]
     {
+        let _ = use_powershell;
         let script = format!(
             "tell application \"Terminal\" to do script \"export http_proxy={http_url} https_proxy={http_url} all_proxy={socks_url}\""
         );
@@ -340,6 +372,7 @@ pub fn open_proxy_terminal(port: u16, title: &str) -> Result<(), String> {
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
+        let _ = use_powershell;
         std::process::Command::new("sh")
             .args([
                 "-c",

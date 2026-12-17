@@ -7,8 +7,10 @@ import { AlertDialog } from "nsh/base";
 import { Application, type WindowProgress } from "nsh/desktop";
 import {
   buildDefaultPreferences,
+  buildProxyShellCommand,
   collectUniqueLeafTargets,
   recalculateEffectiveDelays,
+  shouldClearKernelCache,
   shouldRefreshRemoteProfile,
 } from "./config";
 import { DEFAULT_CONNECTIVITY_TARGETS, probeAllTargets } from "./connectivity";
@@ -20,10 +22,12 @@ import type {
   BackupPayload,
   ConnectionItem,
   ConnectivityResult,
+  CopyShellFormat,
   CoreCapabilities,
   InboundOutboundSummary,
   KernelDownloadProgress,
   KernelInfo,
+  KernelLatestCheckResult,
   KernelType,
   LogEntry,
   LogLevel,
@@ -38,6 +42,8 @@ import type {
   ProfileType,
   ProxyCoreAdapter,
   ServiceStatus,
+  SettingsCategory,
+  TerminalShell,
   ToastItem,
   TrafficStats,
 } from "./types";
@@ -163,6 +169,7 @@ export async function ensureAppDirs(): Promise<AppPaths> {
 
 // Reactive State Signals
 export const activeTab = signal<NavTab>("dashboard");
+export const settingsActiveTab = signal<SettingsCategory>("kernel");
 export const windowVisible = signal<boolean>(true);
 export const serviceStatus = signal<ServiceStatus>("stopped");
 export const uptimeSeconds = signal<number>(0);
@@ -178,6 +185,8 @@ export const kernelInfo = signal<KernelInfo>({
   versionError: null,
 });
 export const kernelBusy = signal<boolean>(false);
+export const kernelChecking = signal<boolean>(false);
+export const latestKernelCheck = signal<KernelLatestCheckResult | null>(null);
 export const kernelBusyMessage = signal<string>("");
 export const kernelDownloadProgress = signal<KernelDownloadProgress | null>(null);
 export const windowTaskbarProgress = computed<WindowProgress | null>(() => {
@@ -589,17 +598,7 @@ export async function initializeApp(): Promise<void> {
   privilegeStatus.set(adapter.getPrivilegeStatus());
   setColorScheme(preferences().theme);
 
-  // P1-3: Clean up stale OS system proxy left from previous ungraceful shutdown
-  try {
-    const cleaned = await adapter.cleanupStaleSystemProxy(preferences().mixedPort);
-    if (cleaned) {
-      appendAppLog("warn", t("appStartupStaleProxyCleaned"));
-    }
-  } catch {
-    // Ignore probe errors
-  }
-
-  // Load profiles list
+  // Load profiles list first so re-attach / auto-connect sees selected profile overrides
   try {
     if (await fs.exists(paths.profilesIndexFile)) {
       const raw = await fs.readFile(paths.profilesIndexFile, "utf8");
@@ -662,8 +661,21 @@ export async function initializeApp(): Promise<void> {
   void refreshPrivilegeStatus();
   startAutoUpdateTimer();
 
-  if (preferences().autoConnect && info.installed && info.supported !== false && selectedProfile()) {
-    void startService();
+  const reattached = await tryReattachExistingCore(paths.root);
+  if (!reattached) {
+    // P1-3: Clean up stale OS system proxy left from previous ungraceful shutdown
+    try {
+      const cleaned = await adapter.cleanupStaleSystemProxy(preferences().mixedPort);
+      if (cleaned) {
+        appendAppLog("warn", t("appStartupStaleProxyCleaned"));
+      }
+    } catch {
+      // Ignore probe errors
+    }
+
+    if (preferences().autoConnect && info.installed && info.supported !== false && selectedProfile()) {
+      void startService();
+    }
   }
 
   // P2: Optional quiet startup check via NSH native updater
@@ -756,6 +768,7 @@ export async function startService(): Promise<boolean> {
       logLevel: preferences().coreLogLevel,
       tunEnabled: preferences().tunEnabled,
     });
+    await persistLastApiEndpoint(prepared);
 
     uptimeBaselineSecs = null;
     runningCoreElevated = Boolean(privilegeStatus().isElevated) || preferences().tunEnabled;
@@ -851,6 +864,7 @@ export async function stopService(): Promise<void> {
     }
     appendAppLog("info", `${activeBrand.kernelName} stopped`);
   } finally {
+    await persistLastApiEndpoint(null);
     activeRuntimeEndpoint = null;
     runningCoreElevated = false;
     batch(() => {
@@ -965,6 +979,7 @@ async function fastRestartCore(options?: {
       logLevel: preferences().coreLogLevel,
       tunEnabled: preferences().tunEnabled,
     });
+    await persistLastApiEndpoint(prepared);
 
     ioSummary.set({ inboundCount: prepared.inboundCount, outboundCount: prepared.outboundCount });
     runningCoreElevated = Boolean(privilegeStatus().isElevated) || preferences().tunEnabled;
@@ -1065,6 +1080,7 @@ async function applyLiveConfigReload(options?: { rollbackPrefs?: AppPreferences 
       });
       await adapter.hotReloadConfig({ dataDir: paths.root, prepared });
       activeRuntimeEndpoint = prepared;
+      await persistLastApiEndpoint(prepared);
       ioSummary.set({ inboundCount: prepared.inboundCount, outboundCount: prepared.outboundCount });
       if (preferences().systemProxyEnabled) {
         await adapter.setSystemProxy(true, preferences().mixedPort).catch(() => undefined);
@@ -1094,6 +1110,9 @@ export async function updatePreferences(
   const next = { ...prev, ...patch };
   preferences.set(next);
 
+  if (patch.kernelType !== undefined && patch.kernelType !== prev.kernelType) {
+    latestKernelCheck.set(null);
+  }
   if (patch.theme && patch.theme !== prev.theme) {
     setColorScheme(patch.theme);
   }
@@ -1861,6 +1880,155 @@ export function cancelKernelDownloadAction(): void {
   }
 }
 
+async function persistLastApiEndpoint(endpoint: PreparedRuntime | null): Promise<void> {
+  const adapter = requireAdapter();
+  if (!endpoint) {
+    if (!preferences().lastApiPort && !preferences().lastApiSecretProtected && !preferences().lastApiHost) {
+      return;
+    }
+    preferences.update((p) => ({
+      ...p,
+      lastApiHost: "",
+      lastApiPort: 0,
+      lastApiSecretProtected: "",
+    }));
+    await persistPreferences().catch(() => undefined);
+    return;
+  }
+
+  let protectedSecret = "";
+  if (endpoint.apiSecret) {
+    try {
+      protectedSecret = await adapter.protectSecret(endpoint.apiSecret);
+    } catch {
+      protectedSecret = "";
+    }
+  }
+  preferences.update((p) => ({
+    ...p,
+    lastApiHost: endpoint.apiHost,
+    lastApiPort: endpoint.apiPort,
+    lastApiSecretProtected: protectedSecret,
+  }));
+  await persistPreferences().catch(() => undefined);
+}
+
+async function tryReattachExistingCore(dataRoot: string): Promise<boolean> {
+  const adapter = requireAdapter();
+  const p = preferences();
+  if (!p.lastApiPort || p.lastApiPort <= 0) {
+    return false;
+  }
+  const host = p.lastApiHost || "127.0.0.1";
+  let secret = "";
+  if (p.lastApiSecretProtected) {
+    try {
+      secret = await adapter.unprotectSecret(p.lastApiSecretProtected);
+    } catch {
+      await persistLastApiEndpoint(null);
+      return false;
+    }
+  }
+  try {
+    await adapter.attachCore({
+      dataDir: dataRoot,
+      apiHost: host,
+      apiPort: p.lastApiPort,
+      apiSecret: secret,
+      logLevel: p.coreLogLevel,
+    });
+    activeRuntimeEndpoint = {
+      runtimeContent: "",
+      apiHost: host,
+      apiPort: p.lastApiPort,
+      apiSecret: secret,
+      mixedPort: p.mixedPort,
+      inboundCount: ioSummary().inboundCount,
+      outboundCount: ioSummary().outboundCount,
+    };
+    uptimeBaselineSecs = null;
+    runningCoreElevated = Boolean(privilegeStatus().isElevated) || p.tunEnabled;
+    uptimeSeconds.set(0);
+    serviceStatus.set("running");
+    if (windowVisible()) {
+      startCorePolling();
+    }
+    appendAppLog(
+      "info",
+      t("logCoreReattached", {
+        kernelName: activeBrand.kernelName,
+        host,
+        port: String(p.lastApiPort),
+      }),
+    );
+    const modeCfg = await adapter.fetchModeConfig().catch(() => null);
+    if (modeCfg?.modeList.length) {
+      availableModes.set(modeCfg.modeList);
+    }
+    await refreshGroups().catch(() => undefined);
+    setTimeout(() => {
+      if (serviceStatus() === "running") {
+        void testConnectivityAll();
+      }
+    }, 450);
+    return true;
+  } catch {
+    await persistLastApiEndpoint(null);
+    return false;
+  }
+}
+
+async function applyKernelCacheCleanupIfNeeded(
+  dataRoot: string,
+  nextType: KernelType,
+  isCustomInstall: boolean,
+): Promise<void> {
+  const adapter = requireAdapter();
+  const prevPrefs = preferences();
+  const hadInstalled = Boolean(kernelInfo().installed);
+  if (
+    shouldClearKernelCache(
+      prevPrefs.kernelCacheCleanupPolicy,
+      hadInstalled,
+      prevPrefs.lastInstalledKernelType,
+      nextType,
+      isCustomInstall,
+    )
+  ) {
+    try {
+      await adapter.clearKernelCache(dataRoot);
+    } catch {
+      // Non-fatal cache cleanup error
+    }
+  }
+}
+
+export async function checkLatestKernelAction(): Promise<void> {
+  const adapter = requireAdapter();
+  if (kernelBusy() || kernelChecking()) return;
+  kernelChecking.set(true);
+  try {
+    const paths = await ensureAppDirs();
+    const res = await adapter.checkLatestKernel(
+      paths.root,
+      preferences().kernelType,
+      preferences().downloadMirror,
+    );
+    latestKernelCheck.set(res);
+    if (res.hasUpdate) {
+      addToast("info", t("kernelUpdateAvailable", { version: res.latestVersion }));
+    } else {
+      addToast("success", t("kernelUpToDate", { version: res.latestVersion || res.currentVersion }));
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    appendAppLog("error", `Kernel update check failed: ${msg}`);
+    addToast("error", t("settingsSectionKernel"), msg);
+  } finally {
+    kernelChecking.set(false);
+  }
+}
+
 export async function updateKernelLatest(): Promise<void> {
   const adapter = requireAdapter();
   if (kernelBusy()) return;
@@ -1894,6 +2062,10 @@ export async function updateKernelLatest(): Promise<void> {
 
   try {
     const paths = await ensureAppDirs();
+    if (serviceStatus() === "running") {
+      await stopService();
+    }
+    await applyKernelCacheCleanupIfNeeded(paths.root, preferences().kernelType, false);
     kernelBusyMessage.set(t("kernelInstalling"));
     const info = await adapter.installLatestKernel(
       paths.root,
@@ -1901,6 +2073,9 @@ export async function updateKernelLatest(): Promise<void> {
       preferences().downloadMirror,
     );
     kernelInfo.set(info);
+    latestKernelCheck.set(null);
+    preferences.update((p) => ({ ...p, lastInstalledKernelType: preferences().kernelType }));
+    await persistPreferences().catch(() => undefined);
     appendAppLog("info", t("kernelInstallOk", { version: info.version }));
     addToast("success", t("kernelInstallOk", { version: info.version }), info.path);
   } catch (err) {
@@ -1973,8 +2148,13 @@ export async function installCustomKernelPicked(): Promise<void> {
       totalAttempts: 1,
       cancelled: false,
     });
+    if (serviceStatus() === "running") {
+      await stopService();
+    }
+    await applyKernelCacheCleanupIfNeeded(paths.root, preferences().kernelType, true);
     const info = await adapter.installCustomKernelStaged(paths.root, stagedPath, first.file.name);
     kernelInfo.set(info);
+    latestKernelCheck.set(null);
     appendAppLog("info", t("kernelInstallOk", { version: info.version }));
     addToast("success", t("kernelInstallOk", { version: info.version }), info.path);
   } catch (err) {
@@ -1994,8 +2174,13 @@ export async function installCustomKernelPath(filePath: string): Promise<void> {
   kernelBusyMessage.set(t("kernelInstalling"));
   try {
     const paths = await ensureAppDirs();
+    if (serviceStatus() === "running") {
+      await stopService();
+    }
+    await applyKernelCacheCleanupIfNeeded(paths.root, preferences().kernelType, true);
     const info = await adapter.installCustomKernelPath(paths.root, filePath);
     kernelInfo.set(info);
+    latestKernelCheck.set(null);
     appendAppLog("info", t("kernelInstallOk", { version: info.version }));
     addToast("success", t("kernelInstallOk", { version: info.version }), info.path);
   } catch (err) {
@@ -2016,6 +2201,9 @@ export async function uninstallKernelAction(): Promise<void> {
   const paths = await ensureAppDirs();
   const next = await adapter.uninstallKernel(paths.root);
   kernelInfo.set(next);
+  latestKernelCheck.set(null);
+  preferences.update((p) => ({ ...p, lastInstalledKernelType: null }));
+  await persistPreferences().catch(() => undefined);
   appendAppLog("info", t("kernelUninstall"));
   addToast("info", t("kernelUninstall"), t("actionSuccess"));
 }
@@ -2025,11 +2213,18 @@ export async function copyToClipboard(text: string): Promise<void> {
   addToast("info", t("copied"));
 }
 
-export async function openTerminalWithCurrentProxy(): Promise<void> {
+export async function openTerminalWithCurrentProxy(shell: TerminalShell = "cmd"): Promise<void> {
   await requireAdapter().openProxyTerminal(
     preferences().mixedPort,
     `${activeBrand.appName} Proxy`,
+    shell,
   );
+}
+
+export async function copyProxyCommand(format: CopyShellFormat): Promise<void> {
+  const cmd = buildProxyShellCommand(preferences().mixedPort, format);
+  await Clipboard.writeText(cmd);
+  addToast("success", t("copiedProxyCommand"), cmd);
 }
 
 export async function openWebUIInBrowser(): Promise<void> {
@@ -2038,6 +2233,20 @@ export async function openWebUIInBrowser(): Promise<void> {
   const host = ep?.apiHost || "127.0.0.1";
   const port = ep?.apiPort || activeBrand.defaultApiPort;
   const secret = ep?.apiSecret || "";
+  if (adapter.configureWebUiBootstrap) {
+    try {
+      const boot = await adapter.configureWebUiBootstrap(host, port, secret, activeBrand.appName);
+      if (boot?.url) {
+        await openUrl(boot.url);
+        return;
+      }
+    } catch (err) {
+      appendAppLog(
+        "warn",
+        `Local WebUI bootstrap fallback: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
   await openUrl(adapter.buildWebUiUrl(host, port, secret));
 }
 
@@ -2067,10 +2276,21 @@ export async function exportBackupToClipboardOrFile(): Promise<void> {
       content: await readProfileContent(p),
     })),
   );
+  const {
+    lastApiHost: _host,
+    lastApiPort: _port,
+    lastApiSecretProtected: _secret,
+    ...portablePrefs
+  } = preferences();
   const payload: BackupPayload = {
     version: 1,
     exportedAt: new Date().toISOString(),
-    preferences: preferences(),
+    preferences: {
+      ...portablePrefs,
+      lastApiHost: "",
+      lastApiPort: 0,
+      lastApiSecretProtected: "",
+    },
     profiles: fullProfiles,
   };
   const paths = await ensureAppDirs();

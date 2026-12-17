@@ -1,5 +1,5 @@
 import { Scroll, Text, View, signal } from "nsh";
-import { Input } from "nsh/base";
+import { Input, Menu, MenuItem, MenuSeparator } from "nsh/base";
 import {
   AppleButton,
   AppleCard,
@@ -27,6 +27,7 @@ import {
   availableModes,
   connections,
   connectivityResults,
+  copyProxyCommand,
   getAppBrand,
   getCoreCapabilities,
   ioSummary,
@@ -401,12 +402,72 @@ export function DashboardPage() {
           class="flex-[1.6] min-w-0"
           right={
             <View class="flex-row items-center gap-1.5">
-              <CircularIconButton
-                accessibilityLabel={t("openTerminal")}
-                disabled={!showDashboardMetrics()}
-                icon={<TerminalIcon size={14} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
-                onPress={() => void openTerminalWithCurrentProxy()}
-              />
+              {showDashboardMetrics() ? (
+                <Menu
+                  placement="bottom"
+                  align="end"
+                  popupClass="min-w-[204px] p-1 rounded-[10px] bg-white/96 dark:bg-[#2C2C2E]/96 border border-black/[0.08] dark:border-white/[0.12] shadow-[0_8px_24px_rgba(0,0,0,0.14)] dark:shadow-[0_10px_28px_rgba(0,0,0,0.5)]"
+                  trigger={
+                    <View
+                      role="button"
+                      accessible
+                      accessibilityLabel={t("openTerminal")}
+                      class="w-[30px] h-[30px] rounded-full items-center justify-center transition-all duration-150 active:scale-[0.93] bg-white hover:bg-[#FAFAFC] border border-black/[0.11] shadow-[0_1px_1.5px_rgba(0,0,0,0.05)] dark:bg-white/[0.10] dark:hover:bg-white/[0.15] dark:border-white/[0.12] shrink-0"
+                    >
+                      <TerminalIcon size={14} color={dark() ? "#E5E5EA" : "#1D1D1F"} />
+                    </View>
+                  }
+                >
+                  <MenuItem
+                    class="px-2.5 py-1.5 rounded-[6px] hover:bg-black/[0.06] dark:hover:bg-white/[0.10]"
+                    onSelect={() => void openTerminalWithCurrentProxy("cmd")}
+                  >
+                    <Text class="text-[12.5px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
+                      {t("openCmdTerminal")}
+                    </Text>
+                  </MenuItem>
+                  <MenuItem
+                    class="px-2.5 py-1.5 rounded-[6px] hover:bg-black/[0.06] dark:hover:bg-white/[0.10]"
+                    onSelect={() => void openTerminalWithCurrentProxy("powershell")}
+                  >
+                    <Text class="text-[12.5px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
+                      {t("openPowerShellTerminal")}
+                    </Text>
+                  </MenuItem>
+                  <MenuSeparator class="my-1 h-[1px] bg-black/[0.06] dark:bg-white/[0.08]" />
+                  <MenuItem
+                    class="px-2.5 py-1.5 rounded-[6px] hover:bg-black/[0.06] dark:hover:bg-white/[0.10]"
+                    onSelect={() => void copyProxyCommand("cmd")}
+                  >
+                    <Text class="text-[12px] text-[#515156] dark:text-[#AEAEB2]">
+                      {t("copyCmdProxy")}
+                    </Text>
+                  </MenuItem>
+                  <MenuItem
+                    class="px-2.5 py-1.5 rounded-[6px] hover:bg-black/[0.06] dark:hover:bg-white/[0.10]"
+                    onSelect={() => void copyProxyCommand("powershell")}
+                  >
+                    <Text class="text-[12px] text-[#515156] dark:text-[#AEAEB2]">
+                      {t("copyPowerShellProxy")}
+                    </Text>
+                  </MenuItem>
+                  <MenuItem
+                    class="px-2.5 py-1.5 rounded-[6px] hover:bg-black/[0.06] dark:hover:bg-white/[0.10]"
+                    onSelect={() => void copyProxyCommand("bash")}
+                  >
+                    <Text class="text-[12px] text-[#515156] dark:text-[#AEAEB2]">
+                      {t("copyBashProxy")}
+                    </Text>
+                  </MenuItem>
+                </Menu>
+              ) : (
+                <CircularIconButton
+                  accessibilityLabel={t("openTerminal")}
+                  disabled
+                  icon={<TerminalIcon size={14} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                  onPress={() => undefined}
+                />
+              )}
               <CircularIconButton
                 accessibilityLabel={t("openWebUI")}
                 disabled={!showDashboardMetrics()}
@@ -484,16 +545,25 @@ export function DashboardPage() {
               </View>
             </View>
 
-            <View class="flex-row items-center justify-between gap-3 pt-1 border-t border-black/[0.05] dark:border-white/[0.06]">
-              <Text class="text-[12.5px] text-[#515156] dark:text-[#98989D]">{t("logLevel")}</Text>
-              <AppleSelect
-                class="w-[116px]"
-                disabled={!canEditOverrides()}
-                value={prefs().coreLogLevel}
-                items={LOG_LEVEL_ITEMS}
-                accessibilityLabel={t("logLevel")}
-                onChange={(val) => void updatePreferences({ coreLogLevel: val as LogLevel }, { restartCore: true })}
-              />
+            <View class="flex-col gap-2 pt-1 border-t border-black/[0.05] dark:border-white/[0.06]">
+              <View class="flex-row items-center justify-between gap-3">
+                <Text class="text-[12.5px] text-[#515156] dark:text-[#98989D]">{t("logLevel")}</Text>
+                <AppleSelect
+                  class="w-[116px]"
+                  disabled={!canEditOverrides()}
+                  value={prefs().coreLogLevel}
+                  items={LOG_LEVEL_ITEMS}
+                  accessibilityLabel={t("logLevel")}
+                  onChange={(val) => void updatePreferences({ coreLogLevel: val as LogLevel }, { restartCore: true })}
+                />
+              </View>
+              {(prefs().coreLogLevel === "debug" || prefs().coreLogLevel === "trace") && (
+                <View class="px-2.5 py-1.5 rounded-[7px] bg-[#FF9500]/12 dark:bg-[#FF9F0A]/14 border border-[#FF9500]/26 dark:border-[#FF9F0A]/28">
+                  <Text class="text-[11px] font-medium text-[#B25000] dark:text-[#FF9F0A]">
+                    {t("highVolumeLogHint")}
+                  </Text>
+                </View>
+              )}
             </View>
           </View>
         </AppleCard>

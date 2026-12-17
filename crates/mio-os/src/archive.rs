@@ -28,6 +28,38 @@ pub struct KernelDownloadProgress {
     pub cancelled: bool,
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KernelLatestCheckResult {
+    pub kernel_type: String,
+    pub current_version: String,
+    pub latest_version: String,
+    pub asset_name: String,
+    pub has_update: bool,
+    pub checked_at_ms: u64,
+}
+
+pub fn current_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+pub fn kernel_versions_differ(current: &str, latest: &str) -> bool {
+    let norm = |s: &str| {
+        s.trim()
+            .trim_start_matches(['v', 'V'])
+            .to_ascii_lowercase()
+    };
+    let cur = norm(current);
+    let lat = norm(latest);
+    if cur.is_empty() {
+        return !lat.is_empty();
+    }
+    cur != lat
+}
+
 impl Default for KernelDownloadProgress {
     fn default() -> Self {
         Self {
@@ -1110,6 +1142,134 @@ pub fn remove_managed_kernel_and_sidecars(
     Ok(())
 }
 
+fn builtin_marker_path(bin_dir: &Path, canonical_binary_name: &str) -> PathBuf {
+    bin_dir.join(format!(".{canonical_binary_name}.builtin-marker"))
+}
+
+fn file_identity_string(path: &Path) -> Result<String, String> {
+    let meta = std::fs::metadata(path)
+        .map_err(|e| format!("Failed reading metadata '{}': {e}", path.display()))?;
+    let modified_nanos = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    Ok(format!("{}:{modified_nanos}", meta.len()))
+}
+
+pub fn resolve_builtin_binary_path(canonical_binary_name: &str) -> Option<PathBuf> {
+    let exe_path = std::env::current_exe().ok()?;
+    let exe_dir = exe_path.parent()?;
+    let candidates = [
+        exe_dir.join("kernels").join(canonical_binary_name),
+        exe_dir.join(canonical_binary_name),
+    ];
+    candidates.into_iter().find(|cand| cand.is_file())
+}
+
+pub fn is_promoted_builtin_kernel(bin_dir: &Path, canonical_binary_name: &str) -> bool {
+    builtin_marker_path(bin_dir, canonical_binary_name).is_file()
+}
+
+pub fn clear_builtin_kernel_marker(bin_dir: &Path, canonical_binary_name: &str) {
+    let marker = builtin_marker_path(bin_dir, canonical_binary_name);
+    let _ = std::fs::remove_file(marker);
+}
+
+pub fn promote_builtin_kernel_from_source(
+    source_bin: &Path,
+    bin_dir: &Path,
+    canonical_binary_name: &str,
+) -> Result<bool, String> {
+    if !source_bin.is_file() {
+        return Ok(false);
+    }
+
+    let managed_bin = bin_dir.join(canonical_binary_name);
+    let marker_path = builtin_marker_path(bin_dir, canonical_binary_name);
+    let identity = file_identity_string(source_bin)?;
+
+    if managed_bin.is_file() {
+        if !marker_path.is_file() {
+            // User-installed or downloaded kernel present; never overwrite with bundled binary.
+            return Ok(false);
+        }
+        if let Ok(existing) = std::fs::read_to_string(&marker_path)
+            && existing.trim() == identity
+        {
+            return Ok(false);
+        }
+    }
+
+    let staging = create_staging_dir(bin_dir)?;
+    let promote_res: Result<(), String> = (|| {
+        let staged_bin = staging.0.join(canonical_binary_name);
+        std::fs::copy(source_bin, &staged_bin).map_err(|e| {
+            format!(
+                "Failed copying builtin kernel '{}': {e}",
+                source_bin.display()
+            )
+        })?;
+        ensure_executable(&staged_bin)?;
+        copy_adjacent_sidecars(source_bin, &staging.0);
+        swap_staged_kernel(&staging.0, bin_dir, canonical_binary_name)?;
+        std::fs::write(&marker_path, identity.as_bytes()).map_err(|e| {
+            format!(
+                "Failed writing builtin marker '{}': {e}",
+                marker_path.display()
+            )
+        })?;
+        Ok(())
+    })();
+
+    promote_res?;
+    Ok(true)
+}
+
+pub fn promote_builtin_kernel_if_needed(
+    bin_dir: &Path,
+    canonical_binary_name: &str,
+) -> Result<bool, String> {
+    let Some(source_bin) = resolve_builtin_binary_path(canonical_binary_name) else {
+        return Ok(false);
+    };
+    promote_builtin_kernel_from_source(&source_bin, bin_dir, canonical_binary_name)
+}
+
+pub fn clear_kernel_cache_db(data_dir: &Path) -> Result<u32, String> {
+    let mut dirs = vec![data_dir.to_path_buf()];
+    let work_dir = data_dir.join("work");
+    if work_dir.is_dir() {
+        dirs.push(work_dir);
+    }
+    let mut removed = 0u32;
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let lower = name.to_ascii_lowercase();
+            if lower == "cache.db"
+                || lower.starts_with("cache.db-")
+                || lower.starts_with("cache.db.")
+            {
+                std::fs::remove_file(&path)
+                    .map_err(|e| format!("Failed removing cache file '{}': {e}", path.display()))?;
+                removed += 1;
+            }
+        }
+    }
+    Ok(removed)
+}
+
 pub fn write_binary_chunk(file_path: &str, base64_data: &str, append: bool) -> Result<(), String> {
     use std::io::Write;
     let bytes = base64::engine::general_purpose::STANDARD
@@ -1391,5 +1551,67 @@ mod tests {
         assert_eq!(parsed[1].tag, "v1.14.9");
         assert_eq!(parsed[1].title, "1.14.9 & fixes");
         assert!(!parsed[1].is_prerelease);
+    }
+
+    #[test]
+    fn promotes_builtin_kernel_respecting_custom_override_and_refreshes_update() {
+        let root = test_temp_dir("builtin-promote");
+        let bundled_dir = root.join("bundled");
+        let bin_dir = root.join("bin");
+        std::fs::create_dir_all(&bundled_dir).unwrap();
+        let sidecar = if cfg!(target_os = "windows") {
+            "libcronet.dll"
+        } else {
+            "libcronet.so"
+        };
+        let src_bin = bundled_dir.join("sing-box.exe");
+        std::fs::write(&src_bin, b"builtin-v1").unwrap();
+        std::fs::write(bundled_dir.join(sidecar), b"sidecar-v1").unwrap();
+
+        assert!(promote_builtin_kernel_from_source(&src_bin, &bin_dir, "sing-box.exe").unwrap());
+        assert_eq!(std::fs::read(bin_dir.join("sing-box.exe")).unwrap(), b"builtin-v1");
+        assert_eq!(std::fs::read(bin_dir.join(sidecar)).unwrap(), b"sidecar-v1");
+        assert!(is_promoted_builtin_kernel(&bin_dir, "sing-box.exe"));
+
+        // Re-running with unchanged identity is a no-op
+        assert!(!promote_builtin_kernel_from_source(&src_bin, &bin_dir, "sing-box.exe").unwrap());
+
+        // App update replaces bundled binary (different size) -> updates managed copy
+        std::fs::write(&src_bin, b"builtin-v2-longer").unwrap();
+        assert!(promote_builtin_kernel_from_source(&src_bin, &bin_dir, "sing-box.exe").unwrap());
+        assert_eq!(
+            std::fs::read(bin_dir.join("sing-box.exe")).unwrap(),
+            b"builtin-v2-longer"
+        );
+
+        // User installs custom binary and clears builtin marker -> promotion does not overwrite
+        clear_builtin_kernel_marker(&bin_dir, "sing-box.exe");
+        std::fs::write(bin_dir.join("sing-box.exe"), b"custom-user").unwrap();
+        assert!(!is_promoted_builtin_kernel(&bin_dir, "sing-box.exe"));
+        assert!(!promote_builtin_kernel_from_source(&src_bin, &bin_dir, "sing-box.exe").unwrap());
+        assert_eq!(
+            std::fs::read(bin_dir.join("sing-box.exe")).unwrap(),
+            b"custom-user"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn clear_kernel_cache_db_removes_db_and_sidecars_only() {
+        let dir = test_temp_dir("cache-clean");
+        let work_dir = dir.join("work");
+        std::fs::create_dir_all(&work_dir).unwrap();
+        std::fs::write(dir.join("cache.db"), b"1").unwrap();
+        std::fs::write(dir.join("cache.db-wal"), b"2").unwrap();
+        std::fs::write(work_dir.join("cache.db.lock"), b"3").unwrap();
+        std::fs::write(dir.join("runtime.json"), b"keep").unwrap();
+
+        let removed = clear_kernel_cache_db(&dir).unwrap();
+        assert_eq!(removed, 3);
+        assert!(!dir.join("cache.db").exists());
+        assert!(!dir.join("cache.db-wal").exists());
+        assert!(!work_dir.join("cache.db.lock").exists());
+        assert!(dir.join("runtime.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

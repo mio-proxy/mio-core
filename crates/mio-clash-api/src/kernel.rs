@@ -1,8 +1,12 @@
+pub use mio_os::archive::KernelLatestCheckResult;
 use mio_os::archive::{
-    KERNEL_CANCELLED_ERR, KernelProgressGuard, begin_kernel_progress, copy_adjacent_sidecars,
-    create_staging_dir, download_with_mirror, extract_to_staging, fetch_github_text_with_mirror,
-    is_archive_file_name, is_kernel_download_cancelled, remove_managed_kernel_and_sidecars,
-    resolve_latest_github_release_asset, set_kernel_progress_phase, swap_staged_kernel,
+    KERNEL_CANCELLED_ERR, KernelProgressGuard, begin_kernel_progress,
+    clear_builtin_kernel_marker, copy_adjacent_sidecars, create_staging_dir, current_unix_ms,
+    download_with_mirror, extract_to_staging, fetch_github_text_with_mirror,
+    is_archive_file_name, is_kernel_download_cancelled, is_promoted_builtin_kernel,
+    kernel_versions_differ, promote_builtin_kernel_if_needed,
+    remove_managed_kernel_and_sidecars, resolve_latest_github_release_asset,
+    set_kernel_progress_phase, swap_staged_kernel,
 };
 use mio_os::process::{ConfigCheckResult, KernelInfo, cmd_no_window, find_in_path};
 use std::path::{Path, PathBuf};
@@ -56,13 +60,21 @@ pub fn query_binary_version(bin_path: &Path) -> Option<String> {
 }
 
 pub fn detect_kernel(data_dir: &str) -> KernelInfo {
+    let bin_dir = Path::new(data_dir).join("bin");
+    let _ = promote_builtin_kernel_if_needed(&bin_dir, binary_filename());
+
     let managed = managed_binary_path(data_dir);
     if let Some(version) = query_binary_version(&managed) {
+        let source = if is_promoted_builtin_kernel(&bin_dir, binary_filename()) {
+            "builtin"
+        } else {
+            "managed"
+        };
         return KernelInfo {
             installed: true,
             version,
             path: managed.to_string_lossy().into_owned(),
-            source: "managed".to_string(),
+            source: source.to_string(),
             supported: true,
             version_error: None,
         };
@@ -204,6 +216,7 @@ fn install_bytes_staged(
         .ok_or_else(|| "Selected file is not a valid mihomo executable".to_string())?;
 
     let dest = swap_staged_kernel(&staging.0, &bin_dir, canonical)?;
+    clear_builtin_kernel_marker(&bin_dir, canonical);
     Ok(KernelInfo {
         installed: true,
         version,
@@ -240,14 +253,8 @@ fn build_mihomo_asset_candidates_for_version(
     }
 }
 
-fn resolve_mihomo_candidates_for_tag(
-    tag: &str,
-    os: &str,
-    arch: &str,
-    ext: &str,
-    mirror: Option<&str>,
-) -> Vec<String> {
-    let version_token = if tag.to_ascii_lowercase().starts_with("prerelease") {
+fn resolve_mihomo_version_token(tag: &str, mirror: Option<&str>) -> String {
+    if tag.to_ascii_lowercase().starts_with("prerelease") {
         let ver_url = format!("https://github.com/{OWNER_REPO}/releases/download/{tag}/version.txt");
         fetch_github_text_with_mirror(&ver_url, "MioCat", mirror)
             .ok()
@@ -256,18 +263,13 @@ fn resolve_mihomo_candidates_for_tag(
             .unwrap_or_else(|| tag.to_string())
     } else {
         tag.to_string()
-    };
-    build_mihomo_asset_candidates_for_version(&version_token, os, arch, ext)
+    }
 }
 
-pub fn install_latest_kernel(
-    data_dir: &str,
+fn resolve_mihomo_latest_asset(
     kernel_type: &str,
     mirror: Option<&str>,
-) -> Result<KernelInfo, String> {
-    let _progress_guard = KernelProgressGuard;
-    begin_kernel_progress("checking");
-
+) -> Result<(String, String, String), String> {
     let (os, arch, ext) = target_os_arch_ext();
     let want_prerelease = match kernel_type {
         "stable" => false,
@@ -281,8 +283,51 @@ pub fn install_latest_kernel(
         "MioCat",
         mirror,
         4,
-        |tag| resolve_mihomo_candidates_for_tag(tag, os, arch, ext, mirror),
+        |tag| {
+            let ver = resolve_mihomo_version_token(tag, mirror);
+            build_mihomo_asset_candidates_for_version(&ver, os, arch, ext)
+        },
     )?;
+
+    let display_version = if tag.to_ascii_lowercase().starts_with("prerelease") {
+        resolve_mihomo_version_token(&tag, mirror)
+    } else {
+        tag.clone()
+    };
+    Ok((
+        display_version.trim_start_matches(['v', 'V']).to_string(),
+        asset_url,
+        asset_name,
+    ))
+}
+
+pub fn check_latest_kernel(
+    data_dir: &str,
+    kernel_type: &str,
+    mirror: Option<&str>,
+) -> Result<KernelLatestCheckResult, String> {
+    let current = detect_kernel(data_dir);
+    let (latest_version, _asset_url, asset_name) = resolve_mihomo_latest_asset(kernel_type, mirror)?;
+    let has_update = !current.installed || kernel_versions_differ(&current.version, &latest_version);
+    Ok(KernelLatestCheckResult {
+        kernel_type: kernel_type.to_string(),
+        current_version: current.version,
+        latest_version,
+        asset_name,
+        has_update,
+        checked_at_ms: current_unix_ms(),
+    })
+}
+
+pub fn install_latest_kernel(
+    data_dir: &str,
+    kernel_type: &str,
+    mirror: Option<&str>,
+) -> Result<KernelInfo, String> {
+    let _progress_guard = KernelProgressGuard;
+    begin_kernel_progress("checking");
+
+    let (tag, asset_url, asset_name) = resolve_mihomo_latest_asset(kernel_type, mirror)?;
 
     if is_kernel_download_cancelled() {
         return Err(KERNEL_CANCELLED_ERR.to_string());
@@ -328,6 +373,7 @@ pub fn install_custom_kernel_staged(
 
 pub fn uninstall_kernel(data_dir: &str) -> Result<KernelInfo, String> {
     let bin_dir = Path::new(data_dir).join("bin");
+    clear_builtin_kernel_marker(&bin_dir, binary_filename());
     remove_managed_kernel_and_sidecars(&bin_dir, binary_filename())?;
     Ok(detect_kernel(data_dir))
 }

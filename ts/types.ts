@@ -9,6 +9,10 @@ export type LogLevel = "trace" | "debug" | "info" | "warn" | "error" | "fatal" |
 export type LogSource = "core" | "app";
 export type LogSourceFilter = "all" | "core" | "app";
 export type KernelType = "stable" | "prerelease" | "ref1nd-stable" | "ref1nd-prerelease";
+export type KernelCacheCleanupPolicy = "clearOnChange" | "never";
+export type SettingsCategory = "kernel" | "general" | "appearance" | "data";
+export type TerminalShell = "cmd" | "powershell";
+export type CopyShellFormat = "cmd" | "powershell" | "bash";
 export type OutboundMode = string;
 export type ProxyScope = "local" | "lan";
 export type ConnectionFilter = "all" | "active" | "closed";
@@ -34,9 +38,15 @@ export interface AppPreferences {
   useProxyForRemoteUpdates: boolean;
   selectedProfileId: string | null;
   kernelType: KernelType;
+  kernelCacheCleanupPolicy: KernelCacheCleanupPolicy;
+  lastInstalledKernelType: KernelType | null;
   downloadMirror: string;
   subscriptionUserAgent: string;
   autoCheckAppUpdate: boolean;
+  editorFontSize: number;
+  lastApiHost: string;
+  lastApiPort: number;
+  lastApiSecretProtected: string;
 }
 
 export interface ProfileRuntimeOverrides {
@@ -62,9 +72,23 @@ export interface KernelInfo {
   installed: boolean;
   version: string;
   path: string;
-  source: "managed" | "system" | "none";
+  source: "managed" | "builtin" | "system" | "none";
   supported?: boolean;
   versionError?: string | null;
+}
+
+export interface KernelLatestCheckResult {
+  kernelType: KernelType;
+  currentVersion: string;
+  latestVersion: string;
+  assetName: string;
+  hasUpdate: boolean;
+  checkedAtMs: number;
+}
+
+export interface WebUiBootstrapEndpoint {
+  url: string;
+  port: number;
 }
 
 export interface OutboundNode {
@@ -300,9 +324,11 @@ export interface ProxyCoreAdapter {
   getSystemProxy(): Promise<{ enabled: boolean; server: string }>;
   setSystemProxy(enabled: boolean, port: number): Promise<void>;
   cleanupStaleSystemProxy(expectedPort: number): Promise<boolean>;
-  openProxyTerminal(port: number, title: string): Promise<void>;
+  openProxyTerminal(port: number, title: string, shell: TerminalShell): Promise<void>;
 
   detectKernel(dataDir: string): Promise<KernelInfo>;
+  checkLatestKernel(dataDir: string, kernelType: KernelType, mirror: string): Promise<KernelLatestCheckResult>;
+  clearKernelCache(dataDir: string): Promise<number>;
   checkConfig(binPath: string, dataDir: string, content: string): Promise<{ ok: boolean; message: string }>;
   installLatestKernel(dataDir: string, kernelType: KernelType, mirror: string): Promise<KernelInfo>;
   installCustomKernelPath(dataDir: string, sourcePath: string): Promise<KernelInfo>;
@@ -311,6 +337,8 @@ export interface ProxyCoreAdapter {
   uninstallKernel(dataDir: string): Promise<KernelInfo>;
   pollKernelDownloadProgress?(): KernelDownloadProgress;
   cancelKernelDownload?(): boolean;
+  protectSecret(plain: string): Promise<string> | string;
+  unprotectSecret(protectedValue: string): Promise<string> | string;
 
   startCore(params: {
     binPath: string;
@@ -318,6 +346,13 @@ export interface ProxyCoreAdapter {
     prepared: PreparedRuntime;
     logLevel: LogLevel;
     tunEnabled: boolean;
+  }): Promise<void>;
+  attachCore(params: {
+    dataDir: string;
+    apiHost: string;
+    apiPort: number;
+    apiSecret: string;
+    logLevel: LogLevel;
   }): Promise<void>;
   stopCore(): Promise<boolean>;
   pollCoreState(afterLogId: number): CoreStatePoll;
@@ -333,6 +368,12 @@ export interface ProxyCoreAdapter {
   closeAllConnections(): Promise<void>;
 
   buildWebUiUrl(host: string, port: number, secret: string): string;
+  configureWebUiBootstrap?(
+    host: string,
+    port: number,
+    secret: string,
+    displayName: string,
+  ): Promise<WebUiBootstrapEndpoint>;
 
   probeConnectivity(
     targets: Array<{ id: string; url: string }>,

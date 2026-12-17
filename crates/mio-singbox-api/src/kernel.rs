@@ -1,8 +1,11 @@
 use crate::version::validate_singbox_version;
+pub use mio_os::archive::KernelLatestCheckResult;
 use mio_os::archive::{
-    KERNEL_CANCELLED_ERR, KernelProgressGuard, begin_kernel_progress, copy_adjacent_sidecars,
-    create_staging_dir, download_with_mirror, extract_to_staging, is_archive_file_name,
-    is_kernel_download_cancelled, remove_managed_kernel_and_sidecars,
+    KERNEL_CANCELLED_ERR, KernelProgressGuard, begin_kernel_progress,
+    clear_builtin_kernel_marker, copy_adjacent_sidecars, create_staging_dir, current_unix_ms,
+    download_with_mirror, extract_to_staging, is_archive_file_name,
+    is_kernel_download_cancelled, is_promoted_builtin_kernel, kernel_versions_differ,
+    promote_builtin_kernel_if_needed, remove_managed_kernel_and_sidecars,
     resolve_latest_github_release_asset, set_kernel_progress_phase, swap_staged_kernel,
 };
 use mio_os::process::{ConfigCheckResult, KernelInfo, cmd_no_window, find_in_path};
@@ -205,9 +208,17 @@ fn kernel_info_from_bin(bin_path: &Path, source: &str, version: String) -> Kerne
 }
 
 pub fn detect_kernel(data_dir: &str) -> KernelInfo {
+    let bin_dir = Path::new(data_dir).join("bin");
+    let _ = promote_builtin_kernel_if_needed(&bin_dir, binary_filename());
+
     let managed = managed_binary_path(data_dir);
     if let Some(version) = query_binary_version(&managed) {
-        return kernel_info_from_bin(&managed, "managed", version);
+        let source = if is_promoted_builtin_kernel(&bin_dir, binary_filename()) {
+            "builtin"
+        } else {
+            "managed"
+        };
+        return kernel_info_from_bin(&managed, source, version);
     }
 
     if let Some(sys_bin) = find_in_path(&[binary_filename()])
@@ -322,17 +333,14 @@ fn install_bytes_staged(
     validate_singbox_version(&version)?;
 
     let dest = swap_staged_kernel(&staging.0, &bin_dir, target_bin)?;
+    clear_builtin_kernel_marker(&bin_dir, target_bin);
     Ok(kernel_info_from_bin(&dest, "managed", version))
 }
 
-pub fn install_latest_kernel(
-    data_dir: &str,
+fn resolve_singbox_latest_asset(
     kernel_type: &str,
     mirror: Option<&str>,
-) -> Result<KernelInfo, String> {
-    let _progress_guard = KernelProgressGuard;
-    begin_kernel_progress("checking");
-
+) -> Result<(String, String, String), String> {
     let (os, arch, ext) = target_asset_suffix();
     let parsed_type = parse_kernel_type(kernel_type)?;
     let (owner_repo, want_prerelease, is_ref1nd) = match parsed_type {
@@ -360,6 +368,37 @@ pub fn install_latest_kernel(
     )?;
 
     validate_singbox_version(extract_semver_for_gate(&tag))?;
+    Ok((tag, asset_url, asset_name))
+}
+
+pub fn check_latest_kernel(
+    data_dir: &str,
+    kernel_type: &str,
+    mirror: Option<&str>,
+) -> Result<KernelLatestCheckResult, String> {
+    let current = detect_kernel(data_dir);
+    let (tag, _asset_url, asset_name) = resolve_singbox_latest_asset(kernel_type, mirror)?;
+    let latest_version = tag.trim_start_matches(['v', 'V']).to_string();
+    let has_update = !current.installed || kernel_versions_differ(&current.version, &latest_version);
+    Ok(KernelLatestCheckResult {
+        kernel_type: kernel_type.to_string(),
+        current_version: current.version,
+        latest_version,
+        asset_name,
+        has_update,
+        checked_at_ms: current_unix_ms(),
+    })
+}
+
+pub fn install_latest_kernel(
+    data_dir: &str,
+    kernel_type: &str,
+    mirror: Option<&str>,
+) -> Result<KernelInfo, String> {
+    let _progress_guard = KernelProgressGuard;
+    begin_kernel_progress("checking");
+
+    let (tag, asset_url, asset_name) = resolve_singbox_latest_asset(kernel_type, mirror)?;
 
     if is_kernel_download_cancelled() {
         return Err(KERNEL_CANCELLED_ERR.to_string());
@@ -404,6 +443,7 @@ pub fn install_custom_kernel_staged(
 
 pub fn uninstall_kernel(data_dir: &str) -> Result<KernelInfo, String> {
     let bin_dir = Path::new(data_dir).join("bin");
+    clear_builtin_kernel_marker(&bin_dir, binary_filename());
     remove_managed_kernel_and_sidecars(&bin_dir, binary_filename())?;
     Ok(detect_kernel(data_dir))
 }

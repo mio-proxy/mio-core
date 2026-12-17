@@ -7,4 +7,6 @@ pub mod helper;
 pub mod net;
 pub mod privilege;
 pub mod process;
+pub mod secret;
 pub mod sysproxy;
+pub mod webui;
