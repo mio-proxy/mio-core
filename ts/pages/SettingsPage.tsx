@@ -224,20 +224,19 @@ export function SettingsPage() {
   return (
     <View class="flex-1 flex-col min-h-0">
       {/* Apple-HIG Sticky Segmented Category Bar */}
-      <View class="px-3.5 pt-2.5 pb-2 border-b border-black/[0.06] dark:border-white/[0.08] shrink-0">
-        <View class="w-[460px] max-w-full self-center">
-          <AppleSegmented<SettingsCategory>
-            size="sm"
-            value={settingsActiveTab()}
-            options={[
-              { value: "kernel", label: t("settingsTabKernel") },
-              { value: "general", label: t("settingsTabGeneral") },
-              { value: "appearance", label: t("settingsTabAppearance") },
-              { value: "data", label: t("settingsTabData") },
-            ]}
-            onChange={(tab) => settingsActiveTab.set(tab)}
-          />
-        </View>
+      <View class="px-3.5 pt-2.5 pb-2 border-b border-black/[0.06] dark:border-white/[0.08] flex-row items-center gap-3 shrink-0">
+        <AppleSegmented<SettingsCategory>
+          size="sm"
+          class="w-[460px] max-w-full"
+          value={settingsActiveTab()}
+          options={[
+            { value: "kernel", label: t("settingsTabKernel") },
+            { value: "general", label: t("settingsTabGeneral") },
+            { value: "appearance", label: t("settingsTabAppearance") },
+            { value: "data", label: t("settingsTabData") },
+          ]}
+          onChange={(tab) => settingsActiveTab.set(tab)}
+        />
       </View>
 
       <Scroll class="flex-1 min-h-0" contentClass="p-3.5 flex-col gap-3 pb-8">

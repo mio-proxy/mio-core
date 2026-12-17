@@ -38,7 +38,271 @@ import {
   validateProfileContent,
 } from "../store";
 import { useAccentPalette } from "../theme";
-import type { ProfileItem, ProfileType } from "../types";
+import type { ConfigFormat, ProfileItem, ProfileType } from "../types";
+
+function ProfileContentEditor(props: {
+  initialContent: string;
+  readOnly: boolean;
+  language: ConfigFormat;
+  busy: () => boolean;
+  dark: () => boolean;
+  onBack: (latestContent: string) => void;
+  onValidate: (content: string) => Promise<void>;
+  onFormat: (content: string) => Promise<string | null>;
+  onSave: (content: string) => Promise<void>;
+}) {
+  let editorRef: EditorRef | null = null;
+  const searchOpen = signal(false);
+  const searchQuery = signal("");
+  const searchCaseSensitive = signal(false);
+  const searchResult = signal<EditorSearchResult>({ count: 0, current: null });
+  const highlightActive = signal(true);
+  let highlightTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const editorFontSize = () => Math.min(22, Math.max(10, preferences().editorFontSize || 13));
+  const editorLineHeight = () => Math.round(editorFontSize() * 1.55);
+
+  const readCurrentValue = async (): Promise<string> => {
+    if (!editorRef) return props.initialContent;
+    return await editorRef.value();
+  };
+
+  const adjustEditorFontSize = (delta: number) => {
+    const next = Math.min(22, Math.max(10, editorFontSize() + delta));
+    if (next === editorFontSize()) return;
+    if (highlightTimer !== null) {
+      clearTimeout(highlightTimer);
+      highlightTimer = null;
+    }
+    // nsh-base 0.10.0 resets its syntax highlighter on font change without rescheduling;
+    // toggling highlighting off for one frame re-triggers off-thread tokenization cleanly.
+    highlightActive.set(false);
+    void updatePreferences({ editorFontSize: next });
+    highlightTimer = setTimeout(() => {
+      highlightTimer = null;
+      highlightActive.set(true);
+    }, 16);
+  };
+
+  const handleBack = async () => {
+    if (highlightTimer !== null) {
+      clearTimeout(highlightTimer);
+      highlightTimer = null;
+    }
+    const current = props.readOnly ? props.initialContent : await readCurrentValue();
+    props.onBack(current);
+  };
+
+  const handleValidateClick = async () => {
+    const current = await readCurrentValue();
+    await props.onValidate(current);
+  };
+
+  const handleFormatClick = async () => {
+    const current = await readCurrentValue();
+    const formatted = await props.onFormat(current);
+    if (formatted !== null) {
+      editorRef?.setValue(formatted);
+    }
+  };
+
+  const handleSaveClick = async () => {
+    const current = await readCurrentValue();
+    await props.onSave(current);
+  };
+
+  return (
+    <View class="flex-1 flex-col min-h-0 min-w-0 p-3.5 gap-3">
+      <View class="flex-row items-center justify-between gap-3 shrink-0">
+        <View class="flex-row items-center gap-2.5 min-w-0">
+          <AppleButton
+            size="sm"
+            variant="secondary"
+            label={t("profilesCancel")}
+            onPress={() => void handleBack()}
+          />
+          <Text class="text-[15px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
+            {props.readOnly ? t("profilesContentTitleView") : t("profilesContentTitleEdit")}
+          </Text>
+        </View>
+
+        <View class="flex-row items-center gap-2 shrink-0">
+          <View class="flex-row items-center gap-1 px-1.5 h-[28px] rounded-[7px] bg-black/[0.04] dark:bg-white/[0.07] border border-black/[0.07] dark:border-white/[0.1]">
+            <View
+              role="button"
+              accessible
+              accessibilityLabel="Decrease font size"
+              onPress={() => adjustEditorFontSize(-1)}
+              class="px-1.5 py-0.5 rounded-[5px] hover:bg-black/[0.06] dark:hover:bg-white/[0.10]"
+            >
+              <Text class="text-[11.5px] font-semibold text-[#515156] dark:text-[#AEAEB2]">A-</Text>
+            </View>
+            <Text
+              class="text-[11px] font-medium text-[#515156] dark:text-[#98989D] px-0.5"
+              style={TABULAR_NUMS_STYLE}
+            >
+              {editorFontSize()}px
+            </Text>
+            <View
+              role="button"
+              accessible
+              accessibilityLabel="Increase font size"
+              onPress={() => adjustEditorFontSize(1)}
+              class="px-1.5 py-0.5 rounded-[5px] hover:bg-black/[0.06] dark:hover:bg-white/[0.10]"
+            >
+              <Text class="text-[11.5px] font-semibold text-[#515156] dark:text-[#AEAEB2]">A+</Text>
+            </View>
+          </View>
+          <AppleButton
+            size="sm"
+            variant={searchOpen() ? "primary" : "secondary"}
+            label={t("editorFind")}
+            icon={<SearchIcon size={12} color={searchOpen() ? "#FFFFFF" : props.dark() ? "#E5E5EA" : "#1D1D1F"} />}
+            onPress={() => {
+              const next = !searchOpen();
+              searchOpen.set(next);
+              if (!next) {
+                searchResult.set({ count: 0, current: null });
+              }
+            }}
+          />
+          <AppleButton
+            size="sm"
+            variant="secondary"
+            disabled={props.busy()}
+            label={t("profilesValidate")}
+            onPress={() => void handleValidateClick()}
+          />
+          {!props.readOnly && (
+            <>
+              <AppleButton
+                size="sm"
+                variant="secondary"
+                label={t("profilesFormat")}
+                onPress={() => void handleFormatClick()}
+              />
+              <AppleButton
+                size="md"
+                variant="primary"
+                disabled={props.busy()}
+                label={t("profilesSave")}
+                icon={<CheckIcon size={14} color="#FFFFFF" />}
+                onPress={() => void handleSaveClick()}
+              />
+            </>
+          )}
+        </View>
+      </View>
+
+      {searchOpen() && (
+        <View class="flex-row items-center gap-2 px-2.5 py-1.5 rounded-[9px] bg-white/86 dark:bg-[#242428]/90 border border-black/[0.08] dark:border-white/[0.10] shrink-0">
+          <SearchIcon size={13} color={props.dark() ? "#98989D" : "#515156"} />
+          <Input
+            value={searchQuery()}
+            onChange={({ value }) => {
+              searchQuery.set(value);
+              if (!value) {
+                searchResult.set({ count: 0, current: null });
+              }
+            }}
+            onSubmit={() => editorRef?.run("findNext")}
+            placeholder={t("editorFindPlaceholder")}
+            class="flex-1 h-[26px] px-2 rounded-[6px] bg-black/[0.04] dark:bg-white/[0.08] text-[12px] text-[#1D1D1F] dark:text-[#F5F5F7]"
+          />
+          <Text
+            class="text-[11px] font-medium text-[#5C5C62] dark:text-[#8E8E93] min-w-[44px] text-center"
+            style={TABULAR_NUMS_STYLE}
+          >
+            {searchQuery()
+              ? searchResult().count > 0 && typeof searchResult().current === "number"
+                ? `${searchResult().current! + 1}/${searchResult().count}`
+                : `0/${searchResult().count}`
+              : "0/0"}
+          </Text>
+          <View
+            role="button"
+            accessible
+            accessibilityLabel={t("editorMatchCase")}
+            onPress={() => searchCaseSensitive.update((v) => !v)}
+            class={`h-[24px] px-2 rounded-[6px] items-center justify-center border ${
+              searchCaseSensitive()
+                ? "bg-[#007AFF]/14 border-[#007AFF]/35 dark:bg-[#0A84FF]/22 dark:border-[#0A84FF]/45"
+                : "bg-black/[0.03] border-black/[0.07] dark:bg-white/[0.06] dark:border-white/[0.08]"
+            }`}
+          >
+            <Text
+              class={`text-[11px] font-semibold ${
+                searchCaseSensitive()
+                  ? "text-[#0066CC] dark:text-[#64D2FF]"
+                  : "text-[#515156] dark:text-[#AEAEB2]"
+              }`}
+            >
+              Aa
+            </Text>
+          </View>
+          <AppleButton
+            size="sm"
+            variant="ghost"
+            label="Prev"
+            disabled={!searchQuery() || searchResult().count === 0}
+            onPress={() => editorRef?.run("findPrevious")}
+          />
+          <AppleButton
+            size="sm"
+            variant="ghost"
+            label="Next"
+            icon={<ChevronDownIcon size={12} color={props.dark() ? "#E5E5EA" : "#1D1D1F"} />}
+            disabled={!searchQuery() || searchResult().count === 0}
+            onPress={() => editorRef?.run("findNext")}
+          />
+          <View
+            role="button"
+            accessible
+            accessibilityLabel={t("cancel")}
+            onPress={() => {
+              searchOpen.set(false);
+              searchResult.set({ count: 0, current: null });
+            }}
+            class="p-1 rounded-[5px] hover:bg-black/[0.06] dark:hover:bg-white/[0.10]"
+          >
+            <XIcon size={12} color={props.dark() ? "#98989D" : "#515156"} />
+          </View>
+        </View>
+      )}
+
+      <View class="flex-1 min-h-0 rounded-[12px] overflow-hidden border border-black/[0.08] dark:border-white/[0.1] bg-[#FAFAFC]/92 dark:bg-[#1A1A1D]/92 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
+        <Editor
+          ref={(r) => {
+            editorRef = r;
+          }}
+          defaultValue={props.initialContent}
+          readOnly={props.readOnly}
+          language={props.language}
+          lineNumbers
+          softWrap={false}
+          scrollBeyondLastLine={false}
+          highlighting={highlightActive()}
+          fontSize={editorFontSize()}
+          lineHeight={editorLineHeight()}
+          accessibilityLabel="Profile config editor"
+          search={
+            searchOpen() && searchQuery().length > 0
+              ? { query: searchQuery(), caseSensitive: searchCaseSensitive() }
+              : null
+          }
+          onSearchChange={({ result }) => searchResult.set(result)}
+          onFindWithSelection={({ query }) => {
+            searchOpen.set(true);
+            if (query) {
+              searchQuery.set(query);
+            }
+          }}
+          class="flex-1"
+        />
+      </View>
+    </View>
+  );
+}
 
 export function ProfilesPage() {
   const brand = getAppBrand();
@@ -60,19 +324,6 @@ export function ProfilesPage() {
   const contentLoaded = signal(false);
   const busyAction = signal(false);
   const syncingProfileId = signal<string | null>(null);
-  let editorRef: EditorRef | null = null;
-  const searchOpen = signal(false);
-  const searchQuery = signal("");
-  const searchCaseSensitive = signal(false);
-  const searchResult = signal<EditorSearchResult>({ count: 0, current: null });
-
-  const editorFontSize = () => Math.min(22, Math.max(10, preferences().editorFontSize || 13));
-  const adjustEditorFontSize = (delta: number) => {
-    const next = Math.min(22, Math.max(10, editorFontSize() + delta));
-    if (next !== editorFontSize()) {
-      void updatePreferences({ editorFontSize: next });
-    }
-  };
 
   const runSyncProfile = (id: string, onSynced?: () => void) => {
     syncingProfileId.set(id);
@@ -182,18 +433,22 @@ export function ProfilesPage() {
     }
   };
 
-  const handleFormat = async () => {
+  const handleFormatContent = async (raw: string): Promise<string | null> => {
     try {
-      draftContent.set(await inspectAndFormatDraft(draftContent()));
+      const formatted = await inspectAndFormatDraft(raw);
+      draftContent.set(formatted);
+      return formatted;
     } catch (err) {
       addToast("error", t("profilesInvalidSyntax"), err instanceof Error ? err.message : String(err));
+      return null;
     }
   };
 
-  const handleValidate = async () => {
+  const handleValidateContent = async (raw: string) => {
+    draftContent.set(raw);
     busyAction.set(true);
     try {
-      const res = await validateProfileContent(draftContent());
+      const res = await validateProfileContent(raw);
       addToast(res.ok ? "success" : "error", res.ok ? t("profilesValidOk") : t("profilesInvalidSyntax"), res.message);
     } finally {
       busyAction.set(false);
@@ -251,12 +506,13 @@ export function ProfilesPage() {
     }
   };
 
-  const handleSaveContent = async () => {
+  const handleSaveContent = async (rawContent: string) => {
+    draftContent.set(rawContent);
     const existing = editingProfile();
     const name = draftName().trim() || existing?.name || "Profile";
     if (!existing) {
       try {
-        draftContent.set(await inspectAndFormatDraft(draftContent()));
+        draftContent.set(await inspectAndFormatDraft(rawContent));
         contentOpen.set(false);
       } catch (err) {
         addToast("error", t("profilesInvalidSyntax"), err instanceof Error ? err.message : String(err));
@@ -266,7 +522,7 @@ export function ProfilesPage() {
 
     busyAction.set(true);
     try {
-      const formatted = await inspectAndFormatDraft(draftContent());
+      const formatted = await inspectAndFormatDraft(rawContent);
       draftContent.set(formatted);
       const saved = await saveProfile({
         id: existing.id,
@@ -303,197 +559,6 @@ export function ProfilesPage() {
       await deleteProfile(item.id);
     }
   };
-
-  const renderContentEditor = () => (
-    <View class="flex-1 flex-col min-h-0 min-w-0 p-3.5 gap-3">
-      <View class="flex-row items-center justify-between gap-3 shrink-0">
-        <View class="flex-row items-center gap-2.5 min-w-0">
-          <AppleButton
-            size="sm"
-            variant="secondary"
-            label={t("profilesCancel")}
-            onPress={() => contentOpen.set(false)}
-          />
-          <Text class="text-[15px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
-            {isRemoteEditing() ? t("profilesContentTitleView") : t("profilesContentTitleEdit")}
-          </Text>
-        </View>
-
-        <View class="flex-row items-center gap-2 shrink-0">
-          <View class="flex-row items-center gap-1 px-1.5 h-[28px] rounded-[7px] bg-black/[0.04] dark:bg-white/[0.07] border border-black/[0.07] dark:border-white/[0.1]">
-            <View
-              role="button"
-              accessible
-              accessibilityLabel="Decrease font size"
-              onPress={() => adjustEditorFontSize(-1)}
-              class="px-1.5 py-0.5 rounded-[5px] hover:bg-black/[0.06] dark:hover:bg-white/[0.10]"
-            >
-              <Text class="text-[11.5px] font-semibold text-[#515156] dark:text-[#AEAEB2]">A-</Text>
-            </View>
-            <Text
-              class="text-[11px] font-medium text-[#515156] dark:text-[#98989D] px-0.5"
-              style={TABULAR_NUMS_STYLE}
-            >
-              {editorFontSize()}px
-            </Text>
-            <View
-              role="button"
-              accessible
-              accessibilityLabel="Increase font size"
-              onPress={() => adjustEditorFontSize(1)}
-              class="px-1.5 py-0.5 rounded-[5px] hover:bg-black/[0.06] dark:hover:bg-white/[0.10]"
-            >
-              <Text class="text-[11.5px] font-semibold text-[#515156] dark:text-[#AEAEB2]">A+</Text>
-            </View>
-          </View>
-          <AppleButton
-            size="sm"
-            variant={searchOpen() ? "primary" : "secondary"}
-            label={t("editorFind")}
-            icon={<SearchIcon size={12} color={searchOpen() ? "#FFFFFF" : dark() ? "#E5E5EA" : "#1D1D1F"} />}
-            onPress={() => {
-              const next = !searchOpen();
-              searchOpen.set(next);
-              if (!next) {
-                searchResult.set({ count: 0, current: null });
-              }
-            }}
-          />
-          <AppleButton
-            size="sm"
-            variant="secondary"
-            disabled={busyAction()}
-            label={t("profilesValidate")}
-            onPress={() => void handleValidate()}
-          />
-          {!isRemoteEditing() && (
-            <>
-              <AppleButton
-                size="sm"
-                variant="secondary"
-                label={t("profilesFormat")}
-                onPress={() => void handleFormat()}
-              />
-              <AppleButton
-                size="md"
-                variant="primary"
-                disabled={busyAction()}
-                label={t("profilesSave")}
-                icon={<CheckIcon size={14} color="#FFFFFF" />}
-                onPress={() => void handleSaveContent()}
-              />
-            </>
-          )}
-        </View>
-      </View>
-
-      {searchOpen() && (
-        <View class="flex-row items-center gap-2 px-2.5 py-1.5 rounded-[9px] bg-white/86 dark:bg-[#242428]/90 border border-black/[0.08] dark:border-white/[0.10] shrink-0">
-          <SearchIcon size={13} color={dark() ? "#98989D" : "#515156"} />
-          <Input
-            value={searchQuery()}
-            onChange={({ value }) => {
-              searchQuery.set(value);
-              if (!value) {
-                searchResult.set({ count: 0, current: null });
-              }
-            }}
-            onSubmit={() => editorRef?.run("findNext")}
-            placeholder={t("editorFindPlaceholder")}
-            class="flex-1 h-[26px] px-2 rounded-[6px] bg-black/[0.04] dark:bg-white/[0.08] text-[12px] text-[#1D1D1F] dark:text-[#F5F5F7]"
-          />
-          <Text
-            class="text-[11px] font-medium text-[#5C5C62] dark:text-[#8E8E93] min-w-[44px] text-center"
-            style={TABULAR_NUMS_STYLE}
-          >
-            {searchQuery()
-              ? searchResult().count > 0 && typeof searchResult().current === "number"
-                ? `${searchResult().current! + 1}/${searchResult().count}`
-                : `0/${searchResult().count}`
-              : "0/0"}
-          </Text>
-          <View
-            role="button"
-            accessible
-            accessibilityLabel={t("editorMatchCase")}
-            onPress={() => searchCaseSensitive.update((v) => !v)}
-            class={`h-[24px] px-2 rounded-[6px] items-center justify-center border ${
-              searchCaseSensitive()
-                ? "bg-[#007AFF]/14 border-[#007AFF]/35 dark:bg-[#0A84FF]/22 dark:border-[#0A84FF]/45"
-                : "bg-black/[0.03] border-black/[0.07] dark:bg-white/[0.06] dark:border-white/[0.08]"
-            }`}
-          >
-            <Text
-              class={`text-[11px] font-semibold ${
-                searchCaseSensitive()
-                  ? "text-[#0066CC] dark:text-[#64D2FF]"
-                  : "text-[#515156] dark:text-[#AEAEB2]"
-              }`}
-            >
-              Aa
-            </Text>
-          </View>
-          <AppleButton
-            size="sm"
-            variant="ghost"
-            label="Prev"
-            disabled={!searchQuery() || searchResult().count === 0}
-            onPress={() => editorRef?.run("findPrevious")}
-          />
-          <AppleButton
-            size="sm"
-            variant="ghost"
-            label="Next"
-            icon={<ChevronDownIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
-            disabled={!searchQuery() || searchResult().count === 0}
-            onPress={() => editorRef?.run("findNext")}
-          />
-          <View
-            role="button"
-            accessible
-            accessibilityLabel={t("cancel")}
-            onPress={() => {
-              searchOpen.set(false);
-              searchResult.set({ count: 0, current: null });
-            }}
-            class="p-1 rounded-[5px] hover:bg-black/[0.06] dark:hover:bg-white/[0.10]"
-          >
-            <XIcon size={12} color={dark() ? "#98989D" : "#515156"} />
-          </View>
-        </View>
-      )}
-
-      <View class="flex-1 min-h-0 rounded-[12px] overflow-hidden border border-black/[0.08] dark:border-white/[0.1] bg-[#FAFAFC]/92 dark:bg-[#1A1A1D]/92 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
-        <Editor
-          ref={(r) => {
-            editorRef = r;
-          }}
-          value={draftContent()}
-          readOnly={isRemoteEditing()}
-          language={brand.configFormat}
-          lineNumbers
-          softWrap={false}
-          fontSize={editorFontSize()}
-          search={
-            searchOpen() && searchQuery().length > 0
-              ? { query: searchQuery(), caseSensitive: searchCaseSensitive() }
-              : null
-          }
-          onSearchChange={({ result }) => searchResult.set(result)}
-          onFindWithSelection={({ query }) => {
-            searchOpen.set(true);
-            if (query) {
-              searchQuery.set(query);
-            }
-          }}
-          class="flex-1"
-          onChange={({ value }) => {
-            if (!isRemoteEditing()) draftContent.set(value);
-          }}
-        />
-      </View>
-    </View>
-  );
 
   const renderInspectorDrawer = () => (
     <View class="absolute inset-0 flex-row justify-end p-3.5">
@@ -859,7 +924,24 @@ export function ProfilesPage() {
 
   return (
     <View class="flex-1 flex-col min-h-0 min-w-0">
-      {contentOpen() ? renderContentEditor() : renderMasterDetail()}
+      {contentOpen() ? (
+        <ProfileContentEditor
+          initialContent={draftContent()}
+          readOnly={isRemoteEditing()}
+          language={brand.configFormat}
+          busy={busyAction}
+          dark={dark}
+          onBack={(latest) => {
+            draftContent.set(latest);
+            contentOpen.set(false);
+          }}
+          onValidate={handleValidateContent}
+          onFormat={handleFormatContent}
+          onSave={handleSaveContent}
+        />
+      ) : (
+        renderMasterDetail()
+      )}
     </View>
   );
 }
