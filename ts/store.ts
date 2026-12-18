@@ -6,6 +6,7 @@ import { Clipboard, Picker, batch, computed, effect, linkedSignal, openUrl, setC
 import { AlertDialog } from "nsh/base";
 import { Application, type WindowProgress } from "nsh/desktop";
 import {
+  DEFAULT_PROFILE_UPDATE_INTERVAL_MINUTES,
   DOWNLOAD_MIRROR_OPTIONS,
   LOCAL_PREFERENCE_KEYS,
   SYNCED_PREFERENCE_KEYS,
@@ -1669,7 +1670,9 @@ export async function saveProfile(input: {
       autoUpdate: input.type === "remote" ? (input.autoUpdate ?? existing.autoUpdate ?? true) : undefined,
       autoUpdateIntervalMinutes:
         input.type === "remote"
-          ? (input.autoUpdateIntervalMinutes ?? existing.autoUpdateIntervalMinutes ?? 60)
+          ? (input.autoUpdateIntervalMinutes ??
+              existing.autoUpdateIntervalMinutes ??
+              DEFAULT_PROFILE_UPDATE_INTERVAL_MINUTES)
           : undefined,
       updatedAt: formatted !== undefined ? now : existing.updatedAt,
     };
@@ -1697,7 +1700,9 @@ export async function saveProfile(input: {
     url: input.type === "remote" ? input.url?.trim() : undefined,
     autoUpdate: input.type === "remote" ? (input.autoUpdate ?? true) : undefined,
     autoUpdateIntervalMinutes:
-      input.type === "remote" ? (input.autoUpdateIntervalMinutes ?? 60) : undefined,
+      input.type === "remote"
+        ? (input.autoUpdateIntervalMinutes ?? DEFAULT_PROFILE_UPDATE_INTERVAL_MINUTES)
+        : undefined,
     runtimeOverrides: inspected.valid
       ? {
           mixedPort: inspected.mixedPort,

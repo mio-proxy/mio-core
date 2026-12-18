@@ -1,6 +1,15 @@
 import { Picker, Scroll, Text, View, createMotion, signal } from "nsh";
 import { AlertDialog, Editor, Input, type EditorRef, type EditorSearchResult } from "nsh/base";
-import { AppleButton, AppleCard, AppleSegmented, AppleSwitch, TABULAR_NUMS_STYLE, isDark } from "../components/AppleUI";
+import {
+  AppleButton,
+  AppleCard,
+  AppleSegmented,
+  AppleSwitch,
+  TABULAR_NUMS_STYLE,
+  cardSurfaceClass,
+  isDark,
+  isWinAcrylic,
+} from "../components/AppleUI";
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -16,6 +25,7 @@ import {
   TrashIcon,
   XIcon,
 } from "../components/Icons";
+import { DEFAULT_PROFILE_UPDATE_INTERVAL_MINUTES } from "../config";
 import { formatDateTime } from "../format";
 import {
   addToast,
@@ -328,7 +338,7 @@ export function ProfilesPage() {
   const draftPickedFileName = signal("");
   const draftUrl = signal("");
   const draftAutoUpdate = signal(true);
-  const draftInterval = signal("60");
+  const draftInterval = signal(String(DEFAULT_PROFILE_UPDATE_INTERVAL_MINUTES));
   const draftUpdatedAt = signal("");
   // Keep profile text non-reactive so draft updates never unmount or re-mount <Editor>.
   let draftContentText = getSampleProfileText();
@@ -382,7 +392,7 @@ export function ProfilesPage() {
     draftPickedFileName.set("");
     draftUrl.set("");
     draftAutoUpdate.set(true);
-    draftInterval.set("60");
+    draftInterval.set(String(DEFAULT_PROFILE_UPDATE_INTERVAL_MINUTES));
     draftUpdatedAt.set("");
     draftContentText = getSampleProfileText();
     contentLoaded.set(true);
@@ -400,7 +410,7 @@ export function ProfilesPage() {
     draftPickedFileName.set("");
     draftUrl.set(item.url ?? "");
     draftAutoUpdate.set(item.autoUpdate ?? true);
-    draftInterval.set(String(item.autoUpdateIntervalMinutes ?? 60));
+    draftInterval.set(String(item.autoUpdateIntervalMinutes ?? DEFAULT_PROFILE_UPDATE_INTERVAL_MINUTES));
     draftUpdatedAt.set(item.updatedAt);
     contentLoaded.set(false);
     contentOpen.set(false);
@@ -466,7 +476,7 @@ export function ProfilesPage() {
 
   const parsedInterval = () => {
     const n = Number(draftInterval().trim());
-    return Number.isFinite(n) && n >= 1 ? Math.round(n) : 60;
+    return Number.isFinite(n) && n >= 1 ? Math.round(n) : DEFAULT_PROFILE_UPDATE_INTERVAL_MINUTES;
   };
 
   const handleSaveForm = async () => {
@@ -847,81 +857,89 @@ export function ProfilesPage() {
             const active = () => selectedProfile()?.id === item.id;
             const inspected = () => inspectorOpen() && editingId() === item.id;
             const canDelete = () => !(serviceStatus() === "running" && active());
+            const cardStateClass = () =>
+              inspected()
+                ? isWinAcrylic()
+                  ? "border-black/[0.24] dark:border-white/[0.32] bg-white/68 dark:bg-white/[0.15]"
+                  : "border-black/[0.22] dark:border-white/[0.28] bg-white/95 dark:bg-[#343438]/90"
+                : isWinAcrylic()
+                  ? "hover:bg-white/68 hover:border-black/[0.12] dark:hover:bg-white/[0.14] dark:hover:border-white/[0.18]"
+                  : "hover:bg-[#F2F2F7]/92 hover:border-black/[0.12] dark:hover:bg-[#36363A]/88 dark:hover:border-white/[0.16]";
             return (
-              <AppleCard class={inspected() ? "border-black/[0.22] dark:border-white/[0.28]" : ""}>
-                <View class="flex-row items-center justify-between gap-3">
+              <View
+                class={`rounded-[14px] ${cardSurfaceClass()} overflow-hidden min-w-0 flex-row items-center transition-colors duration-150 ${cardStateClass()}`}
+              >
+                <View
+                  role="button"
+                  accessible
+                  accessibilityLabel={item.name}
+                  onPress={() => openEdit(item)}
+                  class="flex-1 flex-row items-center gap-3 min-w-0 pl-4 pr-2 py-3.5"
+                >
                   <View
-                    role="button"
-                    accessible
-                    accessibilityLabel={item.name}
-                    onPress={() => openEdit(item)}
-                    class="flex-row items-center gap-3 flex-1 min-w-0 py-0.5 rounded-[9px] hover:bg-black/[0.03] dark:hover:bg-white/[0.04] px-1 -mx-1 transition-colors duration-150"
+                    class="w-9 h-9 rounded-[10px] items-center justify-center shrink-0"
+                    style={
+                      active()
+                        ? { backgroundColor: useAccentPalette().softBg }
+                        : { backgroundColor: dark() ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.05)" }
+                    }
                   >
-                    <View
-                      class="w-9 h-9 rounded-[10px] items-center justify-center shrink-0"
-                      style={
-                        active()
-                          ? { backgroundColor: useAccentPalette().softBg }
-                          : { backgroundColor: dark() ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.05)" }
-                      }
-                    >
-                      <FileCodeIcon
-                        size={17}
-                        color={active() ? useAccentPalette().icon : dark() ? "#98989D" : "#515156"}
-                      />
-                    </View>
-
-                    <View class="flex-1 min-w-0 gap-0.5">
-                      <View class="flex-row items-center gap-2 min-w-0">
-                        <Text class="text-[13.5px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
-                          {item.name}
-                        </Text>
-                        <View class="px-2 py-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.08] shrink-0">
-                          <Text class="text-[10.5px] font-medium text-[#515156] dark:text-[#AEAEB2]">
-                            {item.type === "remote" ? t("profilesRemote") : t("profilesLocal")}
-                          </Text>
-                        </View>
-                        {active() && (
-                          <View class="px-2 py-0.5 rounded-full bg-[#34C759]/14 dark:bg-[#30D158]/20 shrink-0">
-                            <Text class="text-[10.5px] font-semibold text-[#1F7A35] dark:text-[#30D158]">
-                              {t("profilesInUse")}
-                            </Text>
-                          </View>
-                        )}
-                      </View>
-                      <Text class="text-[11.5px] text-[#5C5C62] dark:text-[#8E8E93] truncate" style={TABULAR_NUMS_STYLE}>
-                        {t("profilesUpdatedAt")} {formatDateTime(item.updatedAt)}
-                      </Text>
-                    </View>
-
-                    <ChevronRightIcon size={14} color={dark() ? "#636366" : "#AEAEB2"} />
-                  </View>
-
-                  <View class="flex-row items-center gap-1.5 shrink-0">
-                    {item.type === "remote" && (
-                      <AppleButton
-                        size="sm"
-                        variant="secondary"
-                        accessibilityLabel={t("profilesSync")}
-                        icon={
-                          <View class={syncingProfileId() === item.id ? "animate-spin motion-reduce:animate-none" : ""}>
-                            <RefreshCwIcon size={13} color={dark() ? "#E5E5EA" : "#1D1D1F"} />
-                          </View>
-                        }
-                        onPress={() => runSyncProfile(item.id)}
-                      />
-                    )}
-                    <AppleButton
-                      size="sm"
-                      variant="destructive"
-                      disabled={!canDelete()}
-                      accessibilityLabel={t("profilesDelete")}
-                      icon={<TrashIcon size={13} color="#FF3B30" />}
-                      onPress={() => void confirmDelete(item)}
+                    <FileCodeIcon
+                      size={17}
+                      color={active() ? useAccentPalette().icon : dark() ? "#98989D" : "#515156"}
                     />
                   </View>
+
+                  <View class="flex-1 min-w-0 gap-0.5">
+                    <View class="flex-row items-center gap-2 min-w-0">
+                      <Text class="text-[13.5px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
+                        {item.name}
+                      </Text>
+                      <View class="px-2 py-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.08] shrink-0">
+                        <Text class="text-[10.5px] font-medium text-[#515156] dark:text-[#AEAEB2]">
+                          {item.type === "remote" ? t("profilesRemote") : t("profilesLocal")}
+                        </Text>
+                      </View>
+                      {active() && (
+                        <View class="px-2 py-0.5 rounded-full bg-[#34C759]/14 dark:bg-[#30D158]/20 shrink-0">
+                          <Text class="text-[10.5px] font-semibold text-[#1F7A35] dark:text-[#30D158]">
+                            {t("profilesInUse")}
+                          </Text>
+                        </View>
+                      )}
+                    </View>
+                    <Text class="text-[11.5px] text-[#5C5C62] dark:text-[#8E8E93] truncate" style={TABULAR_NUMS_STYLE}>
+                      {t("profilesUpdatedAt")} {formatDateTime(item.updatedAt)}
+                    </Text>
+                  </View>
+
+                  <ChevronRightIcon size={14} color={dark() ? "#636366" : "#AEAEB2"} />
                 </View>
-              </AppleCard>
+
+                <View class="flex-row items-center gap-1.5 pr-4 pl-1 py-3.5 shrink-0">
+                  {item.type === "remote" && (
+                    <AppleButton
+                      size="sm"
+                      variant="secondary"
+                      accessibilityLabel={t("profilesSync")}
+                      icon={
+                        <View class={syncingProfileId() === item.id ? "animate-spin motion-reduce:animate-none" : ""}>
+                          <RefreshCwIcon size={13} color={dark() ? "#E5E5EA" : "#1D1D1F"} />
+                        </View>
+                      }
+                      onPress={() => runSyncProfile(item.id)}
+                    />
+                  )}
+                  <AppleButton
+                    size="sm"
+                    variant="destructive"
+                    disabled={!canDelete()}
+                    accessibilityLabel={t("profilesDelete")}
+                    icon={<TrashIcon size={13} color="#FF3B30" />}
+                    onPress={() => void confirmDelete(item)}
+                  />
+                </View>
+              </View>
             );
           })
         )}

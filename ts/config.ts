@@ -269,6 +269,8 @@ export function applyTunInboundDefaults(tun: Record<string, unknown>): Record<st
   return next;
 }
 
+export const DEFAULT_PROFILE_UPDATE_INTERVAL_MINUTES = 1440;
+
 export function shouldRefreshRemoteProfile(
   profile: { type: string; url?: string; autoUpdate?: boolean; autoUpdateIntervalMinutes?: number; updatedAt?: string } | null | undefined,
   nowMs = Date.now(),
@@ -276,7 +278,7 @@ export function shouldRefreshRemoteProfile(
   if (!profile || profile.type !== "remote" || !profile.url?.trim() || profile.autoUpdate === false) {
     return false;
   }
-  const intervalMin = profile.autoUpdateIntervalMinutes ?? 60;
+  const intervalMin = profile.autoUpdateIntervalMinutes ?? DEFAULT_PROFILE_UPDATE_INTERVAL_MINUTES;
   if (intervalMin <= 0) {
     return true;
   }
