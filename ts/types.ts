@@ -27,15 +27,28 @@ export type ConnectionFilter = "all" | "active" | "closed";
 export type ProfileType = "local" | "remote";
 export type ConfigFormat = "json" | "yaml";
 
-export interface AppPreferences {
+export interface LocalPreferences {
   language: LanguageCode;
   theme: ThemeMode;
   windowBackdrop: WindowBackdropMode;
   accentColor: AccentColor;
+  editorFontSize: number;
   launchAtStartup: boolean;
   silentStart: boolean;
   minimizeToTray: boolean;
   autoConnect: boolean;
+  autoCheckAppUpdate: boolean;
+  selectedProfileId: string | null;
+  lastInstalledKernelType: KernelType | null;
+  lastApiHost: string;
+  lastApiPort: number;
+  lastApiSecretProtected: string;
+}
+
+export interface SyncedPreferences {
+  kernelType: KernelType;
+  kernelCacheCleanupPolicy: KernelCacheCleanupPolicy;
+  downloadMirror: string;
   coreLogLevel: LogLevel;
   mixedPort: number;
   allowLan: boolean;
@@ -44,18 +57,10 @@ export interface AppPreferences {
   outboundMode: OutboundMode;
   autoDisconnectOnSwitch: boolean;
   useProxyForRemoteUpdates: boolean;
-  selectedProfileId: string | null;
-  kernelType: KernelType;
-  kernelCacheCleanupPolicy: KernelCacheCleanupPolicy;
-  lastInstalledKernelType: KernelType | null;
-  downloadMirror: string;
   subscriptionUserAgent: string;
-  autoCheckAppUpdate: boolean;
-  editorFontSize: number;
-  lastApiHost: string;
-  lastApiPort: number;
-  lastApiSecretProtected: string;
 }
+
+export interface AppPreferences extends SyncedPreferences, LocalPreferences {}
 
 export interface ProfileRuntimeOverrides {
   mixedPort: number;
@@ -188,7 +193,7 @@ export interface InboundOutboundSummary {
 export interface BackupPayload {
   version: number;
   exportedAt: string;
-  preferences: AppPreferences;
+  preferences: SyncedPreferences;
   profiles: Array<ProfileItem & { content: string }>;
 }
 

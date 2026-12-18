@@ -114,7 +114,7 @@ pub fn migrate_user_data(src_root: &Path, dst_root: &Path) -> Result<(), String>
             copy_dir_recursive(&src_sub, &dst_root.join(sub))?;
         }
     }
-    for file in ["preferences.json", "profiles.json"] {
+    for file in ["preferences.json", "locals.json", "profiles.json"] {
         let src_file = src_root.join(file);
         if src_file.is_file() {
             std::fs::copy(&src_file, dst_root.join(file))
@@ -254,6 +254,7 @@ mod tests {
         ensure_data_dir(&src.join("logs").to_string_lossy()).unwrap();
 
         write_data_file(&src.join("preferences.json").to_string_lossy(), "{}").unwrap();
+        write_data_file(&src.join("locals.json").to_string_lossy(), "{\"theme\":\"dark\"}").unwrap();
         write_data_file(&src.join("profiles.json").to_string_lossy(), "[]").unwrap();
         write_data_file(&src.join("profiles/a.json").to_string_lossy(), "{\"ok\":true}").unwrap();
         write_data_file(&src.join("bin/tool.bin").to_string_lossy(), "bin").unwrap();
@@ -266,6 +267,10 @@ mod tests {
             Some("{\"ok\":true}".to_string())
         );
         assert!(dst.join("bin/tool.bin").is_file());
+        assert_eq!(
+            read_data_file(&dst.join("locals.json").to_string_lossy()).unwrap(),
+            Some("{\"theme\":\"dark\"}".to_string())
+        );
         assert!(!dst.join("crash-2026.log").exists());
 
         let cleared = clear_app_logs_files(&src.to_string_lossy()).unwrap();

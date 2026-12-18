@@ -45,35 +45,23 @@ fn override_dir_lock() -> &'static RwLock<Option<PathBuf>> {
 }
 
 fn default_app_data_dir(app_id: &str, app_slug: &str) -> PathBuf {
+    let dir_name = if !app_id.trim().is_empty() {
+        app_id.trim()
+    } else {
+        app_slug
+    };
+
     #[cfg(target_os = "windows")]
     {
-        if !app_id.is_empty()
-            && let Ok(roaming) = std::env::var("APPDATA")
+        if let Ok(roaming) = std::env::var("APPDATA")
             && !roaming.trim().is_empty()
         {
-            let p = PathBuf::from(roaming).join(app_id);
-            if p.exists() {
-                return p;
-            }
-        }
-        if !app_id.is_empty()
-            && let Ok(local) = std::env::var("LOCALAPPDATA")
-            && !local.trim().is_empty()
-        {
-            let p = PathBuf::from(local).join(app_id);
-            if p.exists() {
-                return p;
-            }
+            return PathBuf::from(roaming).join(dir_name);
         }
         if let Ok(local) = std::env::var("LOCALAPPDATA")
             && !local.trim().is_empty()
         {
-            return PathBuf::from(local).join(app_slug);
-        }
-        if let Ok(roaming) = std::env::var("APPDATA")
-            && !roaming.trim().is_empty()
-        {
-            return PathBuf::from(roaming).join(app_slug);
+            return PathBuf::from(local).join(dir_name);
         }
     }
 
@@ -82,17 +70,10 @@ fn default_app_data_dir(app_id: &str, app_slug: &str) -> PathBuf {
         if let Ok(home) = std::env::var("HOME")
             && !home.trim().is_empty()
         {
-            let by_id = PathBuf::from(&home)
-                .join("Library")
-                .join("Application Support")
-                .join(app_id);
-            if !app_id.is_empty() && by_id.exists() {
-                return by_id;
-            }
             return PathBuf::from(home)
                 .join("Library")
                 .join("Application Support")
-                .join(app_slug);
+                .join(dir_name);
         }
     }
 
@@ -101,12 +82,12 @@ fn default_app_data_dir(app_id: &str, app_slug: &str) -> PathBuf {
         if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
             && !xdg.trim().is_empty()
         {
-            return PathBuf::from(xdg).join(app_slug);
+            return PathBuf::from(xdg).join(dir_name);
         }
         if let Ok(home) = std::env::var("HOME")
             && !home.trim().is_empty()
         {
-            return PathBuf::from(home).join(".config").join(app_slug);
+            return PathBuf::from(home).join(".local").join("share").join(dir_name);
         }
     }
 

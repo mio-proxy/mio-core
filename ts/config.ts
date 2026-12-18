@@ -4,8 +4,10 @@ import type {
   CopyShellFormat,
   KernelCacheCleanupPolicy,
   KernelType,
+  LocalPreferences,
   LogLevel,
   OutboundGroup,
+  SyncedPreferences,
   WindowBackdropMode,
 } from "./types";
 
@@ -104,6 +106,116 @@ export function buildDefaultPreferences(brand: AppBrandConfig): AppPreferences {
     lastApiHost: "",
     lastApiPort: 0,
     lastApiSecretProtected: "",
+  };
+}
+
+export const LOCAL_PREFERENCE_KEYS = [
+  "language",
+  "theme",
+  "windowBackdrop",
+  "accentColor",
+  "editorFontSize",
+  "launchAtStartup",
+  "silentStart",
+  "minimizeToTray",
+  "autoConnect",
+  "autoCheckAppUpdate",
+  "selectedProfileId",
+  "lastInstalledKernelType",
+  "lastApiHost",
+  "lastApiPort",
+  "lastApiSecretProtected",
+] as const satisfies readonly (keyof LocalPreferences)[];
+
+export const SYNCED_PREFERENCE_KEYS = [
+  "kernelType",
+  "kernelCacheCleanupPolicy",
+  "downloadMirror",
+  "coreLogLevel",
+  "mixedPort",
+  "allowLan",
+  "systemProxyEnabled",
+  "tunEnabled",
+  "outboundMode",
+  "autoDisconnectOnSwitch",
+  "useProxyForRemoteUpdates",
+  "subscriptionUserAgent",
+] as const satisfies readonly (keyof SyncedPreferences)[];
+
+function pickFields<T extends object, K extends keyof T>(
+  source: Partial<T> | null | undefined,
+  keys: readonly K[],
+): Partial<Pick<T, K>> {
+  const out: Partial<Pick<T, K>> = {};
+  if (!source || typeof source !== "object") {
+    return out;
+  }
+  for (const key of keys) {
+    if (key in source && source[key] !== undefined) {
+      out[key] = source[key];
+    }
+  }
+  return out;
+}
+
+export function pickSyncedPreferences(
+  source: Partial<AppPreferences> | null | undefined,
+): Partial<SyncedPreferences> {
+  return pickFields<AppPreferences, keyof SyncedPreferences>(source, SYNCED_PREFERENCE_KEYS);
+}
+
+export function pickLocalPreferences(
+  source: Partial<AppPreferences> | null | undefined,
+): Partial<LocalPreferences> {
+  return pickFields<AppPreferences, keyof LocalPreferences>(source, LOCAL_PREFERENCE_KEYS);
+}
+
+export function splitAppPreferences(prefs: AppPreferences): {
+  synced: SyncedPreferences;
+  local: LocalPreferences;
+} {
+  return {
+    synced: pickFields(prefs, SYNCED_PREFERENCE_KEYS) as SyncedPreferences,
+    local: pickFields(prefs, LOCAL_PREFERENCE_KEYS) as LocalPreferences,
+  };
+}
+
+export function mergeAppPreferences(
+  defaults: AppPreferences,
+  syncedRaw: Partial<SyncedPreferences> | null | undefined,
+  localRaw: Partial<LocalPreferences> | null | undefined,
+  brand: AppBrandConfig,
+): AppPreferences {
+  const merged: AppPreferences = {
+    ...defaults,
+    ...pickSyncedPreferences(syncedRaw),
+    ...pickLocalPreferences(localRaw),
+  };
+
+  const rawBackdrop = merged.windowBackdrop as string;
+  const windowBackdrop: WindowBackdropMode =
+    rawBackdrop === "window" || rawBackdrop === "hud" || rawBackdrop === "none"
+      ? rawBackdrop
+      : defaults.windowBackdrop;
+  const kernelType: KernelType = brand.kernelTypes.includes(merged.kernelType)
+    ? merged.kernelType
+    : defaults.kernelType;
+  const downloadMirror =
+    typeof merged.downloadMirror === "string" &&
+    DOWNLOAD_MIRROR_OPTIONS.some((m) => m.value === merged.downloadMirror)
+      ? merged.downloadMirror
+      : defaults.downloadMirror;
+  const editorFontSize =
+    typeof merged.editorFontSize === "number" && Number.isFinite(merged.editorFontSize)
+      ? Math.max(10, Math.min(24, Math.round(merged.editorFontSize)))
+      : defaults.editorFontSize;
+
+  return {
+    ...merged,
+    windowBackdrop,
+    kernelType,
+    downloadMirror,
+    editorFontSize,
   };
 }
 

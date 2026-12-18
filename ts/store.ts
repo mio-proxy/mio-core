@@ -7,14 +7,19 @@ import { AlertDialog } from "nsh/base";
 import { Application, type WindowProgress } from "nsh/desktop";
 import {
   DOWNLOAD_MIRROR_OPTIONS,
+  LOCAL_PREFERENCE_KEYS,
+  SYNCED_PREFERENCE_KEYS,
   buildDefaultPreferences,
   buildProxyShellCommand,
   collectUniqueLeafTargets,
   getKernelDisplayName,
+  mergeAppPreferences,
   pickDefaultGlobalExit,
+  pickSyncedPreferences,
   recalculateEffectiveDelays,
   shouldClearKernelCache,
   shouldRefreshRemoteProfile,
+  splitAppPreferences,
 } from "./config";
 import { DEFAULT_CONNECTIVITY_TARGETS, probeAllTargets } from "./connectivity";
 import { translate, type TranslationKey } from "./i18n";
@@ -143,20 +148,22 @@ export interface AppPaths {
   profilesDir: string;
   binDir: string;
   preferencesFile: string;
+  localsFile: string;
   profilesIndexFile: string;
 }
 
 function resolveDefaultDataRoot(): string {
   let root = process.dataDir ?? "";
   if (!root) {
-    const slug = activeBrand.appSlug || "miobox";
+    const dirId = activeBrand.appId || activeBrand.appSlug || "com.mioproxy.miobox";
     if (process.platform === "windows") {
-      const base = process.env.LOCALAPPDATA || process.env.USERPROFILE || ".";
-      root = path.join(base, slug);
+      const base = process.env.APPDATA || process.env.LOCALAPPDATA || process.env.USERPROFILE || ".";
+      root = path.join(base, dirId);
     } else if (process.platform === "macos") {
-      root = path.join(os.homedir(), "Library", "Application Support", slug);
+      root = path.join(os.homedir(), "Library", "Application Support", dirId);
     } else {
-      root = path.join(os.homedir(), ".config", slug);
+      const base = process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share");
+      root = path.join(base, dirId);
     }
   }
   return root;
@@ -184,6 +191,7 @@ export function getAppPaths(): AppPaths {
     profilesDir: path.join(root, "profiles"),
     binDir: path.join(root, "bin"),
     preferencesFile: path.join(root, "preferences.json"),
+    localsFile: path.join(root, "locals.json"),
     profilesIndexFile: path.join(root, "profiles.json"),
   };
 }
@@ -612,9 +620,15 @@ export function onWindowVisibilityChanged(visible: boolean): void {
   }
 }
 
-async function persistPreferences(): Promise<void> {
+async function persistPreferences(scope: "all" | "synced" | "local" = "all"): Promise<void> {
   const paths = await ensureAppDirs();
-  await writeTextFile(paths.preferencesFile, JSON.stringify(preferences(), null, 2)).catch(() => undefined);
+  const { synced, local } = splitAppPreferences(preferences());
+  if (scope === "all" || scope === "synced") {
+    await writeTextFile(paths.preferencesFile, JSON.stringify(synced, null, 2)).catch(() => undefined);
+  }
+  if (scope === "all" || scope === "local") {
+    await writeTextFile(paths.localsFile, JSON.stringify(local, null, 2)).catch(() => undefined);
+  }
 }
 
 async function persistProfilesIndex(): Promise<void> {
@@ -679,36 +693,34 @@ export async function initializeApp(): Promise<void> {
     });
   }
 
-  // Load preferences
+  // Load synced preferences (preferences.json) and device-local settings (locals.json)
+  let syncedLoaded: Partial<AppPreferences> | null = null;
+  let localLoaded: Partial<AppPreferences> | null = null;
   try {
     const raw = await readTextFile(paths.preferencesFile);
     if (raw !== null) {
-      const loaded = JSON.parse(raw) as Partial<AppPreferences> & { windowBackdrop?: string };
-      const sanitizedBackdrop =
-        loaded.windowBackdrop === "window" || loaded.windowBackdrop === "hud" || loaded.windowBackdrop === "none"
-          ? loaded.windowBackdrop
-          : defaults.windowBackdrop;
-      const sanitizedKernelType =
-        loaded.kernelType && activeBrand.kernelTypes.includes(loaded.kernelType)
-          ? loaded.kernelType
-          : defaults.kernelType;
-      const sanitizedDownloadMirror =
-        typeof loaded.downloadMirror === "string" &&
-        DOWNLOAD_MIRROR_OPTIONS.some((m) => m.value === loaded.downloadMirror)
-          ? loaded.downloadMirror
-          : defaults.downloadMirror;
-      preferences.set({
-        ...defaults,
-        ...loaded,
-        windowBackdrop: sanitizedBackdrop,
-        kernelType: sanitizedKernelType,
-        downloadMirror: sanitizedDownloadMirror,
-      });
-    } else {
-      preferences.set(defaults);
+      syncedLoaded = JSON.parse(raw) as Partial<AppPreferences>;
     }
   } catch {
-    preferences.set(defaults);
+    syncedLoaded = null;
+  }
+  try {
+    const raw = await readTextFile(paths.localsFile);
+    if (raw !== null) {
+      localLoaded = JSON.parse(raw) as Partial<AppPreferences>;
+    }
+  } catch {
+    localLoaded = null;
+  }
+  preferences.set(mergeAppPreferences(defaults, syncedLoaded, localLoaded, activeBrand));
+  if (syncedLoaded === null || localLoaded === null) {
+    await persistPreferences(
+      syncedLoaded === null && localLoaded === null
+        ? "all"
+        : syncedLoaded === null
+          ? "synced"
+          : "local",
+    );
   }
   privilegeStatus.set(adapter.getPrivilegeStatus());
   setColorScheme(preferences().theme);
@@ -1324,7 +1336,14 @@ export async function updatePreferences(
     });
   }
 
-  await persistPreferences();
+  const localKeySet = new Set<string>(LOCAL_PREFERENCE_KEYS);
+  const syncedKeySet = new Set<string>(SYNCED_PREFERENCE_KEYS);
+  const patchKeys = Object.keys(patch).filter((k) => patch[k as keyof AppPreferences] !== undefined);
+  const hasLocal = patchKeys.some((k) => localKeySet.has(k));
+  const hasSynced = patchKeys.some((k) => syncedKeySet.has(k));
+  if (hasLocal || hasSynced) {
+    await persistPreferences(hasSynced && hasLocal ? "all" : hasSynced ? "synced" : "local");
+  }
 
   if (
     patch.mixedPort !== undefined ||
@@ -2752,21 +2771,10 @@ export async function exportBackupToClipboardOrFile(): Promise<void> {
       content: await readProfileContent(p),
     })),
   );
-  const {
-    lastApiHost: _host,
-    lastApiPort: _port,
-    lastApiSecretProtected: _secret,
-    ...portablePrefs
-  } = preferences();
   const payload: BackupPayload = {
     version: 1,
     exportedAt: new Date().toISOString(),
-    preferences: {
-      ...portablePrefs,
-      lastApiHost: "",
-      lastApiPort: 0,
-      lastApiSecretProtected: "",
-    },
+    preferences: splitAppPreferences(preferences()).synced,
     profiles: fullProfiles,
   };
   const paths = await ensureAppDirs();
@@ -2796,7 +2804,8 @@ export async function importBackupFromPicker(): Promise<void> {
       });
     }
     if (data.preferences) {
-      await updatePreferences(data.preferences);
+      const syncedPatch = pickSyncedPreferences(data.preferences);
+      await updatePreferences(syncedPatch);
     }
     addToast("success", t("dataImport"), t("actionSuccess"));
   } catch (err) {
@@ -2811,6 +2820,7 @@ export async function resetAllDataAction(): Promise<void> {
     await removeFile(path.join(paths.profilesDir, p.fileName)).catch(() => undefined);
   }
   await removeFile(paths.preferencesFile).catch(() => undefined);
+  await removeFile(paths.localsFile).catch(() => undefined);
   await removeFile(paths.profilesIndexFile).catch(() => undefined);
   preferences.set(buildDefaultPreferences(activeBrand));
   profiles.set([]);
