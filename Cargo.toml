@@ -6,3 +6,10 @@ members = [
     "crates/mio-clash-api",
     "crates/mio-helper",
 ]
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
