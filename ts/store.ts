@@ -6,6 +6,7 @@ import { Clipboard, Picker, batch, computed, effect, linkedSignal, openUrl, setC
 import { AlertDialog } from "nsh/base";
 import { Application, type WindowProgress } from "nsh/desktop";
 import {
+  DOWNLOAD_MIRROR_OPTIONS,
   buildDefaultPreferences,
   buildProxyShellCommand,
   collectUniqueLeafTargets,
@@ -687,7 +688,22 @@ export async function initializeApp(): Promise<void> {
         loaded.windowBackdrop === "window" || loaded.windowBackdrop === "hud" || loaded.windowBackdrop === "none"
           ? loaded.windowBackdrop
           : defaults.windowBackdrop;
-      preferences.set({ ...defaults, ...loaded, windowBackdrop: sanitizedBackdrop });
+      const sanitizedKernelType =
+        loaded.kernelType && activeBrand.kernelTypes.includes(loaded.kernelType)
+          ? loaded.kernelType
+          : defaults.kernelType;
+      const sanitizedDownloadMirror =
+        typeof loaded.downloadMirror === "string" &&
+        DOWNLOAD_MIRROR_OPTIONS.some((m) => m.value === loaded.downloadMirror)
+          ? loaded.downloadMirror
+          : defaults.downloadMirror;
+      preferences.set({
+        ...defaults,
+        ...loaded,
+        windowBackdrop: sanitizedBackdrop,
+        kernelType: sanitizedKernelType,
+        downloadMirror: sanitizedDownloadMirror,
+      });
     } else {
       preferences.set(defaults);
     }

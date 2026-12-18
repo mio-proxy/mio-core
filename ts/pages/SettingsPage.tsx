@@ -135,8 +135,6 @@ function formatKernelSourceLabel(source: KernelInfo["source"]): string {
   }
 }
 
-const CUSTOM_MIRROR_SENTINEL = "__custom__";
-
 export function SettingsPage() {
   const brand = getAppBrand();
   const { appIcon } = getAppAssets();
@@ -153,7 +151,6 @@ export function SettingsPage() {
 
   const showPathInput = signal(false);
   const customPathDraft = signal("");
-  const customMirrorDraft = signal(prefs().downloadMirror || "");
   const uaDraft = signal(prefs().subscriptionUserAgent || brand.defaultSubscriptionUa);
 
   const kernelTypeItems = () => {
@@ -180,25 +177,16 @@ export function SettingsPage() {
     return brand.kernelTypes.map((kind) => ({ value: kind, title: labelFor(kind) }));
   };
 
-  const mirrorPresetItems = () => [
-    { value: "", title: t("kernelMirrorDirect") },
-    { value: "https://gh-proxy.com/", title: "gh-proxy.com" },
-    { value: "https://gh-proxy.org/", title: "gh-proxy.org" },
-    { value: "https://ghfast.top/", title: "ghfast.top" },
-    { value: CUSTOM_MIRROR_SENTINEL, title: "Custom / 自定义" },
-  ];
+  const mirrorPresetItems = () =>
+    DOWNLOAD_MIRROR_OPTIONS.map((opt) => ({
+      value: opt.value,
+      title: "labelKey" in opt ? t(opt.labelKey) : opt.label,
+    }));
 
   const cacheCleanupItems = () => [
     { value: "clearOnChange", title: t("kernelCacheClearOnChange") },
     { value: "never", title: t("kernelCacheNever") },
   ];
-
-  const selectedMirrorValue = () => {
-    const current = prefs().downloadMirror.trim();
-    if (!current) return "";
-    const isPreset = DOWNLOAD_MIRROR_OPTIONS.some((m) => m.value === current);
-    return isPreset ? current : CUSTOM_MIRROR_SENTINEL;
-  };
 
   const submitPathInstall = async () => {
     const val = customPathDraft().trim();
@@ -206,10 +194,6 @@ export function SettingsPage() {
     showPathInput.set(false);
     await installCustomKernelPath(val);
     customPathDraft.set("");
-  };
-
-  const commitCustomMirror = () => {
-    void updatePreferences({ downloadMirror: customMirrorDraft().trim() });
   };
 
   const commitSubscriptionUa = () => {
@@ -418,41 +402,22 @@ export function SettingsPage() {
                 />
               </View>
 
-              <View class="flex-col gap-2 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
-                <View class="flex-row items-center justify-between gap-3">
-                  <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
-                    {t("kernelMirror")}
-                  </Text>
-                  <AppleSelect
-                    class="w-[190px]"
-                    disabled={busy()}
-                    value={selectedMirrorValue()}
-                    items={mirrorPresetItems()}
-                    accessibilityLabel={t("kernelMirror")}
-                    onChange={(val) => {
-                      if (val === CUSTOM_MIRROR_SENTINEL) {
-                        const next = customMirrorDraft().trim() || "https://gh-proxy.com/";
-                        customMirrorDraft.set(next);
-                        void updatePreferences({ downloadMirror: next });
-                      } else {
-                        customMirrorDraft.set(val);
-                        void updatePreferences({ downloadMirror: val });
-                      }
-                    }}
-                  />
-                </View>
-                {selectedMirrorValue() === CUSTOM_MIRROR_SENTINEL && (
-                  <View class="flex-row items-center gap-2">
-                    <Input
-                      value={customMirrorDraft()}
-                      onChange={({ value }) => customMirrorDraft.set(value)}
-                      onSubmit={commitCustomMirror}
-                      placeholder={t("kernelMirrorCustomPlaceholder")}
-                      class="flex-1 h-[30px] px-2.5 rounded-[8px] bg-black/[0.04] dark:bg-white/[0.08] border border-black/[0.08] dark:border-white/[0.1] text-[12px] text-[#1D1D1F] dark:text-[#F5F5F7]"
-                    />
-                    <AppleButton size="sm" variant="secondary" label={t("confirm")} onPress={commitCustomMirror} />
-                  </View>
-                )}
+              <View class="flex-row items-center justify-between gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
+                <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
+                  {t("kernelMirror")}
+                </Text>
+                <AppleSelect
+                  class="w-[190px]"
+                  disabled={busy()}
+                  value={
+                    DOWNLOAD_MIRROR_OPTIONS.some((m) => m.value === prefs().downloadMirror)
+                      ? prefs().downloadMirror
+                      : ""
+                  }
+                  items={mirrorPresetItems()}
+                  accessibilityLabel={t("kernelMirror")}
+                  onChange={(val) => void updatePreferences({ downloadMirror: val })}
+                />
               </View>
 
               <View class="flex-row items-center justify-between gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">

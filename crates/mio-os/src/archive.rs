@@ -6,10 +6,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const BUILTIN_MIRROR_FALLBACKS: [&str; 3] = [
+const BUILTIN_MIRROR_FALLBACKS: [&str; 4] = [
     "https://gh-proxy.com/",
     "https://gh-proxy.org/",
-    "https://ghfast.top/",
+    "https://hk.gh-proxy.org/",
+    "https://edgeone.gh-proxy.org/",
 ];
 const PARALLEL_MIN_BYTES: u64 = 4 * 1024 * 1024;
 const PARALLEL_CHUNK_COUNT: u64 = 6;
@@ -1546,11 +1547,11 @@ mod tests {
             format!("https://gh-proxy.com/{raw}")
         );
         assert_eq!(
-            apply_mirror_url(raw, "https://ghfast.top/"),
-            format!("https://ghfast.top/{raw}")
+            apply_mirror_url(raw, "https://hk.gh-proxy.org/"),
+            format!("https://hk.gh-proxy.org/{raw}")
         );
         assert_eq!(
-            apply_mirror_url("https://example.com/file.zip", "https://ghfast.top/"),
+            apply_mirror_url("https://example.com/file.zip", "https://hk.gh-proxy.org/"),
             "https://example.com/file.zip"
         );
     }
@@ -1566,8 +1567,8 @@ mod tests {
             "GitHub"
         );
         assert_eq!(
-            download_source_label("https://ghfast.top/https://github.com/foo/bar.zip"),
-            "ghfast.top"
+            download_source_label("https://hk.gh-proxy.org/https://github.com/foo/bar.zip"),
+            "hk.gh-proxy.org"
         );
 
         begin_kernel_progress("checking");
@@ -1762,17 +1763,18 @@ mod tests {
         assert_eq!(direct[0], raw);
         assert_eq!(direct[1], format!("https://gh-proxy.com/{raw}"));
         assert_eq!(direct[2], format!("https://gh-proxy.org/{raw}"));
-        assert_eq!(direct[3], format!("https://ghfast.top/{raw}"));
+        assert_eq!(direct[3], format!("https://hk.gh-proxy.org/{raw}"));
+        assert_eq!(direct[4], format!("https://edgeone.gh-proxy.org/{raw}"));
 
         let preset = build_mirror_candidate_urls(raw, Some("https://gh-proxy.com/"));
         assert_eq!(preset[0], format!("https://gh-proxy.com/{raw}"));
         assert_eq!(preset.last().unwrap(), raw);
-        assert_eq!(preset.len(), 4);
+        assert_eq!(preset.len(), 5);
 
         let custom = build_mirror_candidate_urls(raw, Some("https://mirror.example.com/"));
         assert_eq!(custom[0], format!("https://mirror.example.com/{raw}"));
         assert_eq!(custom.last().unwrap(), raw);
-        assert_eq!(custom.len(), 5);
+        assert_eq!(custom.len(), 6);
     }
 
     #[test]

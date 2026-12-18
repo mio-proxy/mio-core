@@ -9,6 +9,7 @@ import {
   type RunningPackage,
   type UpdateProgress,
 } from "nsh/updater";
+import { DOWNLOAD_MIRROR_OPTIONS } from "./config";
 
 export type { AppUpdate, RunningPackage, UpdateProgress };
 
@@ -33,11 +34,9 @@ export interface UpdateManifestCandidate {
   url: string;
 }
 
-const BUILTIN_APP_MIRRORS: Array<{ label: string; prefix: string }> = [
-  { label: "gh-proxy.com", prefix: "https://gh-proxy.com/" },
-  { label: "gh-proxy.org", prefix: "https://gh-proxy.org/" },
-  { label: "ghfast.top", prefix: "https://ghfast.top/" },
-];
+const BUILTIN_APP_MIRRORS: Array<{ label: string; prefix: string }> = DOWNLOAD_MIRROR_OPTIONS.flatMap(
+  (opt) => (opt.value && "label" in opt ? [{ label: opt.label, prefix: opt.value }] : []),
+);
 
 export function buildAppUpdateManifestCandidates(
   githubUrl: string,

@@ -13,7 +13,8 @@ export const DOWNLOAD_MIRROR_OPTIONS = [
   { value: "", labelKey: "kernelMirrorDirect" as const },
   { value: "https://gh-proxy.com/", label: "gh-proxy.com" },
   { value: "https://gh-proxy.org/", label: "gh-proxy.org" },
-  { value: "https://ghfast.top/", label: "ghfast.top" },
+  { value: "https://hk.gh-proxy.org/", label: "hk.gh-proxy.org" },
+  { value: "https://edgeone.gh-proxy.org/", label: "edgeone.gh-proxy.org" },
 ] as const;
 
 export const VALID_LOG_LEVELS = new Set<LogLevel>([
