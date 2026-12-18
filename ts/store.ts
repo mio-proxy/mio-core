@@ -428,7 +428,26 @@ let uptimeBaselineSecs: number | null = null;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let autoUpdateTimer: ReturnType<typeof setInterval> | null = null;
 let trayTrimTimer: ReturnType<typeof setTimeout> | null = null;
+let connectivityProbeTimer: ReturnType<typeof setTimeout> | null = null;
+let connectivityTestSeq = 0;
 let initialized = false;
+
+function cancelScheduledConnectivityProbe(): void {
+  if (connectivityProbeTimer !== null) {
+    clearTimeout(connectivityProbeTimer);
+    connectivityProbeTimer = null;
+  }
+}
+
+function scheduleConnectivityProbe(delayMs = 450): void {
+  cancelScheduledConnectivityProbe();
+  connectivityProbeTimer = setTimeout(() => {
+    connectivityProbeTimer = null;
+    if (serviceStatus() === "running") {
+      void testConnectivityAll();
+    }
+  }, delayMs);
+}
 let connectionsSyncWired = false;
 
 export function appendLogsBatch(
@@ -821,6 +840,8 @@ export async function shutdownCleanup(): Promise<void> {
   runningCoreElevated = false;
   stopCorePolling();
   stopAutoUpdateTimer();
+  cancelScheduledConnectivityProbe();
+  connectivityTestSeq++;
   if (activeAdapter) {
     if (serviceStatus() === "running") {
       await activeAdapter.stopCore().catch(() => undefined);
@@ -1018,11 +1039,7 @@ export async function startService(): Promise<boolean> {
 
     await refreshGroups();
     await restoreProfileSelections(adapter, latestProf, groups());
-    setTimeout(() => {
-      if (serviceStatus() === "running") {
-        void testConnectivityAll();
-      }
-    }, 450);
+    scheduleConnectivityProbe();
 
     if (needsRefresh && preferences().useProxyForRemoteUpdates) {
       const targetId = latestProf.id;
@@ -1067,6 +1084,11 @@ export async function stopService(): Promise<void> {
   testingNodeRefCounts.clear();
   inFlightNodeTests.clear();
   uptimeBaselineSecs = null;
+  cancelScheduledConnectivityProbe();
+  connectivityTestSeq++;
+  connectivityResults.update((items) =>
+    items.map((item) => (item.testing ? { ...item, testing: false } : item)),
+  );
   stopCorePolling();
   try {
     await adapter.stopCore();
@@ -1744,7 +1766,10 @@ export async function selectProfile(id: string): Promise<void> {
   await persistPreferences();
   await refreshSummaryFromSelectedProfile();
   if (serviceStatus() === "running") {
-    await applyLiveConfigReload();
+    const reloaded = await applyLiveConfigReload();
+    if (reloaded) {
+      scheduleConnectivityProbe();
+    }
   }
 }
 
@@ -2234,11 +2259,13 @@ export function setAllGroupsExpanded(expanded: boolean): void {
 
 export async function testConnectivityAll(): Promise<void> {
   const adapter = requireAdapter();
+  const seq = ++connectivityTestSeq;
   const list = connectivityResults();
   connectivityResults.update((items) => items.map((item) => ({ ...item, testing: true })));
   const activePort = serviceStatus() === "running" ? preferences().mixedPort : undefined;
   try {
     const resultMap = await probeAllTargets(adapter, list, activePort, 4500);
+    if (seq !== connectivityTestSeq) return;
     connectivityResults.update((items) =>
       items.map((item) => ({
         ...item,
@@ -2247,6 +2274,7 @@ export async function testConnectivityAll(): Promise<void> {
       })),
     );
   } catch {
+    if (seq !== connectivityTestSeq) return;
     connectivityResults.update((items) =>
       items.map((item) => ({
         ...item,
@@ -2385,11 +2413,7 @@ async function tryReattachExistingCore(dataRoot: string): Promise<boolean> {
       availableModes.set(modeCfg.modeList);
     }
     await refreshGroups().catch(() => undefined);
-    setTimeout(() => {
-      if (serviceStatus() === "running") {
-        void testConnectivityAll();
-      }
-    }, 450);
+    scheduleConnectivityProbe();
     return true;
   } catch {
     await persistLastApiEndpoint(null);
