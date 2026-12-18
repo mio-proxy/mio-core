@@ -8,7 +8,15 @@ export type ServiceStatus = "stopped" | "starting" | "running" | "restarting" | 
 export type LogLevel = "trace" | "debug" | "info" | "warn" | "error" | "fatal" | "panic";
 export type LogSource = "core" | "app";
 export type LogSourceFilter = "all" | "core" | "app";
-export type KernelType = "stable" | "prerelease" | "ref1nd-stable" | "ref1nd-prerelease";
+export type KernelType =
+  | "stable"
+  | "prerelease"
+  | "ref1nd-stable"
+  | "ref1nd-prerelease"
+  | "concord"
+  | "mihomo"
+  | "clash-rs"
+  | "meow";
 export type KernelCacheCleanupPolicy = "clearOnChange" | "never";
 export type SettingsCategory = "kernel" | "general" | "appearance" | "data";
 export type TerminalShell = "cmd" | "powershell";
@@ -348,15 +356,20 @@ export interface ProxyCoreAdapter {
   cleanupStaleSystemProxy(expectedPort: number): Promise<boolean>;
   openProxyTerminal(port: number, title: string, shell: TerminalShell): Promise<void>;
 
-  detectKernel(dataDir: string): Promise<KernelInfo>;
+  detectKernel(dataDir: string, kernelType: KernelType): Promise<KernelInfo>;
   checkLatestKernel(dataDir: string, kernelType: KernelType, mirror: string): Promise<KernelLatestCheckResult>;
   clearKernelCache(dataDir: string): Promise<number>;
   checkConfig(binPath: string, dataDir: string, content: string): Promise<{ ok: boolean; message: string }>;
   installLatestKernel(dataDir: string, kernelType: KernelType, mirror: string): Promise<KernelInfo>;
-  installCustomKernelPath(dataDir: string, sourcePath: string): Promise<KernelInfo>;
+  installCustomKernelPath(dataDir: string, sourcePath: string, kernelType: KernelType): Promise<KernelInfo>;
   writeBinaryChunk(filePath: string, base64Data: string, append: boolean): Promise<void>;
-  installCustomKernelStaged(dataDir: string, stagedPath: string, originalName: string): Promise<KernelInfo>;
-  uninstallKernel(dataDir: string): Promise<KernelInfo>;
+  installCustomKernelStaged(
+    dataDir: string,
+    stagedPath: string,
+    originalName: string,
+    kernelType: KernelType,
+  ): Promise<KernelInfo>;
+  uninstallKernel(dataDir: string, kernelType: KernelType): Promise<KernelInfo>;
   pollKernelDownloadProgress?(): KernelDownloadProgress;
   cancelKernelDownload?(): boolean;
   protectSecret(plain: string): Promise<string> | string;
@@ -384,6 +397,7 @@ export interface ProxyCoreAdapter {
   fetchGroups(): Promise<OutboundGroup[]>;
   selectOutbound(groupName: string, nodeName: string): Promise<void>;
   testNodeDelay(tag: string, timeoutMs?: number): Promise<number>;
+  testGroupDelay?(groupName: string, timeoutMs?: number): Promise<Record<string, number> | null>;
   fetchModeConfig(): Promise<{ mode: string; modeList: string[] } | null>;
   setOutboundMode(mode: string): Promise<void>;
   closeConnection(id: string): Promise<void>;

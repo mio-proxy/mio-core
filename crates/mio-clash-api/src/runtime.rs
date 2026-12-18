@@ -1,3 +1,4 @@
+use crate::kernel::ClashKernelKind;
 use mio_os::crash::{KernelCrashCapture, is_crash_start_line};
 use mio_os::helper::{self, HelperStartRequest};
 use mio_os::privilege::is_elevated;
@@ -6,7 +7,7 @@ use mio_os::process::{
     parse_log_line, strip_ansi,
 };
 use serde::Deserialize;
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Stdio};
@@ -15,6 +16,156 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const MAX_LOG_ENTRIES: usize = 900;
+const MAX_CLOSED_CONNECTIONS: usize = 200;
+
+fn percent_encode_query_value(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn ws_log_level_for_kernel(kernel_id: &str, raw_level: &str) -> &'static str {
+    let mapped = match raw_level.trim().to_ascii_lowercase().as_str() {
+        "trace" | "debug" => "debug",
+        "warn" | "warning" => "warning",
+        "error" | "fatal" | "panic" => "error",
+        _ => "info",
+    };
+    if kernel_id.eq_ignore_ascii_case("meow") && mapped == "debug" {
+        // meow-rs logs WebSocket /logs writes at debug level, creating a feedback loop if subscribed at debug.
+        "info"
+    } else {
+        mapped
+    }
+}
+
+#[derive(Default)]
+struct ClashConnectionTracker {
+    active_by_id: HashMap<String, serde_json::Value>,
+    closed_ring: VecDeque<serde_json::Value>,
+}
+
+impl ClashConnectionTracker {
+    fn reset(&mut self) {
+        self.active_by_id.clear();
+        self.closed_ring.clear();
+    }
+
+    fn normalize_connection(mut conn: serde_json::Value) -> Option<(String, serde_json::Value)> {
+        let obj = conn.as_object_mut()?;
+        let id = obj.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if id.is_empty() {
+            return None;
+        }
+        obj.insert("active".to_string(), serde_json::Value::Bool(true));
+
+        if let Some(chains) = obj.get_mut("chains").and_then(|v| v.as_array_mut()) {
+            chains.reverse();
+        }
+
+        if let Some(meta) = obj.get_mut("metadata").and_then(|v| v.as_object_mut()) {
+            let host_empty = meta
+                .get("host")
+                .and_then(|v| v.as_str())
+                .is_none_or(|s| s.is_empty());
+            if host_empty
+                && let Some(sniff) = meta.get("sniffHost").and_then(|v| v.as_str())
+                && !sniff.is_empty()
+            {
+                meta.insert("host".to_string(), serde_json::Value::String(sniff.to_string()));
+            }
+
+            let proc_path_empty = meta
+                .get("processPath")
+                .and_then(|v| v.as_str())
+                .is_none_or(|s| s.is_empty());
+            if proc_path_empty
+                && let Some(proc_name) = meta.get("process").and_then(|v| v.as_str())
+                && !proc_name.is_empty()
+            {
+                meta.insert(
+                    "processPath".to_string(),
+                    serde_json::Value::String(proc_name.to_string()),
+                );
+            }
+
+            let proto_empty = meta
+                .get("protocol")
+                .and_then(|v| v.as_str())
+                .is_none_or(|s| s.is_empty());
+            if proto_empty {
+                let fallback = meta
+                    .get("type")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        meta.get("dnsMode")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty())
+                    })
+                    .map(str::to_string);
+                if let Some(proto) = fallback {
+                    meta.insert("protocol".to_string(), serde_json::Value::String(proto));
+                }
+            }
+        }
+        Some((id, conn))
+    }
+
+    fn ingest_frame(&mut self, root: &serde_json::Value) -> String {
+        let arr = root
+            .get("connections")
+            .and_then(|v| v.as_array())
+            .map(|v| v.as_slice())
+            .unwrap_or(&[]);
+
+        let mut next_active_ids = HashSet::with_capacity(arr.len());
+        let mut active_list = Vec::with_capacity(arr.len());
+
+        for item in arr {
+            if let Some((id, norm)) = Self::normalize_connection(item.clone()) {
+                next_active_ids.insert(id.clone());
+                self.active_by_id.insert(id, norm.clone());
+                active_list.push(norm);
+            }
+        }
+
+        let disappeared: Vec<String> = self
+            .active_by_id
+            .keys()
+            .filter(|id| !next_active_ids.contains(*id))
+            .cloned()
+            .collect();
+
+        if !disappeared.is_empty() {
+            let closed_at = now_hms();
+            for id in disappeared {
+                if let Some(mut closed) = self.active_by_id.remove(&id)
+                    && let Some(obj) = closed.as_object_mut()
+                {
+                    obj.insert("active".to_string(), serde_json::Value::Bool(false));
+                    obj.insert(
+                        "closedAt".to_string(),
+                        serde_json::Value::String(closed_at.clone()),
+                    );
+                    if self.closed_ring.len() >= MAX_CLOSED_CONNECTIONS {
+                        self.closed_ring.pop_back();
+                    }
+                    self.closed_ring.push_front(closed);
+                }
+            }
+        }
+
+        active_list.extend(self.closed_ring.iter().cloned());
+        serde_json::json!({ "connections": active_list }).to_string()
+    }
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -99,13 +250,14 @@ impl TelemetryState {
     fn finalize_and_record_crash(
         &mut self,
         data_dir: &str,
+        kernel_name: &str,
         exit_code: Option<i32>,
         fallback_msg: &str,
         record_unexpected_exit: bool,
     ) -> String {
         let msg = self.crash_capture.finalize_crash_report(
             data_dir,
-            "mihomo",
+            kernel_name,
             exit_code,
             fallback_msg,
         );
@@ -117,12 +269,24 @@ impl TelemetryState {
     }
 }
 
+pub fn build_start_args(kind: ClashKernelKind, data_dir: &Path, runtime_cfg: &Path) -> Vec<String> {
+    let dir = data_dir.to_string_lossy().into_owned();
+    let cfg = runtime_cfg.to_string_lossy().into_owned();
+    match kind {
+        ClashKernelKind::Concord => vec!["run".into(), "-d".into(), dir, "-f".into(), cfg],
+        ClashKernelKind::Mihomo | ClashKernelKind::ClashRs | ClashKernelKind::Meow => {
+            vec!["-d".into(), dir, "-f".into(), cfg]
+        }
+    }
+}
+
 struct MihomoManager {
     child: Option<Child>,
     job: Option<JobHandle>,
     via_helper: bool,
     attached: bool,
     pid: u32,
+    kernel_name: String,
     started_at: Option<Instant>,
     controller_base_url: String,
     controller_secret: String,
@@ -142,6 +306,7 @@ impl MihomoManager {
             via_helper: false,
             attached: false,
             pid: 0,
+            kernel_name: "concord".to_string(),
             started_at: None,
             controller_base_url: String::new(),
             controller_secret: String::new(),
@@ -165,8 +330,31 @@ fn build_ws_url(ws_base: &str, secret: &str, path: &str) -> String {
         format!("{ws_base}{path}")
     } else {
         let sep = if path.contains('?') { '&' } else { '?' };
-        format!("{ws_base}{path}{sep}token={secret}")
+        let encoded = percent_encode_query_value(secret);
+        format!("{ws_base}{path}{sep}token={encoded}")
     }
+}
+
+fn connect_clash_ws(
+    ws_url: &str,
+    secret: &str,
+) -> Result<
+    (
+        tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>,
+        tungstenite::handshake::client::Response,
+    ),
+    tungstenite::Error,
+> {
+    use tungstenite::client::IntoClientRequest;
+    use tungstenite::http::header::{AUTHORIZATION, HeaderValue};
+
+    let mut req = ws_url.into_client_request()?;
+    if !secret.is_empty()
+        && let Ok(val) = HeaderValue::from_str(&format!("Bearer {secret}"))
+    {
+        req.headers_mut().insert(AUTHORIZATION, val);
+    }
+    tungstenite::connect(req)
 }
 
 fn wait_until_ui_active_or_stopped(
@@ -187,6 +375,7 @@ fn wait_until_ui_active_or_stopped(
 
 fn spawn_ws_collector<F>(
     ws_url: String,
+    secret: String,
     stop_flag: Arc<AtomicBool>,
     running_flag: Arc<AtomicBool>,
     ui_active: Arc<AtomicBool>,
@@ -202,7 +391,7 @@ fn spawn_ws_collector<F>(
                 wait_until_ui_active_or_stopped(&ui_active, &ui_cond, &stop_flag, &running_flag);
                 continue;
             }
-            match tungstenite::connect(&ws_url) {
+            match connect_clash_ws(&ws_url, &secret) {
                 Ok((mut socket, _)) => {
                     backoff_ms = 120;
                     if let tungstenite::stream::MaybeTlsStream::Plain(tcp) = socket.get_mut() {
@@ -371,8 +560,11 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
     };
 
     let bin_path = Path::new(&req.bin_path);
+    let kind = ClashKernelKind::from_binary_path(bin_path);
+    let kernel_id = kind.id();
+    let kernel_label = kind.display_name();
     if !bin_path.is_file() {
-        return Err(format!("mihomo binary not found: {}", req.bin_path));
+        return Err(format!("{kernel_label} binary not found: {}", req.bin_path));
     }
 
     let _ = stop_core();
@@ -391,7 +583,7 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
             "miocat",
             &req.data_dir,
             &HelperStartRequest {
-                kernel_kind: "mihomo".to_string(),
+                kernel_kind: kernel_id.to_string(),
                 binary_path: bin_path.to_string_lossy().into_owned(),
                 config_path: runtime_cfg.to_string_lossy().into_owned(),
                 working_directory: data_dir.to_string_lossy().into_owned(),
@@ -400,18 +592,16 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
         )?;
         (None, None, resp.pid.unwrap_or(0), None, None)
     } else {
+        let args = build_start_args(kind, data_dir, &runtime_cfg);
         let mut cmd = cmd_no_window(bin_path);
-        cmd.arg("-d")
-            .arg(data_dir)
-            .arg("-f")
-            .arg(&runtime_cfg)
+        cmd.args(&args)
             .current_dir(data_dir)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
         let mut child = cmd
             .spawn()
-            .map_err(|e| format!("Failed spawning mihomo: {e}"))?;
+            .map_err(|e| format!("Failed spawning {kernel_label}: {e}"))?;
         let job_handle = attach_kill_on_close_job(&child);
         let pid = child.id();
         let stdout = child.stdout.take();
@@ -433,6 +623,7 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
         mgr.via_helper = use_helper;
         mgr.attached = false;
         mgr.pid = pid;
+        mgr.kernel_name = kernel_id.to_string();
         mgr.started_at = Some(Instant::now());
         mgr.controller_base_url = req.controller_base_url.clone();
         mgr.controller_secret = req.controller_secret.clone();
@@ -509,11 +700,17 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
                 let fallback = st
                     .error
                     .filter(|e| !e.trim().is_empty())
-                    .unwrap_or_else(|| "mihomo exited immediately".to_string());
+                    .unwrap_or_else(|| format!("{kernel_label} exited immediately"));
                 let err_msg = telemetry
                     .lock()
                     .map(|mut t| {
-                        t.finalize_and_record_crash(&req.data_dir, st.exit_code, &fallback, false)
+                        t.finalize_and_record_crash(
+                            &req.data_dir,
+                            kernel_id,
+                            st.exit_code,
+                            &fallback,
+                            false,
+                        )
                     })
                     .unwrap_or(fallback);
                 return Err(err_msg);
@@ -529,11 +726,17 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
                 drop(mgr);
                 std::thread::sleep(Duration::from_millis(50));
                 let _ = stop_core();
-                let fallback = format!("mihomo exited immediately ({status})");
+                let fallback = format!("{kernel_label} exited immediately ({status})");
                 let err_msg = tel_arc
                     .lock()
                     .map(|mut t| {
-                        t.finalize_and_record_crash(&req.data_dir, status.code(), &fallback, false)
+                        t.finalize_and_record_crash(
+                            &req.data_dir,
+                            kernel_id,
+                            status.code(),
+                            &fallback,
+                            false,
+                        )
                     })
                     .unwrap_or(fallback);
                 return Err(err_msg);
@@ -557,13 +760,15 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
 
     if !ready {
         let fallback = format!(
-            "mihomo Clash API did not become ready within {}s",
+            "{kernel_label} Clash API did not become ready within {}s",
             ready_timeout.as_secs()
         );
         let _ = stop_core();
         let err_msg = telemetry
             .lock()
-            .map(|mut t| t.finalize_and_record_crash(&req.data_dir, None, &fallback, false))
+            .map(|mut t| {
+                t.finalize_and_record_crash(&req.data_dir, kernel_id, None, &fallback, false)
+            })
             .unwrap_or(fallback);
         return Err(err_msg);
     }
@@ -609,10 +814,11 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
                         let fallback = st
                             .error
                             .filter(|e| !e.trim().is_empty())
-                            .unwrap_or_else(|| "mihomo elevated helper exited unexpectedly".to_string());
+                            .unwrap_or_else(|| format!("{kernel_label} elevated helper exited unexpectedly"));
                         if let Ok(mut guard) = tel.lock() {
                             guard.finalize_and_record_crash(
                                 &crash_data_dir,
+                                kernel_id,
                                 st.exit_code,
                                 &fallback,
                                 true,
@@ -648,10 +854,11 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
                 }
                 if let Some(status) = exited_status {
                     std::thread::sleep(Duration::from_millis(50));
-                    let fallback = format!("mihomo exited unexpectedly ({status})");
+                    let fallback = format!("{kernel_label} exited unexpectedly ({status})");
                     if let Ok(mut guard) = tel.lock() {
                         guard.finalize_and_record_crash(
                             &crash_data_dir,
+                            kernel_id,
                             status.code(),
                             &fallback,
                             true,
@@ -667,6 +874,7 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
         req.controller_ws_base_url,
         req.controller_secret,
         req.log_level,
+        kernel_id.to_string(),
         stop_flag,
         running_flag,
         connections_active,
@@ -720,7 +928,7 @@ pub fn attach_core(req: AttachMihomoRequest) -> Result<(), String> {
     let ws_logs_connected = Arc::new(AtomicBool::new(false));
     let telemetry = Arc::new(Mutex::new(TelemetryState::default()));
 
-    let (connections_active, ui_active, ui_cond) = {
+    let (connections_active, ui_active, ui_cond, kernel_id) = {
         let mut mgr = global_mgr()
             .lock()
             .map_err(|_| "mihomo lock poisoned".to_string())?;
@@ -739,6 +947,7 @@ pub fn attach_core(req: AttachMihomoRequest) -> Result<(), String> {
             mgr.connections_active.clone(),
             mgr.ui_active.clone(),
             mgr.ui_cond.clone(),
+            mgr.kernel_name.clone(),
         )
     };
 
@@ -775,7 +984,17 @@ pub fn attach_core(req: AttachMihomoRequest) -> Result<(), String> {
                         .filter(|e| !e.trim().is_empty())
                         .unwrap_or_else(|| "Attached mihomo helper exited unexpectedly".to_string());
                     if let Ok(mut guard) = tel.lock() {
-                        guard.finalize_and_record_crash(&crash_data_dir, st.exit_code, &fallback, true);
+                        let kname = global_mgr()
+                            .lock()
+                            .map(|m| m.kernel_name.clone())
+                            .unwrap_or_else(|_| "clash".to_string());
+                        guard.finalize_and_record_crash(
+                            &crash_data_dir,
+                            &kname,
+                            st.exit_code,
+                            &fallback,
+                            true,
+                        );
                     }
                     break;
                 }
@@ -784,7 +1003,7 @@ pub fn attach_core(req: AttachMihomoRequest) -> Result<(), String> {
                 } else {
                     consecutive_failures += 1;
                     if consecutive_failures >= 2 {
-                        if let Ok(mut mgr) = global_mgr().lock()
+                        let kname = if let Ok(mut mgr) = global_mgr().lock()
                             && mgr.attached
                         {
                             mgr.pid = 0;
@@ -792,12 +1011,16 @@ pub fn attach_core(req: AttachMihomoRequest) -> Result<(), String> {
                             mgr.attached = false;
                             mgr.started_at = None;
                             rf.store(false, Ordering::SeqCst);
-                        }
+                            mgr.kernel_name.clone()
+                        } else {
+                            "clash".to_string()
+                        };
                         if let Ok(mut guard) = tel.lock() {
                             guard.finalize_and_record_crash(
                                 &crash_data_dir,
+                                &kname,
                                 None,
-                                "Attached mihomo kernel disconnected unexpectedly",
+                                "Attached Clash kernel disconnected unexpectedly",
                                 true,
                             );
                         }
@@ -812,6 +1035,7 @@ pub fn attach_core(req: AttachMihomoRequest) -> Result<(), String> {
         req.controller_ws_base_url,
         req.controller_secret,
         req.log_level,
+        kernel_id,
         stop_flag,
         running_flag,
         connections_active,
@@ -828,6 +1052,7 @@ fn spawn_mihomo_collectors(
     controller_ws_base_url: String,
     controller_secret: String,
     log_level: String,
+    kernel_id: String,
     stop_flag: Arc<AtomicBool>,
     running_flag: Arc<AtomicBool>,
     connections_active: Arc<AtomicBool>,
@@ -842,6 +1067,7 @@ fn spawn_mihomo_collectors(
         let tel = telemetry.clone();
         spawn_ws_collector(
             build_ws_url(ws_base, &controller_secret, "/traffic"),
+            controller_secret.clone(),
             stop_flag.clone(),
             running_flag.clone(),
             ui_active.clone(),
@@ -850,11 +1076,23 @@ fn spawn_mihomo_collectors(
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(txt)
                     && let Ok(mut guard) = tel.lock()
                 {
-                    if let Some(up) = v.get("up").and_then(|x| x.as_f64()) {
-                        guard.upload_speed = up;
+                    let up = v.get("up").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                    let down = v.get("down").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                    if v.get("up").is_some() {
+                        guard.upload_speed = up.max(0.0);
                     }
-                    if let Some(down) = v.get("down").and_then(|x| x.as_f64()) {
-                        guard.download_speed = down;
+                    if v.get("down").is_some() {
+                        guard.download_speed = down.max(0.0);
+                    }
+                    if let (Some(up_tot), Some(dn_tot)) = (
+                        v.get("upTotal").and_then(|x| x.as_f64()),
+                        v.get("downTotal").and_then(|x| x.as_f64()),
+                    ) {
+                        guard.upload_total = up_tot.max(0.0);
+                        guard.download_total = dn_tot.max(0.0);
+                    } else {
+                        guard.upload_total += up.max(0.0);
+                        guard.download_total += down.max(0.0);
                     }
                 }
             },
@@ -864,6 +1102,7 @@ fn spawn_mihomo_collectors(
         let tel = telemetry.clone();
         spawn_ws_collector(
             build_ws_url(ws_base, &controller_secret, "/memory"),
+            controller_secret.clone(),
             stop_flag.clone(),
             running_flag.clone(),
             ui_active.clone(),
@@ -878,23 +1117,23 @@ fn spawn_mihomo_collectors(
             },
         );
     }
-    // P1-1: `/connections` WS collector reads traffic totals continuously on Clash API OR only connects while active
-    // To preserve uploadTotal/downloadTotal even off-tab without UI churn, we only store heavy `connections_json` when active;
-    // when inactive we still open a lightweight connection or skip heavy string allocation when connections_active is false.
     {
         let tel = telemetry.clone();
         let ws_url = build_ws_url(ws_base, &controller_secret, "/connections");
+        let secret = controller_secret.clone();
         let sf = stop_flag.clone();
         let rf = running_flag.clone();
         let active_flag = connections_active;
         std::thread::spawn(move || {
             let mut backoff_ms = 80u64;
+            let mut tracker = ClashConnectionTracker::default();
             while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
                 if !active_flag.load(Ordering::Relaxed) {
+                    tracker.reset();
                     std::thread::sleep(Duration::from_millis(250));
                     continue;
                 }
-                match tungstenite::connect(&ws_url) {
+                match connect_clash_ws(&ws_url, &secret) {
                     Ok((mut socket, _)) => {
                         backoff_ms = 120;
                         if let tungstenite::stream::MaybeTlsStream::Plain(tcp) = socket.get_mut() {
@@ -906,16 +1145,23 @@ fn spawn_mihomo_collectors(
                         {
                             match socket.read() {
                                 Ok(tungstenite::Message::Text(txt)) => {
-                                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(txt.as_str())
-                                        && let Ok(mut guard) = tel.lock()
-                                    {
-                                        if let Some(up_tot) = v.get("uploadTotal").and_then(|x| x.as_f64()) {
-                                            guard.upload_total = up_tot;
+                                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(txt.as_str()) {
+                                        let normalized_json = tracker.ingest_frame(&v);
+                                        if let Ok(mut guard) = tel.lock() {
+                                            if let Some(up_tot) =
+                                                v.get("uploadTotal").and_then(|x| x.as_f64())
+                                                && up_tot > 0.0
+                                            {
+                                                guard.upload_total = up_tot;
+                                            }
+                                            if let Some(dn_tot) =
+                                                v.get("downloadTotal").and_then(|x| x.as_f64())
+                                                && dn_tot > 0.0
+                                            {
+                                                guard.download_total = dn_tot;
+                                            }
+                                            guard.connections_json = Some(normalized_json);
                                         }
-                                        if let Some(dn_tot) = v.get("downloadTotal").and_then(|x| x.as_f64()) {
-                                            guard.download_total = dn_tot;
-                                        }
-                                        guard.connections_json = Some(txt.to_string());
                                     }
                                 }
                                 Ok(tungstenite::Message::Close(_)) => break,
@@ -943,28 +1189,32 @@ fn spawn_mihomo_collectors(
     }
     {
         let tel = telemetry;
-        let mihomo_lvl = match log_level.to_ascii_lowercase().as_str() {
-            "trace" | "debug" => "debug",
-            "warn" | "warning" => "warning",
-            "error" | "fatal" | "panic" => "error",
-            _ => "info",
-        };
+        let mihomo_lvl = ws_log_level_for_kernel(&kernel_id, &log_level);
         let path = format!("/logs?level={mihomo_lvl}");
         let ws_url = build_ws_url(ws_base, &controller_secret, &path);
+        let secret = controller_secret;
         let sf = stop_flag;
         let rf = running_flag;
         let ws_conn = ws_logs_connected;
         std::thread::spawn(move || {
             let mut backoff_ms = 80u64;
             while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
-                match tungstenite::connect(&ws_url) {
+                if !ui_active.load(Ordering::Relaxed) {
+                    ws_conn.store(false, Ordering::SeqCst);
+                    wait_until_ui_active_or_stopped(&ui_active, &ui_cond, &sf, &rf);
+                    continue;
+                }
+                match connect_clash_ws(&ws_url, &secret) {
                     Ok((mut socket, _)) => {
                         ws_conn.store(true, Ordering::SeqCst);
                         backoff_ms = 120;
                         if let tungstenite::stream::MaybeTlsStream::Plain(tcp) = socket.get_mut() {
                             let _ = tcp.set_read_timeout(Some(Duration::from_millis(450)));
                         }
-                        while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
+                        while !sf.load(Ordering::Relaxed)
+                            && rf.load(Ordering::Relaxed)
+                            && ui_active.load(Ordering::Relaxed)
+                        {
                             match socket.read() {
                                 Ok(tungstenite::Message::Text(txt)) => {
                                     if let Ok(v) = serde_json::from_str::<serde_json::Value>(txt.as_str())
@@ -997,8 +1247,10 @@ fn spawn_mihomo_collectors(
                     }
                     Err(_) => {
                         ws_conn.store(false, Ordering::SeqCst);
-                        std::thread::sleep(Duration::from_millis(backoff_ms));
-                        backoff_ms = (backoff_ms * 2).min(1500);
+                        if ui_active.load(Ordering::Relaxed) {
+                            std::thread::sleep(Duration::from_millis(backoff_ms));
+                            backoff_ms = (backoff_ms * 2).min(1500);
+                        }
                     }
                 }
             }
@@ -1064,14 +1316,20 @@ pub fn clash_api_request(
     }
 
     let url = format!("{}{}", base_url.trim_end_matches('/'), path);
+    let method_upper = method.trim().to_ascii_uppercase();
+    let timeout_secs = if path.contains("/delay")
+        || (method_upper == "PUT" && path.starts_with("/configs"))
+    {
+        25
+    } else {
+        10
+    };
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .proxy(None)
-        .timeout_global(Some(Duration::from_secs(10)))
+        .timeout_global(Some(Duration::from_secs(timeout_secs)))
         .http_status_as_error(false)
         .build()
         .into();
-
-    let method_upper = method.trim().to_ascii_uppercase();
     let mut resp = match method_upper.as_str() {
         "GET" => {
             let mut req = agent.get(&url);
@@ -1123,6 +1381,76 @@ pub fn clash_api_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn percent_encodes_ws_token_and_clamps_meow_debug_logs() {
+        assert_eq!(
+            build_ws_url("ws://127.0.0.1:9090", "a+b&c=1", "/logs?level=info"),
+            "ws://127.0.0.1:9090/logs?level=info&token=a%2Bb%26c%3D1"
+        );
+        assert_eq!(ws_log_level_for_kernel("meow", "debug"), "info");
+        assert_eq!(ws_log_level_for_kernel("meow", "warn"), "warning");
+        assert_eq!(ws_log_level_for_kernel("concord", "debug"), "debug");
+        assert_eq!(ws_log_level_for_kernel("mihomo", "trace"), "debug");
+    }
+
+    #[test]
+    fn tracker_normalizes_connections_and_retains_closed_history() {
+        let mut tracker = ClashConnectionTracker::default();
+
+        let idle_json = tracker.ingest_frame(&serde_json::json!({ "connections": null }));
+        let idle_val: serde_json::Value = serde_json::from_str(&idle_json).unwrap();
+        assert_eq!(idle_val["connections"].as_array().unwrap().len(), 0);
+
+        let frame1 = serde_json::json!({
+            "connections": [{
+                "id": "101",
+                "chains": ["HK-01", "Proxy"],
+                "metadata": {
+                    "type": "Mixed",
+                    "host": "",
+                    "sniffHost": "example.com",
+                    "process": "curl.exe"
+                }
+            }]
+        });
+        let out1: serde_json::Value = serde_json::from_str(&tracker.ingest_frame(&frame1)).unwrap();
+        let conn1 = &out1["connections"][0];
+        assert_eq!(conn1["active"], true);
+        assert_eq!(conn1["chains"], serde_json::json!(["Proxy", "HK-01"]));
+        assert_eq!(conn1["metadata"]["host"], "example.com");
+        assert_eq!(conn1["metadata"]["processPath"], "curl.exe");
+        assert_eq!(conn1["metadata"]["protocol"], "Mixed");
+
+        let out2: serde_json::Value =
+            serde_json::from_str(&tracker.ingest_frame(&serde_json::json!({ "connections": [] })))
+                .unwrap();
+        let list2 = out2["connections"].as_array().unwrap();
+        assert_eq!(list2.len(), 1);
+        assert_eq!(list2[0]["id"], "101");
+        assert_eq!(list2[0]["active"], false);
+        assert!(list2[0]["closedAt"].as_str().is_some_and(|s| !s.is_empty()));
+    }
+
+    #[test]
+    fn builds_start_args_per_clash_kernel() {
+        let data = Path::new("C:\\data");
+        let cfg = Path::new("C:\\data\\runtime-config.yaml");
+        assert_eq!(
+            build_start_args(ClashKernelKind::Concord, data, cfg),
+            vec!["run", "-d", "C:\\data", "-f", "C:\\data\\runtime-config.yaml"]
+        );
+        for kind in [
+            ClashKernelKind::Mihomo,
+            ClashKernelKind::ClashRs,
+            ClashKernelKind::Meow,
+        ] {
+            assert_eq!(
+                build_start_args(kind, data, cfg),
+                vec!["-d", "C:\\data", "-f", "C:\\data\\runtime-config.yaml"]
+            );
+        }
+    }
 
     #[test]
     fn set_ui_active_toggles_and_drains_logs_cleanly() {

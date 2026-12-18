@@ -227,6 +227,31 @@ pub fn apply_mihomo_overrides(raw: &str, ov: &MihomoOverrides) -> Result<MihomoP
         s_key("external-controller"),
         Value::String(format!("{api_host}:{api_port}")),
     );
+    map.remove(s_key("external-controller-pipe"));
+    map.remove(s_key("external-controller-unix"));
+
+    // Ensure enabled DNS always has fallback nameservers (required by meow-rs when nameserver is empty)
+    if let Some(dns_map) = map.get_mut(s_key("dns")).and_then(|v| v.as_mapping_mut())
+        && dns_map
+            .get(s_key("enable"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    {
+        let ns_empty = match dns_map.get(s_key("nameserver")) {
+            None => true,
+            Some(Value::Sequence(seq)) => seq.is_empty(),
+            _ => false,
+        };
+        if ns_empty {
+            dns_map.insert(
+                s_key("nameserver"),
+                Value::Sequence(vec![
+                    Value::String("223.5.5.5".to_string()),
+                    Value::String("119.29.29.29".to_string()),
+                ]),
+            );
+        }
+    }
 
     // TUN section: clean mihomo defaults when enabled; disabled otherwise
     let mut tun_map = map
@@ -316,6 +341,52 @@ rules:
         assert!(prep.runtime_yaml.contains("mode: global"));
         assert!(prep.runtime_yaml.contains("enable: true"));
         assert_eq!(prep.outbound_count, 2);
+    }
+
+    #[test]
+    fn strips_ipc_controllers_and_populates_empty_dns_nameservers() {
+        let sample = r#"
+mixed-port: 7890
+external-controller-pipe: \\.\pipe\mihomo
+external-controller-unix: /tmp/mihomo.sock
+dns:
+  enable: true
+  nameserver: []
+proxies:
+  - name: demo
+    type: ss
+    server: 1.2.3.4
+    port: 443
+    cipher: aes-128-gcm
+    password: secret
+proxy-groups:
+  - name: Proxy
+    type: select
+    proxies:
+      - demo
+rules:
+  - MATCH,Proxy
+"#;
+        let prep = apply_mihomo_overrides(
+            sample,
+            &MihomoOverrides {
+                mixed_port: 7890,
+                allow_lan: false,
+                core_log_level: "info".into(),
+                outbound_mode: "rule".into(),
+                tun_enabled: false,
+                preferred_api_port: Some(19090),
+                locked_api_host: None,
+                locked_api_port: None,
+                locked_api_secret: None,
+            },
+        )
+        .unwrap();
+
+        assert!(!prep.runtime_yaml.contains("external-controller-pipe"));
+        assert!(!prep.runtime_yaml.contains("external-controller-unix"));
+        assert!(prep.runtime_yaml.contains("223.5.5.5"));
+        assert!(prep.runtime_yaml.contains("119.29.29.29"));
     }
 
     #[test]

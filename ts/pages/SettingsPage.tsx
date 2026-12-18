@@ -20,7 +20,7 @@ import {
   TrashIcon,
   UploadIcon,
 } from "../components/Icons";
-import { DOWNLOAD_MIRROR_OPTIONS, supportsNativeBackdrop } from "../config";
+import { DOWNLOAD_MIRROR_OPTIONS, getKernelBinaryPlaceholder, supportsNativeBackdrop } from "../config";
 import { formatBytes, formatSpeed } from "../format";
 import { ACCENT_PRESETS } from "../theme";
 import { getAppShellMetadata, getRunningAppPackage } from "../updater";
@@ -159,6 +159,14 @@ export function SettingsPage() {
   const kernelTypeItems = () => {
     const labelFor = (kind: KernelType): string => {
       switch (kind) {
+        case "concord":
+          return "Concord";
+        case "mihomo":
+          return "mihomo";
+        case "clash-rs":
+          return "clash-rs";
+        case "meow":
+          return "meow";
         case "prerelease":
           return t("kernelTypePrerelease");
         case "ref1nd-stable":
@@ -497,7 +505,7 @@ export function SettingsPage() {
                     value={customPathDraft()}
                     onChange={({ value }) => customPathDraft.set(value)}
                     onSubmit={() => void submitPathInstall()}
-                    placeholder={`C:\\path\\to\\${brand.kernelName}.exe (.zip/.tar.gz/.gz)`}
+                    placeholder={`C:\\path\\to\\${getKernelBinaryPlaceholder(brand, prefs().kernelType)}.exe (.zip/.tar.gz/.gz)`}
                     class="flex-1 h-[32px] px-2.5 rounded-[8px] bg-black/[0.04] dark:bg-white/[0.08] border border-black/[0.08] dark:border-white/[0.1] text-[12.5px] text-[#1D1D1F] dark:text-[#F5F5F7]"
                   />
                   <AppleButton

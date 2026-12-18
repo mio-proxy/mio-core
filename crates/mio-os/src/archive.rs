@@ -1034,24 +1034,43 @@ pub fn download_with_mirror(
 }
 
 fn is_matching_binary_name(file_name: &str, target_names: &[&str]) -> bool {
-    target_names
+    if target_names
         .iter()
         .any(|cand| file_name.eq_ignore_ascii_case(cand))
-        || (cfg!(target_os = "windows")
-            && file_name.to_ascii_lowercase().ends_with(".exe")
-            && target_names.iter().any(|cand| {
-                file_name
-                    .to_ascii_lowercase()
-                    .starts_with(cand.trim_end_matches(".exe"))
-            }))
+    {
+        return true;
+    }
+    if cfg!(target_os = "windows") {
+        let lower = file_name.to_ascii_lowercase();
+        if let Some(stem) = lower.strip_suffix(".exe") {
+            let allows_cli = target_names
+                .iter()
+                .any(|cand| cand.to_ascii_lowercase().contains("-cli"));
+            if stem.ends_with("-cli") && !allows_cli {
+                return false;
+            }
+            return target_names.iter().any(|cand| {
+                let cand_stem = cand.to_ascii_lowercase();
+                let cand_stem = cand_stem.strip_suffix(".exe").unwrap_or(&cand_stem);
+                stem.starts_with(cand_stem)
+            });
+        }
+    }
+    false
 }
 
 pub fn is_sidecar_runtime_file(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
     if cfg!(target_os = "windows") {
-        name.eq_ignore_ascii_case("libcronet.dll")
+        lower == "libcronet.dll"
+            || lower == "wintun.dll"
+            || (lower.contains("tsnet") && lower.ends_with(".dll"))
+    } else if cfg!(target_os = "macos") {
+        (lower.starts_with("libcronet") && lower.contains(".dylib"))
+            || (lower.contains("tsnet") && lower.contains(".dylib"))
     } else {
-        let lower = name.to_ascii_lowercase();
-        lower.starts_with("libcronet") && lower.contains(".so")
+        (lower.starts_with("libcronet") && lower.contains(".so"))
+            || (lower.contains("tsnet") && lower.contains(".so"))
     }
 }
 
@@ -1586,6 +1605,29 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn extract_to_staging_picks_main_binary_over_cli_companion() {
+        use std::io::Write;
+        let dir = test_temp_dir("zip-meow-cli");
+        let mut buf = Vec::new();
+        {
+            let mut zw = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("meow-cli.exe", opts).unwrap();
+            zw.write_all(b"cli-tool").unwrap();
+            zw.start_file("meow.exe", opts).unwrap();
+            zw.write_all(b"meow-daemon").unwrap();
+            zw.finish().unwrap();
+        }
+
+        let staging = create_staging_dir(&dir).unwrap();
+        let staged_bin =
+            extract_to_staging(&buf, "meow.zip", &["meow.exe"], "meow.exe", &staging.0).unwrap();
+        assert_eq!(std::fs::read(&staged_bin).unwrap(), b"meow-daemon");
+        drop(staging);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

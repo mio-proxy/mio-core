@@ -13,7 +13,7 @@ import {
 import type { JSX } from "nsh/jsx-runtime";
 import { Select } from "nsh/base";
 import { isAvailable as desktopAvailable, titleBar } from "nsh/desktop";
-import { resolveEffectiveBackdrop } from "../config";
+import { getKernelDisplayName, resolveEffectiveBackdrop } from "../config";
 import { formatUptime } from "../format";
 import {
   MOTION_SPRING,
@@ -161,6 +161,7 @@ export function AppShell() {
   const isRunning = () => status() === "running";
   const isBusy = () => status() === "starting" || status() === "restarting" || status() === "stopping";
   const kernelSupported = () => kernel().installed && kernel().supported !== false;
+  const sidebarKernelName = () => getKernelDisplayName(brand, preferences().kernelType);
 
   return (
     <View
@@ -432,8 +433,8 @@ export function AppShell() {
               >
                 {kernel().installed
                   ? kernel().supported === false
-                    ? `${brand.kernelName} ${kernel().version} (!)`
-                    : `${brand.kernelName} ${kernel().version}`
+                    ? `${sidebarKernelName()} ${kernel().version} (!)`
+                    : `${sidebarKernelName()} ${kernel().version}`
                   : t("kernelMissing")}
               </Text>
             </View>

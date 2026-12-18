@@ -9,6 +9,7 @@ import {
   buildDefaultPreferences,
   buildProxyShellCommand,
   collectUniqueLeafTargets,
+  getKernelDisplayName,
   recalculateEffectiveDelays,
   shouldClearKernelCache,
   shouldRefreshRemoteProfile,
@@ -328,7 +329,10 @@ export const selectedProfile = computed<ProfileItem | null>(() => {
 });
 
 export const t = (key: TranslationKey, vars?: Record<string, string>): string => {
-  return translate(preferences().language, key, activeBrand, vars);
+  return translate(preferences().language, key, activeBrand, {
+    kernelName: getKernelDisplayName(activeBrand, preferences().kernelType),
+    ...vars,
+  });
 };
 
 export function reportGuiCrash(source: string, error: unknown): string | null {
@@ -746,7 +750,7 @@ export async function initializeApp(): Promise<void> {
   }
   adapter.setUiActive?.(windowVisible());
 
-  const info = await adapter.detectKernel(paths.root);
+  const info = await adapter.detectKernel(paths.root, preferences().kernelType);
   kernelInfo.set(info);
   if (info.installed && info.supported === false && info.versionError) {
     appendAppLog("warn", info.versionError);
@@ -805,7 +809,7 @@ export async function startService(): Promise<boolean> {
 
   const paths = await ensureAppDirs();
   lastStartError.set("");
-  const kernel = await adapter.detectKernel(paths.root);
+  const kernel = await adapter.detectKernel(paths.root, preferences().kernelType);
   kernelInfo.set(kernel);
 
   if (!kernel.installed) {
@@ -835,8 +839,9 @@ export async function startService(): Promise<boolean> {
     return false;
   }
 
+  const activeKernelLabel = getKernelDisplayName(activeBrand, preferences().kernelType);
   serviceStatus.set("starting");
-  appendAppLog("info", `Starting ${activeBrand.kernelName} (${prof.name})...`);
+  appendAppLog("info", `Starting ${activeKernelLabel} (${prof.name})...`);
   try {
     const needsRefresh = shouldRefreshRemoteProfile(prof);
     if (needsRefresh && !preferences().useProxyForRemoteUpdates) {
@@ -878,7 +883,7 @@ export async function startService(): Promise<boolean> {
     }
     appendAppLog(
       "info",
-      `${activeBrand.kernelName} ready (API ${prepared.apiHost}:${prepared.apiPort}, mixed ${prepared.mixedPort})`,
+      `${activeKernelLabel} ready (API ${prepared.apiHost}:${prepared.apiPort}, mixed ${prepared.mixedPort})`,
     );
 
     if (preferences().systemProxyEnabled) {
@@ -957,7 +962,7 @@ export async function stopService(): Promise<void> {
     if (preferences().systemProxyEnabled) {
       await adapter.setSystemProxy(false, preferences().mixedPort).catch(() => undefined);
     }
-    appendAppLog("info", `${activeBrand.kernelName} stopped`);
+    appendAppLog("info", `${getKernelDisplayName(activeBrand, preferences().kernelType)} stopped`);
   } finally {
     await persistLastApiEndpoint(null);
     activeRuntimeEndpoint = null;
@@ -1040,7 +1045,7 @@ async function fastRestartCore(options?: {
   const paths = await ensureAppDirs();
   let kernel = kernelInfo();
   if (!kernel.installed || !kernel.path) {
-    kernel = await adapter.detectKernel(paths.root);
+    kernel = await adapter.detectKernel(paths.root, preferences().kernelType);
     kernelInfo.set(kernel);
   }
   const prof = selectedProfile();
@@ -1048,6 +1053,7 @@ async function fastRestartCore(options?: {
     return false;
   }
 
+  const activeKernelLabel = getKernelDisplayName(activeBrand, preferences().kernelType);
   const t0 = Date.now();
   serviceStatus.set("restarting");
   groupTestSession++;
@@ -1056,7 +1062,7 @@ async function fastRestartCore(options?: {
   stopCorePolling();
   appendAppLog(
     "info",
-    `Fast-restarting ${activeBrand.kernelName}${options?.reason ? ` (${options.reason})` : ""}...`,
+    `Fast-restarting ${activeKernelLabel}${options?.reason ? ` (${options.reason})` : ""}...`,
   );
 
   const rawContent = await readProfileContent(prof);
@@ -1097,7 +1103,7 @@ async function fastRestartCore(options?: {
     await refreshGroups();
     appendAppLog(
       "info",
-      `${activeBrand.kernelName} fast-restarted in ${Math.max(1, Date.now() - t0)}ms`,
+      `${activeKernelLabel} fast-restarted in ${Math.max(1, Date.now() - t0)}ms`,
     );
     return true;
   } catch (err) {
@@ -1207,6 +1213,15 @@ export async function updatePreferences(
 
   if (patch.kernelType !== undefined && patch.kernelType !== prev.kernelType) {
     latestKernelCheck.set(null);
+    const nextKernelType = next.kernelType;
+    void adapter
+      .detectKernel(getAppPaths().root, nextKernelType)
+      .then((info) => {
+        if (preferences().kernelType === nextKernelType) {
+          kernelInfo.set(info);
+        }
+      })
+      .catch(() => undefined);
   }
   if (patch.theme && patch.theme !== prev.theme) {
     setColorScheme(patch.theme);
@@ -1277,7 +1292,7 @@ export async function updatePreferences(
           await adapter.hotPatchConfig({ tunEnabled: patch.tunEnabled });
           appendAppLog(
             "info",
-            `${activeBrand.kernelName} TUN ${patch.tunEnabled ? "enabled" : "disabled"} via hot-patch`,
+            `${getKernelDisplayName(activeBrand, next.kernelType)} TUN ${patch.tunEnabled ? "enabled" : "disabled"} via hot-patch`,
           );
           return;
         } catch (err) {
@@ -1308,7 +1323,10 @@ export async function updatePreferences(
           if (activeRuntimeEndpoint && patch.mixedPort !== undefined) {
             activeRuntimeEndpoint = { ...activeRuntimeEndpoint, mixedPort: patch.mixedPort };
           }
-          appendAppLog("info", `${activeBrand.kernelName} runtime overrides applied via hot-patch`);
+          appendAppLog(
+            "info",
+            `${getKernelDisplayName(activeBrand, next.kernelType)} runtime overrides applied via hot-patch`,
+          );
           return;
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -1882,6 +1900,48 @@ export async function testGroupNodes(groupName: string): Promise<void> {
 
   groups.update((list) => list.map((g) => (g.name === groupName ? { ...g, testing: true } : g)));
   try {
+    if (activeAdapter?.testGroupDelay) {
+      acquireTestingNodes(targets);
+      let batchResult: Record<string, number> | null = null;
+      try {
+        batchResult = await activeAdapter.testGroupDelay(groupName, 5000);
+      } catch {
+        batchResult = null;
+      } finally {
+        for (const tag of targets) {
+          const key = tag.toLowerCase();
+          const next = (testingNodeRefCounts.get(key) ?? 0) - 1;
+          if (next <= 0) {
+            testingNodeRefCounts.delete(key);
+          } else {
+            testingNodeRefCounts.set(key, next);
+          }
+        }
+        syncTestingFlagsOnGroups();
+      }
+      if (batchResult !== null) {
+        if (session === groupTestSession) {
+          const lowerBatch = new Map<string, number>();
+          for (const [k, v] of Object.entries(batchResult)) {
+            if (typeof v === "number" && Number.isFinite(v) && v > 0) {
+              lowerBatch.set(k.toLowerCase(), Math.round(v));
+            }
+          }
+          const delayPatch = new Map<string, number>();
+          for (const tag of targets) {
+            const direct = batchResult[tag];
+            const resolved =
+              typeof direct === "number" && Number.isFinite(direct) && direct > 0
+                ? Math.round(direct)
+                : (lowerBatch.get(tag.toLowerCase()) ?? 0);
+            delayPatch.set(tag, resolved);
+          }
+          groups.update((list) => recalculateEffectiveDelays(list, delayPatch));
+        }
+        return;
+      }
+    }
+
     await runDeduplicatedNodeTests(targets, session, 10);
   } finally {
     if (session === groupTestSession) {
@@ -2057,7 +2117,7 @@ async function tryReattachExistingCore(dataRoot: string): Promise<boolean> {
     appendAppLog(
       "info",
       t("logCoreReattached", {
-        kernelName: activeBrand.kernelName,
+        kernelName: getKernelDisplayName(activeBrand, p.kernelType),
         host,
         port: String(p.lastApiPort),
       }),
@@ -2253,7 +2313,12 @@ export async function installCustomKernelPicked(): Promise<void> {
       await stopService();
     }
     await applyKernelCacheCleanupIfNeeded(paths.root, preferences().kernelType, true);
-    const info = await adapter.installCustomKernelStaged(paths.root, stagedPath, first.file.name);
+    const info = await adapter.installCustomKernelStaged(
+      paths.root,
+      stagedPath,
+      first.file.name,
+      preferences().kernelType,
+    );
     kernelInfo.set(info);
     latestKernelCheck.set(null);
     appendAppLog("info", t("kernelInstallOk", { version: info.version }));
@@ -2279,7 +2344,7 @@ export async function installCustomKernelPath(filePath: string): Promise<void> {
       await stopService();
     }
     await applyKernelCacheCleanupIfNeeded(paths.root, preferences().kernelType, true);
-    const info = await adapter.installCustomKernelPath(paths.root, filePath);
+    const info = await adapter.installCustomKernelPath(paths.root, filePath, preferences().kernelType);
     kernelInfo.set(info);
     latestKernelCheck.set(null);
     appendAppLog("info", t("kernelInstallOk", { version: info.version }));
@@ -2300,7 +2365,7 @@ export async function uninstallKernelAction(): Promise<void> {
     await stopService();
   }
   const paths = await ensureAppDirs();
-  const next = await adapter.uninstallKernel(paths.root);
+  const next = await adapter.uninstallKernel(paths.root, preferences().kernelType);
   kernelInfo.set(next);
   latestKernelCheck.set(null);
   preferences.update((p) => ({ ...p, lastInstalledKernelType: null }));

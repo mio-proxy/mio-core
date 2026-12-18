@@ -44,6 +44,36 @@ export function isWindowsAcrylic(
   return platform === "windows" && resolveEffectiveBackdrop(mode, platform) === "hud";
 }
 
+export function getKernelDisplayName(brand: AppBrandConfig, kernelType: KernelType): string {
+  switch (kernelType) {
+    case "concord":
+      return "Concord";
+    case "mihomo":
+      return "mihomo";
+    case "clash-rs":
+      return "clash-rs";
+    case "meow":
+      return "meow";
+    default:
+      return brand.kernelName;
+  }
+}
+
+export function getKernelBinaryPlaceholder(brand: AppBrandConfig, kernelType: KernelType): string {
+  switch (kernelType) {
+    case "concord":
+      return "concord";
+    case "mihomo":
+      return "mihomo";
+    case "clash-rs":
+      return "clash-rs";
+    case "meow":
+      return "meow";
+    default:
+      return brand.kernelName;
+  }
+}
+
 export function buildDefaultPreferences(brand: AppBrandConfig): AppPreferences {
   return {
     language: "zh-CN",
@@ -63,7 +93,7 @@ export function buildDefaultPreferences(brand: AppBrandConfig): AppPreferences {
     autoDisconnectOnSwitch: false,
     useProxyForRemoteUpdates: false,
     selectedProfileId: null,
-    kernelType: "stable",
+    kernelType: brand.kernelTypes[0] ?? "stable",
     kernelCacheCleanupPolicy: "clearOnChange",
     lastInstalledKernelType: null,
     downloadMirror: "",

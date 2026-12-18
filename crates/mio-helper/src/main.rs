@@ -694,10 +694,50 @@ fn validate_start_request(req: &HelperStartRequest) -> Result<Vec<String>, Strin
                 req.config_path.clone(),
             ])
         }
+        "concord" => {
+            if file_name != "concord" && file_name != "concord.exe" {
+                return Err(format!(
+                    "Disallowed binary '{file_name}' for kernelKind 'concord'"
+                ));
+            }
+            Ok(vec![
+                "run".to_string(),
+                "-d".to_string(),
+                req.working_directory.clone(),
+                "-f".to_string(),
+                req.config_path.clone(),
+            ])
+        }
         "mihomo" => {
             if file_name != "mihomo" && file_name != "mihomo.exe" {
                 return Err(format!(
                     "Disallowed binary '{file_name}' for kernelKind 'mihomo'"
+                ));
+            }
+            Ok(vec![
+                "-d".to_string(),
+                req.working_directory.clone(),
+                "-f".to_string(),
+                req.config_path.clone(),
+            ])
+        }
+        "clash-rs" => {
+            if file_name != "clash-rs" && file_name != "clash-rs.exe" {
+                return Err(format!(
+                    "Disallowed binary '{file_name}' for kernelKind 'clash-rs'"
+                ));
+            }
+            Ok(vec![
+                "-d".to_string(),
+                req.working_directory.clone(),
+                "-f".to_string(),
+                req.config_path.clone(),
+            ])
+        }
+        "meow" => {
+            if file_name != "meow" && file_name != "meow.exe" {
+                return Err(format!(
+                    "Disallowed binary '{file_name}' for kernelKind 'meow'"
                 ));
             }
             Ok(vec![
@@ -1008,11 +1048,17 @@ mod tests {
         let dir = temp_dir("allowlist");
         let bad_bin = dir.join("cmd.exe");
         let sing_bin = dir.join("sing-box.exe");
+        let concord_bin = dir.join("concord.exe");
         let mihomo_bin = dir.join("mihomo.exe");
+        let clash_rs_bin = dir.join("clash-rs.exe");
+        let meow_bin = dir.join("meow.exe");
         let cfg = dir.join("config.json");
         fs::write(&bad_bin, b"x").unwrap();
         fs::write(&sing_bin, b"x").unwrap();
+        fs::write(&concord_bin, b"x").unwrap();
         fs::write(&mihomo_bin, b"x").unwrap();
+        fs::write(&clash_rs_bin, b"x").unwrap();
+        fs::write(&meow_bin, b"x").unwrap();
         fs::write(&cfg, b"{}").unwrap();
 
         let err = validate_start_request(&HelperStartRequest {
@@ -1025,6 +1071,16 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("Disallowed binary"));
 
+        let mismatch = validate_start_request(&HelperStartRequest {
+            kernel_kind: "concord".into(),
+            binary_path: mihomo_bin.to_string_lossy().into_owned(),
+            config_path: cfg.to_string_lossy().into_owned(),
+            working_directory: dir.to_string_lossy().into_owned(),
+            result_file_path: String::new(),
+        })
+        .unwrap_err();
+        assert!(mismatch.contains("Disallowed binary"));
+
         let sb_args = validate_start_request(&HelperStartRequest {
             kernel_kind: "sing-box".into(),
             binary_path: sing_bin.to_string_lossy().into_owned(),
@@ -1035,15 +1091,32 @@ mod tests {
         .unwrap();
         assert_eq!(sb_args[0], "run");
 
-        let mh_args = validate_start_request(&HelperStartRequest {
-            kernel_kind: "mihomo".into(),
-            binary_path: mihomo_bin.to_string_lossy().into_owned(),
+        let concord_args = validate_start_request(&HelperStartRequest {
+            kernel_kind: "concord".into(),
+            binary_path: concord_bin.to_string_lossy().into_owned(),
             config_path: cfg.to_string_lossy().into_owned(),
             working_directory: dir.to_string_lossy().into_owned(),
             result_file_path: String::new(),
         })
         .unwrap();
-        assert_eq!(mh_args[0], "-d");
+        assert_eq!(concord_args[0], "run");
+        assert_eq!(concord_args[1], "-d");
+
+        for (kind, bin_path) in [
+            ("mihomo", &mihomo_bin),
+            ("clash-rs", &clash_rs_bin),
+            ("meow", &meow_bin),
+        ] {
+            let args = validate_start_request(&HelperStartRequest {
+                kernel_kind: kind.into(),
+                binary_path: bin_path.to_string_lossy().into_owned(),
+                config_path: cfg.to_string_lossy().into_owned(),
+                working_directory: dir.to_string_lossy().into_owned(),
+                result_file_path: String::new(),
+            })
+            .unwrap();
+            assert_eq!(args[0], "-d");
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 
