@@ -3,11 +3,30 @@ use std::net::TcpListener;
 const MAX_SEQUENTIAL_PROBE_COUNT: u16 = 100;
 const MAX_EPHEMERAL_ATTEMPTS: usize = 8;
 
+fn is_ipv6_addr_occupied(addr: &str, port: u16) -> bool {
+    match TcpListener::bind((addr, port)) {
+        Ok(_) => false,
+        Err(e) => matches!(
+            e.kind(),
+            std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied
+        ),
+    }
+}
+
 pub fn is_port_available(port: u16) -> bool {
     if port == 0 {
         return false;
     }
-    TcpListener::bind(("127.0.0.1", port)).is_ok()
+    if TcpListener::bind(("127.0.0.1", port)).is_err() {
+        return false;
+    }
+    if TcpListener::bind(("0.0.0.0", port)).is_err() {
+        return false;
+    }
+    if is_ipv6_addr_occupied("::1", port) || is_ipv6_addr_occupied("::", port) {
+        return false;
+    }
+    true
 }
 
 /// Allocates an available loopback TCP port starting at `preferred`, skipping `excluded`.
@@ -50,5 +69,22 @@ mod tests {
 
         let skipped = find_free_loopback_port(49210, &[49210, 49211]);
         assert!(skipped != 49210 && skipped != 49211);
+    }
+
+    #[test]
+    fn detects_bound_loopback_and_wildcard_ports() {
+        assert!(!is_port_available(0));
+
+        let loopback = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let lp = loopback.local_addr().unwrap().port();
+        assert!(!is_port_available(lp));
+        drop(loopback);
+        assert!(is_port_available(lp));
+
+        let wildcard = TcpListener::bind(("0.0.0.0", 0)).unwrap();
+        let wp = wildcard.local_addr().unwrap().port();
+        assert!(!is_port_available(wp));
+        drop(wildcard);
+        assert!(is_port_available(wp));
     }
 }

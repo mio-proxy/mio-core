@@ -1,4 +1,4 @@
-use mio_os::net::find_free_loopback_port;
+use mio_os::net::{find_free_loopback_port, is_port_available};
 use serde::{Deserialize, Serialize};
 use yaml_serde::{Mapping, Number, Value};
 
@@ -236,7 +236,13 @@ pub fn apply_mihomo_overrides(raw: &str, ov: &MihomoOverrides) -> Result<MihomoP
                 find_free_loopback_port(preferred, &[ov.mixed_port]),
             )
         } else {
-            parse_controller(existing_ctrl, preferred)
+            let (parsed_host, parsed_port) = parse_controller(existing_ctrl, preferred);
+            let resolved_port = if parsed_port == ov.mixed_port || !is_port_available(parsed_port) {
+                find_free_loopback_port(parsed_port.saturating_add(1).max(1024), &[ov.mixed_port])
+            } else {
+                parsed_port
+            };
+            (parsed_host, resolved_port)
         };
         let secret = map_get_str(map, "secret").unwrap_or("").to_string();
         (host, port, secret)
@@ -505,5 +511,26 @@ rules:
         }
         let ms = t0.elapsed().as_secs_f64() * 1000.0 / f64::from(iters);
         println!("=== Rust mio-clash-api 300-node x 20-group YAML override ({} KB): {ms:.2} ms/op ===", yaml.len() / 1024);
+    }
+
+    #[test]
+    fn reassigns_occupied_external_controller_port() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let busy_port = listener.local_addr().unwrap().port();
+        let yaml = format!("mixed-port: 7890\nexternal-controller: 127.0.0.1:{busy_port}\n");
+        let ov = MihomoOverrides {
+            mixed_port: 7890,
+            allow_lan: false,
+            core_log_level: "info".into(),
+            outbound_mode: "rule".into(),
+            tun_enabled: false,
+            preferred_api_port: Some(busy_port),
+            locked_api_host: None,
+            locked_api_port: None,
+            locked_api_secret: None,
+        };
+        let prepared = apply_mihomo_overrides(&yaml, &ov).unwrap();
+        assert_ne!(prepared.api_port, busy_port);
+        assert!(prepared.api_port > 0);
     }
 }

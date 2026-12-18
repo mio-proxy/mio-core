@@ -332,6 +332,9 @@ const zhCN = {
   delete: "删除",
   copied: "已复制到剪贴板",
   startFailed: "启动失败",
+  portInUseTitle: "端口被占用",
+  portInUseDesc: "混合端口 {port} 已被其他程序占用，无法启动 {kernelName}。请先关闭占用该端口的程序，或改用其他端口。",
+  portInUseSwitchAndStart: "改用 {port} 并启动",
   actionSuccess: "操作完成",
 };
 
@@ -661,6 +664,9 @@ const en: typeof zhCN = {
   delete: "Delete",
   copied: "Copied to clipboard",
   startFailed: "Failed to start",
+  portInUseTitle: "Port Already in Use",
+  portInUseDesc: "Mixed port {port} is already in use by another program, so {kernelName} cannot start. Close the conflicting app or switch to another port.",
+  portInUseSwitchAndStart: "Use {port} & Start",
   actionSuccess: "Done",
 };
 

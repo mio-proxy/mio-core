@@ -832,6 +832,82 @@ export async function shutdownCleanup(): Promise<void> {
   }
 }
 
+async function ensureMixedPortAvailable(
+  desiredPort: number,
+  activeKernelLabel: string,
+): Promise<number | null> {
+  const adapter = requireAdapter();
+  if (!adapter.isPortAvailable) {
+    return desiredPort;
+  }
+  let available = true;
+  try {
+    available = adapter.isPortAvailable(desiredPort);
+  } catch {
+    return desiredPort;
+  }
+  if (available) {
+    return desiredPort;
+  }
+
+  let suggested = desiredPort + 1;
+  if (adapter.findFreePort) {
+    try {
+      const found = adapter.findFreePort(desiredPort + 1, desiredPort);
+      if (found > 0) suggested = found;
+    } catch {
+      // Keep increment fallback
+    }
+  }
+
+  const desc = t("portInUseDesc", {
+    port: String(desiredPort),
+    kernelName: activeKernelLabel,
+  });
+  lastStartError.set(desc);
+  appendAppLog("warn", desc);
+
+  const actions: Array<{ id: string; label: string; role: "cancel" | "default" }> = [
+    { id: "cancel", label: t("cancel"), role: "cancel" },
+  ];
+  if (suggested > 0 && suggested !== desiredPort && suggested <= 65535) {
+    actions.push({
+      id: "switch",
+      label: t("portInUseSwitchAndStart", { port: String(suggested) }),
+      role: "default",
+    });
+  }
+
+  try {
+    const res = await AlertDialog.show({
+      title: t("portInUseTitle"),
+      description: desc,
+      actions,
+    });
+    if (res.action === "switch" && suggested > 0 && suggested !== desiredPort) {
+      preferences.update((p) => ({ ...p, mixedPort: suggested }));
+      await persistPreferences("synced");
+      const active = selectedProfile();
+      if (active) {
+        const nextOverrides: ProfileRuntimeOverrides = {
+          mixedPort: suggested,
+          allowLan: preferences().allowLan,
+          coreLogLevel: preferences().coreLogLevel,
+        };
+        profiles.update((list) =>
+          list.map((p) => (p.id === active.id ? { ...p, runtimeOverrides: nextOverrides } : p)),
+        );
+        await persistProfilesIndex();
+      }
+      lastStartError.set("");
+      return suggested;
+    }
+  } catch {
+    addToast("error", t("portInUseTitle"), desc);
+  }
+  return null;
+}
+
 export async function startService(): Promise<boolean> {
   const adapter = requireAdapter();
   const status = serviceStatus();
@@ -870,6 +946,10 @@ export async function startService(): Promise<boolean> {
   }
 
   const activeKernelLabel = getKernelDisplayName(activeBrand, preferences().kernelType);
+  const availablePort = await ensureMixedPortAvailable(preferences().mixedPort, activeKernelLabel);
+  if (availablePort === null) {
+    return false;
+  }
   serviceStatus.set("starting");
   appendAppLog("info", `Starting ${activeKernelLabel} (${prof.name})...`);
   try {
@@ -1085,6 +1165,29 @@ async function fastRestartCore(options?: {
   }
 
   const activeKernelLabel = getKernelDisplayName(activeBrand, preferences().kernelType);
+  if (activeRuntimeEndpoint && preferences().mixedPort !== activeRuntimeEndpoint.mixedPort) {
+    const availablePort = await ensureMixedPortAvailable(preferences().mixedPort, activeKernelLabel);
+    if (availablePort === null) {
+      if (options?.rollbackPrefs) {
+        const prev = options.rollbackPrefs;
+        preferences.set(prev);
+        await persistPreferences("synced");
+        const nextOverrides: ProfileRuntimeOverrides = {
+          mixedPort: prev.mixedPort,
+          allowLan: prev.allowLan,
+          coreLogLevel: prev.coreLogLevel,
+        };
+        profiles.update((list) =>
+          list.map((p) => (p.id === prof.id ? { ...p, runtimeOverrides: nextOverrides } : p)),
+        );
+        await persistProfilesIndex();
+        if (prev.systemProxyEnabled) {
+          await adapter.setSystemProxy(true, prev.mixedPort).catch(() => undefined);
+        }
+      }
+      return false;
+    }
+  }
   const t0 = Date.now();
   serviceStatus.set("restarting");
   groupTestSession++;

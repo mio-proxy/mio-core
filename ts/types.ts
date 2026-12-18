@@ -364,6 +364,8 @@ export interface ProxyCoreAdapter {
   setSystemProxy(enabled: boolean, port: number): Promise<void>;
   cleanupStaleSystemProxy(expectedPort: number): Promise<boolean>;
   openProxyTerminal(port: number, title: string, shell: TerminalShell): Promise<void>;
+  isPortAvailable?(port: number): boolean;
+  findFreePort?(preferred: number, excludedPort?: number): number;
 
   detectKernel(dataDir: string, kernelType: KernelType): Promise<KernelInfo>;
   checkLatestKernel(dataDir: string, kernelType: KernelType, mirror: string): Promise<KernelLatestCheckResult>;
