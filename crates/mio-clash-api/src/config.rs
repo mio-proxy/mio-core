@@ -29,6 +29,7 @@ pub struct MihomoPreparedConfig {
     pub mixed_port: u16,
     pub inbound_count: usize,
     pub outbound_count: usize,
+    pub group_names: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -103,6 +104,23 @@ fn count_outbound_nodes_and_groups(map: &Mapping) -> (usize, usize) {
         .map(|s| s.len())
         .unwrap_or(0);
     (inbounds, proxies + providers + groups)
+}
+
+fn extract_group_names(map: &Mapping) -> Vec<String> {
+    map.get(s_key("proxy-groups"))
+        .and_then(|v| v.as_sequence())
+        .map(|seq| {
+            seq.iter()
+                .filter_map(|item| {
+                    item.as_mapping()
+                        .and_then(|m| map_get_str(m, "name"))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub fn inspect_mihomo_config(raw: &str) -> MihomoSummary {
@@ -279,6 +297,7 @@ pub fn apply_mihomo_overrides(raw: &str, ov: &MihomoOverrides) -> Result<MihomoP
     }
     map.insert(s_key("tun"), Value::Mapping(tun_map));
 
+    let group_names = extract_group_names(map);
     let (inbound_count, outbound_count) = count_outbound_nodes_and_groups(map);
     let runtime_yaml =
         yaml_serde::to_string(&doc).map_err(|e| format!("Failed serializing mihomo YAML: {e}"))?;
@@ -291,6 +310,7 @@ pub fn apply_mihomo_overrides(raw: &str, ov: &MihomoOverrides) -> Result<MihomoP
         mixed_port: ov.mixed_port,
         inbound_count,
         outbound_count,
+        group_names,
     })
 }
 
@@ -341,6 +361,39 @@ rules:
         assert!(prep.runtime_yaml.contains("mode: global"));
         assert!(prep.runtime_yaml.contains("enable: true"));
         assert_eq!(prep.outbound_count, 2);
+        assert_eq!(prep.group_names, vec!["Proxy"]);
+    }
+
+    #[test]
+    fn preserves_declared_proxy_group_order() {
+        let sample = r#"
+proxy-groups:
+  - name: Media
+    type: select
+    proxies: [DIRECT]
+  - name: Auto
+    type: url-test
+    proxies: [DIRECT]
+  - name: Proxy
+    type: select
+    proxies: [Auto, DIRECT]
+"#;
+        let prep = apply_mihomo_overrides(
+            sample,
+            &MihomoOverrides {
+                mixed_port: 7890,
+                allow_lan: false,
+                core_log_level: "info".into(),
+                outbound_mode: "rule".into(),
+                tun_enabled: false,
+                preferred_api_port: Some(19090),
+                locked_api_host: None,
+                locked_api_port: None,
+                locked_api_secret: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(prep.group_names, vec!["Media", "Auto", "Proxy"]);
     }
 
     #[test]

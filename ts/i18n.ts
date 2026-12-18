@@ -79,6 +79,8 @@ const zhCN = {
   groupsEmptyDesc: "请先启动代理内核，或检查当前配置中是否包含策略组。",
   groupsSelected: "当前选中",
   groupsTestGroup: "测速",
+  groupsUnfix: "恢复自动",
+  groupsFixedBadge: "已固定",
 
   // Profiles
   profilesAdd: "新建配置",
@@ -411,6 +413,8 @@ const en: typeof zhCN = {
   groupsEmptyDesc: "Start {kernelName} or ensure your profile defines policy groups.",
   groupsSelected: "Selected",
   groupsTestGroup: "Ping",
+  groupsUnfix: "Auto",
+  groupsFixedBadge: "Pinned",
 
   profilesAdd: "New Profile",
   editorFind: "Find",

@@ -361,3 +361,52 @@ export function recalculateEffectiveDelays(
     return groupChanged ? { ...g, nodes: nextNodes } : g;
   });
 }
+
+const GLOBAL_NON_PROXY_TAGS = new Set(["DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"]);
+
+export function pickDefaultGlobalExit(
+  nodes: ReadonlyArray<{ name: string; type?: string }>,
+): string | null {
+  for (const node of nodes) {
+    const trimmed = node.name.trim();
+    if (!trimmed) continue;
+    if (!GLOBAL_NON_PROXY_TAGS.has(trimmed.toUpperCase())) {
+      return node.name;
+    }
+  }
+  return null;
+}
+
+export function sortGroupsByDeclaredOrder<T extends { name: string }>(
+  groupsList: readonly T[],
+  declaredOrder: readonly string[],
+): T[] {
+  if (declaredOrder.length === 0) {
+    return [...groupsList];
+  }
+  const exactIndex = new Map<string, number>();
+  const lowerIndex = new Map<string, number>();
+  declaredOrder.forEach((name, idx) => {
+    if (!exactIndex.has(name)) exactIndex.set(name, idx);
+    const low = name.toLowerCase();
+    if (!lowerIndex.has(low)) lowerIndex.set(low, idx);
+  });
+
+  const orderRank = (name: string): [number, number] => {
+    const exact = exactIndex.get(name);
+    if (exact !== undefined) return [0, exact];
+    const low = lowerIndex.get(name.toLowerCase());
+    if (low !== undefined) return [0, low];
+    if (name === "GLOBAL") return [2, 0];
+    return [1, 0];
+  };
+
+  return groupsList
+    .map((g, origIdx) => ({ g, origIdx, rank: orderRank(g.name) }))
+    .sort((a, b) => {
+      if (a.rank[0] !== b.rank[0]) return a.rank[0] - b.rank[0];
+      if (a.rank[1] !== b.rank[1]) return a.rank[1] - b.rank[1];
+      return a.origIdx - b.origIdx;
+    })
+    .map((entry) => entry.g);
+}

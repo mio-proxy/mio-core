@@ -71,6 +71,7 @@ export interface ProfileItem {
   autoUpdate?: boolean;
   autoUpdateIntervalMinutes?: number;
   runtimeOverrides?: ProfileRuntimeOverrides;
+  selectedNodes?: Record<string, string>;
   createdAt: string;
   updatedAt: string;
   fileName: string;
@@ -112,6 +113,8 @@ export interface OutboundGroup {
   type: string;
   now: string;
   selectable: boolean;
+  fixed?: string;
+  canFix?: boolean;
   nodes: OutboundNode[];
   expanded: boolean;
   testing?: boolean;
@@ -287,6 +290,7 @@ export interface PreparedRuntime {
   mixedPort: number;
   inboundCount: number;
   outboundCount: number;
+  groupNames?: string[];
 }
 
 export interface AppBrandConfig {
@@ -396,6 +400,7 @@ export interface ProxyCoreAdapter {
 
   fetchGroups(): Promise<OutboundGroup[]>;
   selectOutbound(groupName: string, nodeName: string): Promise<void>;
+  unfixOutbound?(groupName: string): Promise<void>;
   testNodeDelay(tag: string, timeoutMs?: number): Promise<number>;
   testGroupDelay?(groupName: string, timeoutMs?: number): Promise<Record<string, number> | null>;
   fetchModeConfig(): Promise<{ mode: string; modeList: string[] } | null>;

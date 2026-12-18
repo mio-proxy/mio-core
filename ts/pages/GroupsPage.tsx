@@ -27,6 +27,7 @@ import {
   testGroupNodes,
   testSingleNodeDelay,
   toggleGroupExpanded,
+  unfixGroupNode,
   updatePreferences,
 } from "../store";
 import { useAccentPalette } from "../theme";
@@ -67,6 +68,7 @@ type GroupVirtualRow =
       key: string;
       groupName: string;
       selectable: boolean;
+      canFix: boolean;
       now: string;
       nodes: OutboundNode[];
       isFirstRow: boolean;
@@ -112,6 +114,7 @@ export function GroupsPage() {
             key: `r:${g.name}:${rIdx}`,
             groupName: g.name,
             selectable: g.selectable,
+            canFix: Boolean(g.canFix),
             now: g.now,
             nodes: slice,
             isFirstRow: rIdx === 0,
@@ -245,31 +248,45 @@ export function GroupsPage() {
                     )}
                   </View>
 
-                  <AppleButton
-                    size="sm"
-                    variant="ghost"
-                    label={
-                      (row() as Extract<GroupVirtualRow, { kind: "header" }>).group.testing
-                        ? "..."
-                        : t("groupsTestGroup")
-                    }
-                    icon={
-                      <View
-                        class={
-                          (row() as Extract<GroupVirtualRow, { kind: "header" }>).group.testing
-                            ? "animate-pulse motion-reduce:animate-none"
-                            : ""
+                  <View class="flex-row items-center gap-1.5 shrink-0">
+                    {Boolean((row() as Extract<GroupVirtualRow, { kind: "header" }>).group.fixed) && (
+                      <AppleButton
+                        size="sm"
+                        variant="secondary"
+                        label={t("groupsUnfix")}
+                        onPress={() =>
+                          void unfixGroupNode(
+                            (row() as Extract<GroupVirtualRow, { kind: "header" }>).group.name,
+                          )
                         }
-                      >
-                        <ZapIcon size={13} color={dark() ? "#E5E5EA" : "#1D1D1F"} />
-                      </View>
-                    }
-                    onPress={() =>
-                      void testGroupNodes(
-                        (row() as Extract<GroupVirtualRow, { kind: "header" }>).group.name,
-                      )
-                    }
-                  />
+                      />
+                    )}
+                    <AppleButton
+                      size="sm"
+                      variant="ghost"
+                      label={
+                        (row() as Extract<GroupVirtualRow, { kind: "header" }>).group.testing
+                          ? "..."
+                          : t("groupsTestGroup")
+                      }
+                      icon={
+                        <View
+                          class={
+                            (row() as Extract<GroupVirtualRow, { kind: "header" }>).group.testing
+                              ? "animate-pulse motion-reduce:animate-none"
+                              : ""
+                          }
+                        >
+                          <ZapIcon size={13} color={dark() ? "#E5E5EA" : "#1D1D1F"} />
+                        </View>
+                      }
+                      onPress={() =>
+                        void testGroupNodes(
+                          (row() as Extract<GroupVirtualRow, { kind: "header" }>).group.name,
+                        )
+                      }
+                    />
+                  </View>
                 </View>
               ) : row().kind === "preview" ? (
                 <View class={`px-4 pb-3.5 pt-1 rounded-b-[14px] border-x border-b ${surfaceCls()}`}>
@@ -316,7 +333,7 @@ export function GroupsPage() {
                           onPress={() => {
                             const n = node();
                             if (!n) return;
-                            if (nr().selectable) {
+                            if (nr().selectable || nr().canFix) {
                               void selectGroupNode(nr().groupName, n.name);
                             } else {
                               void testSingleNodeDelay(nr().groupName, n.name);

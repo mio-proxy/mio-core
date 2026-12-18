@@ -10,6 +10,7 @@ import {
   buildProxyShellCommand,
   collectUniqueLeafTargets,
   getKernelDisplayName,
+  pickDefaultGlobalExit,
   recalculateEffectiveDelays,
   shouldClearKernelCache,
   shouldRefreshRemoteProfile,
@@ -907,6 +908,7 @@ export async function startService(): Promise<boolean> {
     }
 
     await refreshGroups();
+    await restoreProfileSelections(adapter, latestProf, groups());
     setTimeout(() => {
       if (serviceStatus() === "running") {
         void testConnectivityAll();
@@ -1101,6 +1103,7 @@ async function fastRestartCore(options?: {
       availableModes.set(modeCfg.modeList);
     }
     await refreshGroups();
+    await restoreProfileSelections(adapter, prof, groups());
     appendAppLog(
       "info",
       `${activeKernelLabel} fast-restarted in ${Math.max(1, Date.now() - t0)}ms`,
@@ -1164,6 +1167,61 @@ async function fastRestartCore(options?: {
   }
 }
 
+async function persistGroupSelection(groupName: string, nodeName: string | null): Promise<void> {
+  const active = selectedProfile();
+  if (!active) return;
+  const nextMap: Record<string, string> = { ...(active.selectedNodes ?? {}) };
+  if (nodeName && nodeName.trim()) {
+    nextMap[groupName] = nodeName;
+  } else {
+    delete nextMap[groupName];
+  }
+  const hasEntries = Object.keys(nextMap).length > 0;
+  profiles.update((list) =>
+    list.map((p) => (p.id === active.id ? { ...p, selectedNodes: hasEntries ? nextMap : undefined } : p)),
+  );
+  await persistProfilesIndex().catch(() => undefined);
+}
+
+async function restoreProfileSelections(
+  adapter: ProxyCoreAdapter,
+  prof: ProfileItem | null,
+  currentGroups: readonly OutboundGroup[],
+): Promise<void> {
+  const saved = prof?.selectedNodes;
+  if (!saved || currentGroups.length === 0) return;
+
+  const updates = new Map<string, string>();
+  for (const [groupName, nodeName] of Object.entries(saved)) {
+    const group = currentGroups.find((g) => g.name === groupName);
+    if (!group || (!group.selectable && !group.canFix)) continue;
+    if (!group.nodes.some((n) => n.name === nodeName)) continue;
+    if (group.now === nodeName && (group.selectable || group.fixed === nodeName)) continue;
+    try {
+      await adapter.selectOutbound(groupName, nodeName);
+      updates.set(groupName, nodeName);
+    } catch {
+      // Skip stale selection targets after profile structure edits
+    }
+  }
+
+  if (updates.size > 0) {
+    groups.update((list) =>
+      recalculateEffectiveDelays(
+        list.map((g) => {
+          const restored = updates.get(g.name);
+          if (!restored) return g;
+          return {
+            ...g,
+            now: restored,
+            fixed: g.canFix && !g.selectable ? restored : g.fixed,
+          };
+        }),
+      ),
+    );
+  }
+}
+
 async function applyLiveConfigReload(options?: { rollbackPrefs?: AppPreferences }): Promise<boolean> {
   const adapter = requireAdapter();
   if (serviceStatus() !== "running") return false;
@@ -1179,6 +1237,17 @@ async function applyLiveConfigReload(options?: { rollbackPrefs?: AppPreferences 
         port: activeRuntimeEndpoint.apiPort,
         secret: activeRuntimeEndpoint.apiSecret,
       });
+
+      const kernel = kernelInfo();
+      if (kernel.installed && kernel.path) {
+        const validation = await adapter.checkConfig(kernel.path, paths.root, prepared.runtimeContent);
+        if (!validation.ok) {
+          appendAppLog("error", `Hot-reload aborted (invalid config): ${validation.message}`);
+          addToast("error", t("profilesInvalidSyntax"), validation.message);
+          return false;
+        }
+      }
+
       await adapter.hotReloadConfig({ dataDir: paths.root, prepared });
       activeRuntimeEndpoint = prepared;
       await persistLastApiEndpoint(prepared);
@@ -1191,6 +1260,7 @@ async function applyLiveConfigReload(options?: { rollbackPrefs?: AppPreferences 
         availableModes.set(modeCfg.modeList);
       }
       await refreshGroups();
+      await restoreProfileSelections(adapter, prof, groups());
       appendAppLog("info", `${t("hotReloadSuccess")} (${prof.name})`);
       return true;
     } catch (err) {
@@ -1276,6 +1346,21 @@ export async function updatePreferences(
   if (patch.outboundMode && patch.outboundMode !== prev.outboundMode && serviceStatus() === "running") {
     try {
       await adapter.setOutboundMode(patch.outboundMode);
+      if (patch.outboundMode.trim().toLowerCase() === "global") {
+        if (groups().length === 0) {
+          await refreshGroups();
+        }
+        const globalGroup = groups().find((g) => g.name.toUpperCase() === "GLOBAL");
+        if (globalGroup && (!globalGroup.now || globalGroup.now.trim().toUpperCase() === "DIRECT")) {
+          const nextExit = pickDefaultGlobalExit(globalGroup.nodes);
+          if (nextExit) {
+            await selectGroupNode(globalGroup.name, nextExit).catch(() => undefined);
+          }
+        }
+      }
+      if (next.autoDisconnectOnSwitch) {
+        await adapter.closeAllConnections().catch(() => undefined);
+      }
     } catch {
       await fastRestartCore({ rollbackPrefs: prev, reason: "mode" });
     }
@@ -1297,11 +1382,7 @@ export async function updatePreferences(
           return;
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
-          preferences.set(prev);
-          await persistPreferences();
-          appendAppLog("error", `TUN hot-patch failed: ${msg}`);
-          addToast("error", t("switchTun"), msg);
-          return;
+          appendAppLog("warn", `TUN hot-patch failed, falling back to fast restart: ${msg}`);
         }
       }
       await fastRestartCore({ rollbackPrefs: prev, reason: `tun=${String(patch.tunEnabled)}` });
@@ -1313,16 +1394,16 @@ export async function updatePreferences(
       patch.allowLan !== undefined ||
       patch.coreLogLevel !== undefined
     ) {
+      if (patch.mixedPort !== undefined) {
+        await fastRestartCore({ rollbackPrefs: prev, reason: "mixed-port" });
+        return;
+      }
       if (adapter.capabilities.hotPatchOverrides && adapter.hotPatchConfig) {
         try {
           await adapter.hotPatchConfig({
-            mixedPort: patch.mixedPort,
             allowLan: patch.allowLan,
             coreLogLevel: patch.coreLogLevel,
           });
-          if (activeRuntimeEndpoint && patch.mixedPort !== undefined) {
-            activeRuntimeEndpoint = { ...activeRuntimeEndpoint, mixedPort: patch.mixedPort };
-          }
           appendAppLog(
             "info",
             `${getKernelDisplayName(activeBrand, next.kernelType)} runtime overrides applied via hot-patch`,
@@ -1330,11 +1411,7 @@ export async function updatePreferences(
           return;
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
-          preferences.set(prev);
-          await persistPreferences();
-          appendAppLog("error", `Override hot-patch failed: ${msg}`);
-          addToast("error", t("cardOverride"), msg);
-          return;
+          appendAppLog("warn", `Override hot-patch failed, falling back to fast restart: ${msg}`);
         }
       }
       await fastRestartCore({ rollbackPrefs: prev, reason: "overrides" });
@@ -1879,14 +1956,39 @@ export async function testSingleNodeDelay(_groupName: string, nodeName: string):
 export async function selectGroupNode(groupName: string, nodeName: string): Promise<void> {
   const adapter = requireAdapter();
   const group = groups().find((g) => g.name === groupName);
-  if (group && !group.selectable) {
+  if (group && !group.selectable && !group.canFix) {
     await testSingleNodeDelay(groupName, nodeName);
     return;
   }
   await adapter.selectOutbound(groupName, nodeName);
   groups.update((list) =>
-    recalculateEffectiveDelays(list.map((g) => (g.name === groupName ? { ...g, now: nodeName } : g))),
+    recalculateEffectiveDelays(
+      list.map((g) =>
+        g.name === groupName
+          ? {
+              ...g,
+              now: nodeName,
+              fixed: g.canFix && !g.selectable ? nodeName : g.fixed,
+            }
+          : g,
+      ),
+    ),
   );
+  await persistGroupSelection(groupName, nodeName);
+  if (preferences().autoDisconnectOnSwitch) {
+    await adapter.closeAllConnections().catch(() => undefined);
+  }
+}
+
+export async function unfixGroupNode(groupName: string): Promise<void> {
+  const adapter = requireAdapter();
+  if (serviceStatus() !== "running" || !adapter.unfixOutbound) return;
+  await adapter.unfixOutbound(groupName);
+  await persistGroupSelection(groupName, null);
+  groups.update((list) =>
+    list.map((g) => (g.name === groupName ? { ...g, fixed: undefined } : g)),
+  );
+  await refreshGroups();
   if (preferences().autoDisconnectOnSwitch) {
     await adapter.closeAllConnections().catch(() => undefined);
   }
@@ -1895,6 +1997,7 @@ export async function selectGroupNode(groupName: string, nodeName: string): Prom
 export async function testGroupNodes(groupName: string): Promise<void> {
   if (serviceStatus() !== "running") return;
   const session = groupTestSession;
+  const currentGroup = groups().find((g) => g.name === groupName);
   const targets = collectUniqueLeafTargets(groups(), [groupName]);
   if (targets.length === 0) return;
 
@@ -1920,6 +2023,9 @@ export async function testGroupNodes(groupName: string): Promise<void> {
         syncTestingFlagsOnGroups();
       }
       if (batchResult !== null) {
+        if (currentGroup?.fixed && currentGroup.canFix && !currentGroup.selectable) {
+          void persistGroupSelection(groupName, null);
+        }
         if (session === groupTestSession) {
           const lowerBatch = new Map<string, number>();
           for (const [k, v] of Object.entries(batchResult)) {
@@ -1936,7 +2042,16 @@ export async function testGroupNodes(groupName: string): Promise<void> {
                 : (lowerBatch.get(tag.toLowerCase()) ?? 0);
             delayPatch.set(tag, resolved);
           }
-          groups.update((list) => recalculateEffectiveDelays(list, delayPatch));
+          groups.update((list) =>
+            recalculateEffectiveDelays(
+              list.map((g) =>
+                g.name === groupName && g.fixed && g.canFix && !g.selectable
+                  ? { ...g, fixed: undefined }
+                  : g,
+              ),
+              delayPatch,
+            ),
+          );
         }
         return;
       }
