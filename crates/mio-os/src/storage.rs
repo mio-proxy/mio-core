@@ -154,12 +154,7 @@ pub fn set_portable_mode(
         }
     }
 
-    #[cfg(target_os = "windows")]
-    {
-        let _ = crate::helper::delete_task(app_slug);
-    }
-    #[cfg(not(target_os = "windows"))]
-    let _ = app_slug;
+    let _ = crate::helper::delete_task(app_slug, &src_root.to_string_lossy());
 
     Ok(get_data_dir_info(default_data_dir))
 }

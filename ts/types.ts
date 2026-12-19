@@ -352,7 +352,7 @@ export interface ProxyCoreAdapter {
   getPrivilegeStatus(): PrivilegeStatus;
   refreshPrivilegeStatus?(dataDir: string): Promise<PrivilegeStatus>;
   installHelperTask?(dataDir: string): Promise<HelperTaskInstallResult>;
-  uninstallHelperTask?(): Promise<boolean>;
+  uninstallHelperTask?(dataDir: string): Promise<boolean>;
   shutdownHelper?(): Promise<boolean>;
   relaunchElevated(): Promise<boolean>;
   openDirectory(path: string): Promise<void>;

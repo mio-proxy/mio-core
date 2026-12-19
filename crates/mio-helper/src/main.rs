@@ -13,6 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const HELPER_ARG: &str = "--mio-elevated-helper";
+const REQUIRE_ROOT_ARG: &str = "--require-root";
 const REQUEST_FILE_ARG: &str = "--request-file";
 const TOKEN_HEADER: &str = "X-Mio-Helper-Token";
 const MAX_STARTUP_LOG_LINES: usize = 128;
@@ -112,6 +113,8 @@ struct LaunchOptions {
     port: u16,
     token: String,
     parent_pid: u32,
+    #[cfg_attr(not(unix), allow(dead_code))]
+    require_root: bool,
 }
 
 impl LaunchOptions {
@@ -124,11 +127,15 @@ impl LaunchOptions {
         let mut port = 0_u16;
         let mut token = String::new();
         let mut parent_pid = 0_u32;
+        let mut require_root = false;
         let mut request_file: Option<PathBuf> = None;
 
         let mut i = 1;
         while i < args.len() {
             match args[i].as_str() {
+                REQUIRE_ROOT_ARG => {
+                    require_root = true;
+                }
                 "--port" if i + 1 < args.len() => {
                     port = args[i + 1].parse().unwrap_or(0);
                     i += 1;
@@ -165,6 +172,7 @@ impl LaunchOptions {
                 port: req.port,
                 token: req.token,
                 parent_pid: req.parent_pid,
+                require_root,
             }));
         }
 
@@ -176,6 +184,7 @@ impl LaunchOptions {
             port,
             token,
             parent_pid,
+            require_root,
         }))
     }
 }
@@ -487,6 +496,11 @@ impl HelperRuntime {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
 
         let mut child = match cmd.spawn() {
             Ok(c) => c,
@@ -568,29 +582,89 @@ impl HelperRuntime {
         };
 
         let pid = child.id();
-        kill_process_tree(pid);
-        let _ = child.kill();
 
-        let deadline = Instant::now() + Duration::from_millis(if force { 1500 } else { 3000 });
-        while Instant::now() < deadline {
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    let mut st = self.state.lock().unwrap();
-                    st.last_known_pid = Some(pid);
-                    st.last_known_exit_code = status.code();
-                    return HelperActionResponse {
-                        success: true,
-                        pid: None,
-                        error: None,
-                    };
+        #[cfg(target_os = "windows")]
+        {
+            kill_process_tree(pid);
+            let _ = child.kill();
+
+            let deadline = Instant::now() + Duration::from_millis(if force { 1500 } else { 3000 });
+            while Instant::now() < deadline {
+                match child.try_wait() {
+                    Ok(Some(status)) => {
+                        let mut st = self.state.lock().unwrap();
+                        st.last_known_pid = Some(pid);
+                        st.last_known_exit_code = status.code();
+                        return HelperActionResponse {
+                            success: true,
+                            pid: None,
+                            error: None,
+                        };
+                    }
+                    Ok(None) => thread::sleep(Duration::from_millis(40)),
+                    Err(e) => {
+                        return HelperActionResponse {
+                            success: false,
+                            pid: None,
+                            error: Some(e.to_string()),
+                        };
+                    }
                 }
-                Ok(None) => thread::sleep(Duration::from_millis(40)),
-                Err(e) => {
-                    return HelperActionResponse {
-                        success: false,
-                        pid: None,
-                        error: Some(e.to_string()),
-                    };
+            }
+        }
+
+        #[cfg(unix)]
+        {
+            kill_unix_process_group(pid, libc::SIGTERM);
+            let graceful_deadline =
+                Instant::now() + Duration::from_millis(if force { 400 } else { 1500 });
+            while Instant::now() < graceful_deadline {
+                match child.try_wait() {
+                    Ok(Some(status)) => {
+                        let mut st = self.state.lock().unwrap();
+                        st.last_known_pid = Some(pid);
+                        st.last_known_exit_code = status.code();
+                        return HelperActionResponse {
+                            success: true,
+                            pid: None,
+                            error: None,
+                        };
+                    }
+                    Ok(None) => thread::sleep(Duration::from_millis(35)),
+                    Err(e) => {
+                        return HelperActionResponse {
+                            success: false,
+                            pid: None,
+                            error: Some(e.to_string()),
+                        };
+                    }
+                }
+            }
+
+            kill_unix_process_group(pid, libc::SIGKILL);
+            let _ = child.kill();
+            let kill_deadline =
+                Instant::now() + Duration::from_millis(if force { 1100 } else { 1500 });
+            while Instant::now() < kill_deadline {
+                match child.try_wait() {
+                    Ok(Some(status)) => {
+                        let mut st = self.state.lock().unwrap();
+                        st.last_known_pid = Some(pid);
+                        st.last_known_exit_code = status.code();
+                        return HelperActionResponse {
+                            success: true,
+                            pid: None,
+                            error: None,
+                        };
+                    }
+                    Ok(None) => thread::sleep(Duration::from_millis(35)),
+                    Err(e) => {
+                        return HelperActionResponse {
+                            success: false,
+                            pid: None,
+                            error: Some(e.to_string()),
+                        };
+                    }
                 }
             }
         }
@@ -949,24 +1023,48 @@ fn is_process_running(pid: u32) -> bool {
             ok && code == STILL_ACTIVE
         }
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(unix)]
+    {
+        let Ok(raw_pid) = libc::pid_t::try_from(pid) else {
+            return false;
+        };
+        if raw_pid <= 0 {
+            return false;
+        }
+        let rc = unsafe { libc::kill(raw_pid, 0) };
+        if rc == 0 {
+            return true;
+        }
+        std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(not(any(target_os = "windows", unix)))]
     {
         true
     }
 }
 
+#[cfg(unix)]
+fn kill_unix_process_group(pid: u32, sig: i32) {
+    if let Ok(pgid) = libc::pid_t::try_from(pid)
+        && pgid > 0
+    {
+        unsafe {
+            let _ = libc::kill(-pgid, sig);
+            let _ = libc::kill(pgid, sig);
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn kill_process_tree(pid: u32) {
     if pid == 0 {
         return;
     }
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        let _ = Command::new("taskkill.exe")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status();
-    }
+    use std::os::windows::process::CommandExt;
+    let _ = Command::new("taskkill.exe")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
 }
 
 fn main() {
@@ -975,6 +1073,19 @@ fn main() {
         Ok(Some(opts)) => opts,
         Ok(None) | Err(_) => return,
     };
+
+    #[cfg(unix)]
+    {
+        if launch.require_root && unsafe { libc::geteuid() != 0 } {
+            std::process::exit(77);
+        }
+        if unsafe { libc::geteuid() == 0 && libc::getuid() != 0 } {
+            unsafe {
+                let _ = libc::setgid(0);
+                let _ = libc::setuid(0);
+            }
+        }
+    }
 
     let rt = HelperRuntime::new(launch);
     let _ = rt.run();
@@ -1121,6 +1232,27 @@ mod tests {
     }
 
     #[test]
+    fn parses_require_root_flag_cleanly() {
+        let parsed = LaunchOptions::parse(&[
+            "mio-helper".into(),
+            HELPER_ARG.into(),
+            REQUIRE_ROOT_ARG.into(),
+            "--port".into(),
+            "47891".into(),
+            "--token".into(),
+            "tok123".into(),
+            "--parent-pid".into(),
+            "99".into(),
+        ])
+        .unwrap()
+        .expect("direct launch args should parse");
+        assert!(parsed.require_root);
+        assert_eq!(parsed.port, 47891);
+        assert_eq!(parsed.token, "tok123");
+        assert_eq!(parsed.parent_pid, 99);
+    }
+
+    #[test]
     fn loopback_server_enforces_token_and_handles_ping_status_shutdown() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -1128,6 +1260,7 @@ mod tests {
             port,
             token: "secret-tok".into(),
             parent_pid: 0,
+            require_root: false,
         });
         let server_rt = Arc::clone(&rt);
         let handle = thread::spawn(move || server_rt.run_with_listener(listener).unwrap());

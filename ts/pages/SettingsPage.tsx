@@ -508,9 +508,13 @@ export function SettingsPage() {
                     {privilegeStatus().isElevated
                       ? t("privilegeAdmin")
                       : privilegeStatus().helperRegistered
-                        ? t("privilegeHelperTaskReady")
+                        ? privilegeStatus().platform === "windows"
+                          ? t("privilegeHelperTaskReady")
+                          : t("privilegeHelperUnixReady")
                         : privilegeStatus().helperAvailable
-                          ? t("privilegeHelperTaskAvailable")
+                          ? privilegeStatus().platform === "windows"
+                            ? t("privilegeHelperTaskAvailable")
+                            : t("privilegeHelperUnixAvailable")
                           : t("privilegeStandard")}
                   </Text>
                 </View>
@@ -520,7 +524,11 @@ export function SettingsPage() {
                       <AppleButton
                         size="sm"
                         variant="secondary"
-                        label={t("privilegeInstallHelper")}
+                        label={
+                          privilegeStatus().platform === "windows"
+                            ? t("privilegeInstallHelper")
+                            : t("privilegeInstallHelperUnix")
+                        }
                         icon={<ShieldIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
                         onPress={() => void installHelperTask()}
                       />
@@ -529,7 +537,11 @@ export function SettingsPage() {
                       <AppleButton
                         size="sm"
                         variant="ghost"
-                        label={t("privilegeUninstallHelper")}
+                        label={
+                          privilegeStatus().platform === "windows"
+                            ? t("privilegeUninstallHelper")
+                            : t("privilegeUninstallHelperUnix")
+                        }
                         onPress={() => void uninstallHelperTask()}
                       />
                     )}

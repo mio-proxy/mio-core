@@ -1637,6 +1637,9 @@ export async function refreshPrivilegeStatus(): Promise<PrivilegeStatus> {
 export async function installHelperTask(): Promise<void> {
   const adapter = requireAdapter();
   if (!adapter.installHelperTask) return;
+  const isWin = privilegeStatus().platform === "windows";
+  const actionLabel = isWin ? t("privilegeInstallHelper") : t("privilegeInstallHelperUnix");
+  const installedMsg = isWin ? t("privilegeHelperInstalled") : t("privilegeHelperInstalledUnix");
   const paths = await ensureAppDirs();
   try {
     const res = await adapter.installHelperTask(paths.root);
@@ -1646,30 +1649,34 @@ export async function installHelperTask(): Promise<void> {
       return;
     }
     if (!res.success) {
-      addToast("error", t("privilegeInstallHelper"), res.error || "Failed to install helper task");
+      addToast("error", actionLabel, res.error || "Failed to authorize TUN helper");
       return;
     }
-    appendAppLog("info", t("privilegeHelperInstalled"));
-    addToast("success", t("privilegeInstallHelper"), t("privilegeHelperInstalled"));
+    appendAppLog("info", installedMsg);
+    addToast("success", actionLabel, installedMsg);
   } catch (err) {
-    addToast("error", t("privilegeInstallHelper"), err instanceof Error ? err.message : String(err));
+    addToast("error", actionLabel, err instanceof Error ? err.message : String(err));
   }
 }
 
 export async function uninstallHelperTask(): Promise<void> {
   const adapter = requireAdapter();
   if (!adapter.uninstallHelperTask) return;
+  const isWin = privilegeStatus().platform === "windows";
+  const actionLabel = isWin ? t("privilegeUninstallHelper") : t("privilegeUninstallHelperUnix");
+  const removedMsg = isWin ? t("privilegeHelperUninstalled") : t("privilegeHelperUninstalledUnix");
+  const paths = await ensureAppDirs();
   try {
-    const removed = await adapter.uninstallHelperTask();
+    const removed = await adapter.uninstallHelperTask(paths.root);
     await refreshPrivilegeStatus();
     if (removed) {
-      appendAppLog("info", t("privilegeHelperUninstalled"));
-      addToast("info", t("privilegeUninstallHelper"), t("privilegeHelperUninstalled"));
+      appendAppLog("info", removedMsg);
+      addToast("info", actionLabel, removedMsg);
     } else {
       addToast("info", t("privilegeRelaunchCancelled"));
     }
   } catch (err) {
-    addToast("error", t("privilegeUninstallHelper"), err instanceof Error ? err.message : String(err));
+    addToast("error", actionLabel, err instanceof Error ? err.message : String(err));
   }
 }
 

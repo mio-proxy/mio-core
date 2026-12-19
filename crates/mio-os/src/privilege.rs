@@ -106,7 +106,11 @@ fn build_status(helper_registered: bool) -> PrivilegeStatus {
     let elevation_mode = if elevated {
         "elevated"
     } else if helper_available && helper_registered {
-        "helper_task"
+        if is_windows {
+            "helper_task"
+        } else {
+            "helper_suid"
+        }
     } else if helper_available {
         "helper_available"
     } else if is_windows {

@@ -1,7 +1,9 @@
 //! Carton-style Windows Scheduled Task + elevated loopback `mio-helper.exe` client.
 
 use crate::net::find_free_loopback_port;
+#[cfg(target_os = "windows")]
 use crate::privilege::is_elevated;
+#[cfg(target_os = "windows")]
 use crate::process::cmd_no_window;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -9,13 +11,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[cfg(target_os = "windows")]
 const HELPER_EXE_NAME: &str = "mio-helper.exe";
+#[cfg(not(target_os = "windows"))]
+const HELPER_EXE_NAME: &str = "mio-helper";
 const HELPER_ARG: &str = "--mio-elevated-helper";
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const REQUIRE_ROOT_ARG: &str = "--require-root";
+#[cfg(any(target_os = "windows", test))]
 const REQUEST_FILE_ARG: &str = "--request-file";
 const TOKEN_HEADER: &str = "X-Mio-Helper-Token";
 const TASK_NAME_PREFIX: &str = "MioProxy-ElevatedHelper";
 const TASK_REQUEST_FILE_NAME: &str = "windows-elevated-helper-request.json";
+#[cfg(target_os = "windows")]
 const TASK_DEFINITION_FILE_NAME: &str = "windows-elevated-helper-task.xml";
+#[cfg(target_os = "macos")]
+const MACOS_HELPER_PROMPT: &str =
+    "Mio requires administrator permission to authorize its TUN helper.";
 
 static HELPER_REGISTERED: AtomicBool = AtomicBool::new(false);
 
@@ -88,6 +100,7 @@ pub struct HelperStatusResponse {
     pub crash_stderr: Vec<String>,
 }
 
+#[cfg(target_os = "windows")]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct LaunchRequestFile {
@@ -122,13 +135,70 @@ pub fn resolve_helper_exe_path() -> Option<PathBuf> {
 }
 
 pub fn is_helper_available() -> bool {
-    cfg!(target_os = "windows") && resolve_helper_exe_path().is_some()
+    cfg!(any(
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "linux"
+    )) && resolve_helper_exe_path().is_some()
+}
+
+pub fn authorized_unix_helper_path(data_dir: &str) -> PathBuf {
+    Path::new(data_dir).join("helper").join("mio-helper")
+}
+
+pub fn is_unix_suid_mode_authorized(uid: u32, mode: u32, is_symlink: bool) -> bool {
+    !is_symlink && uid == 0 && (mode & 0o4000) != 0 && (mode & 0o001) == 0 && (mode & 0o022) == 0
+}
+
+pub fn shell_single_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+pub fn escape_applescript_double_quoted(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+pub fn build_macos_helper_grant_shell(src: &Path, dst: &Path) -> String {
+    let dst_dir = dst.parent().unwrap_or_else(|| Path::new("."));
+    let q_dir = shell_single_quote(&dst_dir.to_string_lossy());
+    let q_src = shell_single_quote(&src.to_string_lossy());
+    let q_dst = shell_single_quote(&dst.to_string_lossy());
+    format!(
+        "mkdir -p {q_dir} && [ -f {q_src} ] && [ ! -L {q_src} ] && rm -f {q_dst} && cp -f {q_src} {q_dst} && chown -h root:admin {q_dst} && chmod 4750 {q_dst}"
+    )
+}
+
+pub fn build_linux_helper_grant_shell(src: &Path, dst: &Path) -> String {
+    let dst_dir = dst.parent().unwrap_or_else(|| Path::new("."));
+    let q_dir = shell_single_quote(&dst_dir.to_string_lossy());
+    let q_src = shell_single_quote(&src.to_string_lossy());
+    let q_dst = shell_single_quote(&dst.to_string_lossy());
+    format!(
+        "group=$(id -g \"${{PKEXEC_UID:-$SUDO_UID}}\") && mkdir -p {q_dir} && [ -f {q_src} ] && [ ! -L {q_src} ] && rm -f {q_dst} && cp -f {q_src} {q_dst} && chown -h \"root:$group\" {q_dst} && chmod 4750 {q_dst}"
+    )
+}
+
+pub fn is_elevation_cancel_msg(msg: &str, exit_code: Option<i32>) -> bool {
+    if exit_code == Some(126) {
+        return true;
+    }
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("canceled by the user")
+        || lower.contains("cancelled by the user")
+        || lower.contains("operation was canceled")
+        || lower.contains("operation was cancelled")
+        || lower.contains("user canceled")
+        || lower.contains("user cancelled")
+        || lower.contains("(-128)")
+        || lower.contains("dismissed")
+        || msg.contains("用户已取消")
 }
 
 pub fn request_file_path(data_dir: &str) -> PathBuf {
     Path::new(data_dir).join("cache").join(TASK_REQUEST_FILE_NAME)
 }
 
+#[cfg(target_os = "windows")]
 fn task_definition_path(data_dir: &str) -> PathBuf {
     Path::new(data_dir).join("cache").join(TASK_DEFINITION_FILE_NAME)
 }
@@ -204,6 +274,7 @@ pub fn current_user_sid_string() -> Option<String> {
     None
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn escape_xml(input: &str) -> String {
     input
         .replace('&', "&amp;")
@@ -213,6 +284,7 @@ fn escape_xml(input: &str) -> String {
         .replace('\'', "&apos;")
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn unescape_xml(input: &str) -> String {
     input
         .replace("&quot;", "\"")
@@ -222,6 +294,7 @@ fn unescape_xml(input: &str) -> String {
         .replace("&amp;", "&")
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn extract_xml_tag(xml: &str, tag: &str) -> Option<String> {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
@@ -230,6 +303,7 @@ fn extract_xml_tag(xml: &str, tag: &str) -> Option<String> {
     Some(unescape_xml(xml[start..end].trim()))
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn normalize_path_cmp(path: &Path) -> String {
     let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let s = abs.to_string_lossy();
@@ -290,6 +364,7 @@ pub fn build_task_definition_xml(helper_exe: &Path, request_file: &Path) -> Stri
     )
 }
 
+#[cfg(target_os = "windows")]
 fn encode_utf16_le_with_bom(text: &str) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(2 + text.len() * 2);
     bytes.push(0xFF);
@@ -300,6 +375,7 @@ fn encode_utf16_le_with_bom(text: &str) -> Vec<u8> {
     bytes
 }
 
+#[cfg(target_os = "windows")]
 fn decode_schtasks_output(bytes: &[u8]) -> String {
     if bytes.starts_with(&[0xFF, 0xFE]) && bytes.len() >= 2 {
         let units: Vec<u16> = bytes[2..]
@@ -344,46 +420,102 @@ pub fn xml_matches_registration(xml: &str, helper_exe: &Path, request_file: &Pat
     normalize_path_cmp(Path::new(&working_dir)) == normalize_path_cmp(expected_wd)
 }
 
-pub fn is_task_registration_current(app_slug: &str, data_dir: &str) -> bool {
-    if !cfg!(target_os = "windows") {
-        HELPER_REGISTERED.store(false, Ordering::Relaxed);
-        return false;
-    }
-    let Some(helper_exe) = resolve_helper_exe_path() else {
-        HELPER_REGISTERED.store(false, Ordering::Relaxed);
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn files_identical_bytes(a: &Path, b: &Path) -> bool {
+    use std::io::Read;
+    let Ok(ma) = std::fs::metadata(a) else {
         return false;
     };
-    let task_name = task_name_for_current_user(app_slug);
-    let output = cmd_no_window(Path::new("schtasks.exe"))
-        .args(["/Query", "/TN", &task_name, "/XML"])
-        .output();
-    let Ok(output) = output else {
-        HELPER_REGISTERED.store(false, Ordering::Relaxed);
+    let Ok(mb) = std::fs::metadata(b) else {
         return false;
     };
-    if !output.status.success() {
-        HELPER_REGISTERED.store(false, Ordering::Relaxed);
+    if !ma.is_file() || !mb.is_file() || ma.len() != mb.len() {
         return false;
     }
-    let xml = decode_schtasks_output(&output.stdout);
-    let req_file = request_file_path(data_dir);
-    let current = xml_matches_registration(&xml, &helper_exe, &req_file);
-    HELPER_REGISTERED.store(current, Ordering::Relaxed);
-    current
+    let (Ok(mut fa), Ok(mut fb)) = (std::fs::File::open(a), std::fs::File::open(b)) else {
+        return false;
+    };
+    let mut ba = [0_u8; 8192];
+    let mut bb = [0_u8; 8192];
+    loop {
+        let Ok(na) = fa.read(&mut ba) else {
+            return false;
+        };
+        let Ok(nb) = fb.read(&mut bb) else {
+            return false;
+        };
+        if na != nb {
+            return false;
+        }
+        if na == 0 {
+            return true;
+        }
+        if ba[..na] != bb[..nb] {
+            return false;
+        }
+    }
 }
 
+pub fn is_task_registration_current(app_slug: &str, data_dir: &str) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        let Some(helper_exe) = resolve_helper_exe_path() else {
+            HELPER_REGISTERED.store(false, Ordering::Relaxed);
+            return false;
+        };
+        let task_name = task_name_for_current_user(app_slug);
+        let output = cmd_no_window(Path::new("schtasks.exe"))
+            .args(["/Query", "/TN", &task_name, "/XML"])
+            .output();
+        let Ok(output) = output else {
+            HELPER_REGISTERED.store(false, Ordering::Relaxed);
+            return false;
+        };
+        if !output.status.success() {
+            HELPER_REGISTERED.store(false, Ordering::Relaxed);
+            return false;
+        }
+        let xml = decode_schtasks_output(&output.stdout);
+        let req_file = request_file_path(data_dir);
+        let current = xml_matches_registration(&xml, &helper_exe, &req_file);
+        HELPER_REGISTERED.store(current, Ordering::Relaxed);
+        current
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let _ = app_slug;
+        let Some(src) = resolve_helper_exe_path() else {
+            HELPER_REGISTERED.store(false, Ordering::Relaxed);
+            return false;
+        };
+        let dst = authorized_unix_helper_path(data_dir);
+        let Ok(meta) = std::fs::symlink_metadata(&dst) else {
+            HELPER_REGISTERED.store(false, Ordering::Relaxed);
+            return false;
+        };
+        let current = is_unix_suid_mode_authorized(
+            meta.uid(),
+            meta.mode(),
+            meta.file_type().is_symlink(),
+        ) && files_identical_bytes(&src, &dst);
+        HELPER_REGISTERED.store(current, Ordering::Relaxed);
+        current
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (app_slug, data_dir);
+        HELPER_REGISTERED.store(false, Ordering::Relaxed);
+        false
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn escape_ps_single(value: &str) -> String {
     value.replace('\'', "''")
 }
 
-fn is_uac_cancel_msg(msg: &str) -> bool {
-    let lower = msg.to_ascii_lowercase();
-    lower.contains("canceled by the user")
-        || lower.contains("cancelled by the user")
-        || lower.contains("operation was canceled")
-        || lower.contains("operation was cancelled")
-}
-
+#[cfg(target_os = "windows")]
 fn run_uac_powershell(script: &str) -> TaskRegistrationResult {
     let mut utf16_bytes = Vec::with_capacity(script.len() * 2);
     for unit in script.encode_utf16() {
@@ -412,7 +544,7 @@ fn run_uac_powershell(script: &str) -> TaskRegistrationResult {
             let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
             let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
             let details = if stderr.is_empty() { stdout } else { stderr };
-            let cancelled = is_uac_cancel_msg(&details);
+            let cancelled = is_elevation_cancel_msg(&details, out.status.code());
             TaskRegistrationResult {
                 success: false,
                 cancelled,
@@ -431,140 +563,329 @@ fn run_uac_powershell(script: &str) -> TaskRegistrationResult {
     }
 }
 
-pub fn ensure_task_registered(app_slug: &str, data_dir: &str) -> TaskRegistrationResult {
-    if !cfg!(target_os = "windows") {
-        return TaskRegistrationResult {
-            success: false,
-            cancelled: false,
-            error: Some("Scheduled task elevation is Windows-only".to_string()),
-        };
-    }
-
-    let Some(helper_exe) = resolve_helper_exe_path() else {
-        return TaskRegistrationResult {
-            success: false,
-            cancelled: false,
-            error: Some("mio-helper.exe not found beside executable".to_string()),
-        };
+#[cfg(target_os = "macos")]
+fn is_macos_admin_member() -> bool {
+    let Ok(out) = std::process::Command::new("id").args(["-Gn"]).output() else {
+        return false;
     };
-
-    let req_file = request_file_path(data_dir);
-    let xml_path = task_definition_path(data_dir);
-    if let Some(parent) = xml_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+    if !out.status.success() {
+        return false;
     }
-
-    let xml = build_task_definition_xml(&helper_exe, &req_file);
-    if let Err(e) = std::fs::write(&xml_path, encode_utf16_le_with_bom(&xml)) {
-        return TaskRegistrationResult {
-            success: false,
-            cancelled: false,
-            error: Some(format!("Failed writing task XML: {e}")),
-        };
-    }
-
-    let task_name = task_name_for_current_user(app_slug);
-    let result = if is_elevated() {
-        match cmd_no_window(Path::new("schtasks.exe"))
-            .args([
-                "/Create",
-                "/TN",
-                &task_name,
-                "/XML",
-                &xml_path.to_string_lossy(),
-                "/F",
-            ])
-            .output()
-        {
-            Ok(out) if out.status.success() => TaskRegistrationResult {
-                success: true,
-                cancelled: false,
-                error: None,
-            },
-            Ok(out) => {
-                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                let msg = if err.is_empty() {
-                    String::from_utf8_lossy(&out.stdout).trim().to_string()
-                } else {
-                    err
-                };
-                TaskRegistrationResult {
-                    success: false,
-                    cancelled: false,
-                    error: Some(if msg.is_empty() {
-                        "schtasks /Create failed".to_string()
-                    } else {
-                        msg
-                    }),
-                }
-            }
-            Err(e) => TaskRegistrationResult {
-                success: false,
-                cancelled: false,
-                error: Some(format!("Failed invoking schtasks.exe: {e}")),
-            },
-        }
-    } else {
-        let task_args = format!(
-            "/Create /TN \"{}\" /XML \"{}\" /F",
-            escape_ps_single(&task_name),
-            escape_ps_single(&xml_path.to_string_lossy())
-        );
-        let script = format!(
-            "$p = Start-Process -FilePath 'schtasks.exe' -ArgumentList '{}' -Verb RunAs -WindowStyle Hidden -Wait -PassThru; if ($p) {{ exit $p.ExitCode }}",
-            escape_ps_single(&task_args)
-        );
-        run_uac_powershell(&script)
-    };
-
-    let _ = std::fs::remove_file(&xml_path);
-    HELPER_REGISTERED.store(result.success, Ordering::Relaxed);
-    result
+    String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .any(|g| g == "admin")
 }
 
-pub fn delete_task(app_slug: &str) -> Result<bool, String> {
-    if !cfg!(target_os = "windows") {
-        return Ok(false);
-    }
-
-    let _ = shutdown_helper();
-    let task_name = task_name_for_current_user(app_slug);
-    let exists = cmd_no_window(Path::new("schtasks.exe"))
-        .args(["/Query", "/TN", &task_name])
+#[cfg(target_os = "macos")]
+fn run_unix_elevated_shell(shell_cmd: &str, prompt: &str) -> TaskRegistrationResult {
+    let escaped_cmd = escape_applescript_double_quoted(shell_cmd);
+    let escaped_prompt = escape_applescript_double_quoted(prompt);
+    let script = format!(
+        "do shell script \"{escaped_cmd}\" with prompt \"{escaped_prompt}\" with administrator privileges"
+    );
+    match std::process::Command::new("osascript")
+        .args(["-e", &script])
         .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-    if !exists {
-        HELPER_REGISTERED.store(false, Ordering::Relaxed);
-        return Ok(true);
+    {
+        Ok(out) if out.status.success() => TaskRegistrationResult {
+            success: true,
+            cancelled: false,
+            error: None,
+        },
+        Ok(out) => {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let details = if stderr.is_empty() { stdout } else { stderr };
+            let cancelled = is_elevation_cancel_msg(&details, out.status.code());
+            TaskRegistrationResult {
+                success: false,
+                cancelled,
+                error: Some(if details.is_empty() {
+                    "Administrator authorization denied or failed".to_string()
+                } else {
+                    details
+                }),
+            }
+        }
+        Err(e) => TaskRegistrationResult {
+            success: false,
+            cancelled: false,
+            error: Some(format!("Failed invoking osascript: {e}")),
+        },
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn run_unix_elevated_shell(shell_cmd: &str, _prompt: &str) -> TaskRegistrationResult {
+    match std::process::Command::new("pkexec")
+        .args(["/bin/sh", "-c", shell_cmd])
+        .output()
+    {
+        Ok(out) if out.status.success() => TaskRegistrationResult {
+            success: true,
+            cancelled: false,
+            error: None,
+        },
+        Ok(out) => {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let details = if stderr.is_empty() { stdout } else { stderr };
+            let cancelled = is_elevation_cancel_msg(&details, out.status.code());
+            TaskRegistrationResult {
+                success: false,
+                cancelled,
+                error: Some(if details.is_empty() {
+                    format!("pkexec failed with exit code {:?}", out.status.code())
+                } else {
+                    details
+                }),
+            }
+        }
+        Err(e) => TaskRegistrationResult {
+            success: false,
+            cancelled: false,
+            error: Some(format!("Failed invoking pkexec: {e}")),
+        },
+    }
+}
+
+pub fn ensure_task_registered(app_slug: &str, data_dir: &str) -> TaskRegistrationResult {
+    #[cfg(target_os = "windows")]
+    {
+        let Some(helper_exe) = resolve_helper_exe_path() else {
+            return TaskRegistrationResult {
+                success: false,
+                cancelled: false,
+                error: Some("mio-helper.exe not found beside executable".to_string()),
+            };
+        };
+
+        let req_file = request_file_path(data_dir);
+        let xml_path = task_definition_path(data_dir);
+        if let Some(parent) = xml_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+
+        let xml = build_task_definition_xml(&helper_exe, &req_file);
+        if let Err(e) = std::fs::write(&xml_path, encode_utf16_le_with_bom(&xml)) {
+            return TaskRegistrationResult {
+                success: false,
+                cancelled: false,
+                error: Some(format!("Failed writing task XML: {e}")),
+            };
+        }
+
+        let task_name = task_name_for_current_user(app_slug);
+        let result = if is_elevated() {
+            match cmd_no_window(Path::new("schtasks.exe"))
+                .args([
+                    "/Create",
+                    "/TN",
+                    &task_name,
+                    "/XML",
+                    &xml_path.to_string_lossy(),
+                    "/F",
+                ])
+                .output()
+            {
+                Ok(out) if out.status.success() => TaskRegistrationResult {
+                    success: true,
+                    cancelled: false,
+                    error: None,
+                },
+                Ok(out) => {
+                    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    let msg = if err.is_empty() {
+                        String::from_utf8_lossy(&out.stdout).trim().to_string()
+                    } else {
+                        err
+                    };
+                    TaskRegistrationResult {
+                        success: false,
+                        cancelled: false,
+                        error: Some(if msg.is_empty() {
+                            "schtasks /Create failed".to_string()
+                        } else {
+                            msg
+                        }),
+                    }
+                }
+                Err(e) => TaskRegistrationResult {
+                    success: false,
+                    cancelled: false,
+                    error: Some(format!("Failed invoking schtasks.exe: {e}")),
+                },
+            }
+        } else {
+            let task_args = format!(
+                "/Create /TN \"{}\" /XML \"{}\" /F",
+                escape_ps_single(&task_name),
+                escape_ps_single(&xml_path.to_string_lossy())
+            );
+            let script = format!(
+                "$p = Start-Process -FilePath 'schtasks.exe' -ArgumentList '{}' -Verb RunAs -WindowStyle Hidden -Wait -PassThru; if ($p) {{ exit $p.ExitCode }}",
+                escape_ps_single(&task_args)
+            );
+            run_uac_powershell(&script)
+        };
+
+        let _ = std::fs::remove_file(&xml_path);
+        HELPER_REGISTERED.store(result.success, Ordering::Relaxed);
+        result
     }
 
-    let ok = if is_elevated() {
-        cmd_no_window(Path::new("schtasks.exe"))
-            .args(["/Delete", "/TN", &task_name, "/F"])
+    #[cfg(target_os = "macos")]
+    {
+        let Some(src) = resolve_helper_exe_path() else {
+            return TaskRegistrationResult {
+                success: false,
+                cancelled: false,
+                error: Some("mio-helper not found beside executable".to_string()),
+            };
+        };
+        if !is_macos_admin_member() {
+            return TaskRegistrationResult {
+                success: false,
+                cancelled: false,
+                error: Some("TUN helper authorization requires a macOS administrator account (admin group).".to_string()),
+            };
+        }
+        let dst = authorized_unix_helper_path(data_dir);
+        let shell = build_macos_helper_grant_shell(&src, &dst);
+        let res = run_unix_elevated_shell(&shell, MACOS_HELPER_PROMPT);
+        if !res.success {
+            HELPER_REGISTERED.store(false, Ordering::Relaxed);
+            return res;
+        }
+        let current = is_task_registration_current(app_slug, data_dir);
+        TaskRegistrationResult {
+            success: current,
+            cancelled: false,
+            error: if current {
+                None
+            } else {
+                Some("Failed verifying SUID mio-helper permissions after authorization.".to_string())
+            },
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let Some(src) = resolve_helper_exe_path() else {
+            return TaskRegistrationResult {
+                success: false,
+                cancelled: false,
+                error: Some("mio-helper not found beside executable".to_string()),
+            };
+        };
+        let dst = authorized_unix_helper_path(data_dir);
+        let shell = build_linux_helper_grant_shell(&src, &dst);
+        let res = run_unix_elevated_shell(&shell, "");
+        if !res.success {
+            HELPER_REGISTERED.store(false, Ordering::Relaxed);
+            return res;
+        }
+        let current = is_task_registration_current(app_slug, data_dir);
+        TaskRegistrationResult {
+            success: current,
+            cancelled: false,
+            error: if current {
+                None
+            } else {
+                Some("Failed verifying SUID mio-helper permissions after authorization (target directory may be nosuid).".to_string())
+            },
+        }
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (app_slug, data_dir);
+        TaskRegistrationResult {
+            success: false,
+            cancelled: false,
+            error: Some("Elevated helper authorization is not supported on this platform".to_string()),
+        }
+    }
+}
+
+pub fn delete_task(app_slug: &str, data_dir: &str) -> Result<bool, String> {
+    let _ = shutdown_helper();
+
+    #[cfg(target_os = "windows")]
+    {
+        let _ = data_dir;
+        let task_name = task_name_for_current_user(app_slug);
+        let exists = cmd_no_window(Path::new("schtasks.exe"))
+            .args(["/Query", "/TN", &task_name])
             .output()
             .map(|o| o.status.success())
-            .unwrap_or(false)
-    } else {
-        let task_args = format!("/Delete /TN \"{}\" /F", escape_ps_single(&task_name));
-        let script = format!(
-            "$p = Start-Process -FilePath 'schtasks.exe' -ArgumentList '{}' -Verb RunAs -WindowStyle Hidden -Wait -PassThru; if ($p) {{ exit $p.ExitCode }}",
-            escape_ps_single(&task_args)
-        );
-        let res = run_uac_powershell(&script);
+            .unwrap_or(false);
+        if !exists {
+            HELPER_REGISTERED.store(false, Ordering::Relaxed);
+            return Ok(true);
+        }
+
+        let ok = if is_elevated() {
+            cmd_no_window(Path::new("schtasks.exe"))
+                .args(["/Delete", "/TN", &task_name, "/F"])
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        } else {
+            let task_args = format!("/Delete /TN \"{}\" /F", escape_ps_single(&task_name));
+            let script = format!(
+                "$p = Start-Process -FilePath 'schtasks.exe' -ArgumentList '{}' -Verb RunAs -WindowStyle Hidden -Wait -PassThru; if ($p) {{ exit $p.ExitCode }}",
+                escape_ps_single(&task_args)
+            );
+            let res = run_uac_powershell(&script);
+            if res.cancelled {
+                return Ok(false);
+            }
+            if !res.success {
+                return Err(res.error.unwrap_or_else(|| "Failed deleting task".to_string()));
+            }
+            true
+        };
+
+        if ok {
+            HELPER_REGISTERED.store(false, Ordering::Relaxed);
+        }
+        Ok(ok)
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        let _ = app_slug;
+        let dst = authorized_unix_helper_path(data_dir);
+        if std::fs::symlink_metadata(&dst).is_err() {
+            HELPER_REGISTERED.store(false, Ordering::Relaxed);
+            return Ok(true);
+        }
+        if std::fs::remove_file(&dst).is_ok() {
+            HELPER_REGISTERED.store(false, Ordering::Relaxed);
+            return Ok(true);
+        }
+        let q_dst = shell_single_quote(&dst.to_string_lossy());
+        let shell = format!("chmod a-s {q_dst} 2>/dev/null || true; rm -f {q_dst}");
+        #[cfg(target_os = "macos")]
+        let res = run_unix_elevated_shell(&shell, MACOS_HELPER_PROMPT);
+        #[cfg(target_os = "linux")]
+        let res = run_unix_elevated_shell(&shell, "");
         if res.cancelled {
             return Ok(false);
         }
         if !res.success {
-            return Err(res.error.unwrap_or_else(|| "Failed deleting task".to_string()));
+            return Err(res.error.unwrap_or_else(|| "Failed removing authorized helper".to_string()));
         }
-        true
-    };
-
-    if ok {
         HELPER_REGISTERED.store(false, Ordering::Relaxed);
+        Ok(true)
     }
-    Ok(ok)
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (app_slug, data_dir);
+        Ok(false)
+    }
 }
 
 fn generate_token() -> String {
@@ -612,6 +933,7 @@ fn wait_for_helper_ready(port: u16, token: &str) -> bool {
     false
 }
 
+#[cfg(target_os = "windows")]
 fn write_launch_request_file(
     req_file: &Path,
     port: u16,
@@ -636,6 +958,7 @@ fn write_launch_request_file(
     std::fs::write(req_file, json).map_err(|e| format!("Failed writing launch request: {e}"))
 }
 
+#[cfg(target_os = "windows")]
 fn run_scheduled_task(app_slug: &str) -> bool {
     let task_name = task_name_for_current_user(app_slug);
     cmd_no_window(Path::new("schtasks.exe"))
@@ -690,11 +1013,7 @@ fn run_helper_via_uac(helper_exe: &Path, port: u16, token: &str, parent_pid: u32
     }
 }
 
-#[cfg(not(target_os = "windows"))]
-fn run_helper_via_uac(_helper_exe: &Path, _port: u16, _token: &str, _parent_pid: u32) -> Result<bool, String> {
-    Err("Windows elevated helper is only supported on Windows".to_string())
-}
-
+#[cfg(target_os = "windows")]
 fn try_start_via_scheduled_task(
     app_slug: &str,
     data_dir: &str,
@@ -727,6 +1046,24 @@ fn try_start_via_scheduled_task(
     Ok(None)
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn wait_for_spawned_helper_ready(
+    child: &mut std::process::Child,
+    port: u16,
+    token: &str,
+) -> bool {
+    for _ in 0..35 {
+        if let Ok(Some(_)) = child.try_wait() {
+            return false;
+        }
+        if ping_helper(port, token) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(120));
+    }
+    false
+}
+
 pub fn ensure_helper_running(app_slug: &str, data_dir: &str) -> Result<(u16, String), String> {
     if let Ok(guard) = global_session().lock()
         && let Some(ref existing) = *guard
@@ -736,7 +1073,7 @@ pub fn ensure_helper_running(app_slug: &str, data_dir: &str) -> Result<(u16, Str
     }
 
     let helper_exe = resolve_helper_exe_path()
-        .ok_or_else(|| "mio-helper.exe not found beside executable".to_string())?;
+        .ok_or_else(|| format!("{HELPER_EXE_NAME} not found beside executable"))?;
     let preferred_port = if app_slug.eq_ignore_ascii_case("miocat") {
         47892
     } else {
@@ -744,27 +1081,113 @@ pub fn ensure_helper_running(app_slug: &str, data_dir: &str) -> Result<(u16, Str
     };
     let parent_pid = std::process::id();
 
-    if let Some(session) = try_start_via_scheduled_task(app_slug, data_dir, preferred_port, parent_pid)? {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(session) =
+            try_start_via_scheduled_task(app_slug, data_dir, preferred_port, parent_pid)?
+        {
+            if let Ok(mut guard) = global_session().lock() {
+                *guard = Some(session.clone());
+            }
+            return Ok((session.port, session.token));
+        }
+
+        // Fallback: direct UAC ShellExecuteW("runas") if scheduled task failed without user cancellation
+        let port = find_free_loopback_port(preferred_port, &[]);
+        let token = generate_token();
+        if !run_helper_via_uac(&helper_exe, port, &token, parent_pid)? {
+            return Err("UAC_CANCELLED: User cancelled Administrator privilege prompt.".to_string());
+        }
+        if !wait_for_helper_ready(port, &token) {
+            return Err("Elevated helper did not become ready in time.".to_string());
+        }
+        let session = HelperSession { port, token };
         if let Ok(mut guard) = global_session().lock() {
             *guard = Some(session.clone());
         }
         return Ok((session.port, session.token));
     }
 
-    // Fallback: direct UAC ShellExecuteW("runas") if scheduled task failed without user cancellation
-    let port = find_free_loopback_port(preferred_port, &[]);
-    let token = generate_token();
-    if !run_helper_via_uac(&helper_exe, port, &token, parent_pid)? {
-        return Err("UAC_CANCELLED: User cancelled Administrator privilege prompt.".to_string());
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        let mut suid_ready = is_task_registration_current(app_slug, data_dir);
+        if !suid_ready {
+            let reg = ensure_task_registered(app_slug, data_dir);
+            if reg.cancelled {
+                return Err(
+                    "UAC_CANCELLED: User cancelled administrator authorization.".to_string(),
+                );
+            }
+            suid_ready = is_task_registration_current(app_slug, data_dir);
+        }
+
+        if suid_ready {
+            let auth_exe = authorized_unix_helper_path(data_dir);
+            let port = find_free_loopback_port(preferred_port, &[]);
+            let token = generate_token();
+            if let Ok(mut child) = std::process::Command::new(&auth_exe)
+                .args([
+                    HELPER_ARG,
+                    REQUIRE_ROOT_ARG,
+                    "--port",
+                    &port.to_string(),
+                    "--token",
+                    &token,
+                    "--parent-pid",
+                    &parent_pid.to_string(),
+                ])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+            {
+                if wait_for_spawned_helper_ready(&mut child, port, &token) {
+                    let session = HelperSession { port, token };
+                    if let Ok(mut guard) = global_session().lock() {
+                        *guard = Some(session.clone());
+                    }
+                    return Ok((session.port, session.token));
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+
+        // Fallback: one-shot elevated launch (e.g. nosuid data volume)
+        let port = find_free_loopback_port(preferred_port, &[]);
+        let token = generate_token();
+        let launch_cmd = format!(
+            "{} {HELPER_ARG} --port {port} --token {token} --parent-pid {parent_pid} < /dev/null > /dev/null 2>&1 &",
+            shell_single_quote(&helper_exe.to_string_lossy())
+        );
+        #[cfg(target_os = "macos")]
+        let res = run_unix_elevated_shell(&launch_cmd, MACOS_HELPER_PROMPT);
+        #[cfg(target_os = "linux")]
+        let res = run_unix_elevated_shell(&launch_cmd, "");
+
+        if res.cancelled {
+            return Err("UAC_CANCELLED: User cancelled administrator authorization.".to_string());
+        }
+        if !res.success {
+            return Err(res
+                .error
+                .unwrap_or_else(|| "Failed launching elevated mio-helper".to_string()));
+        }
+        if !wait_for_helper_ready(port, &token) {
+            return Err("Elevated helper did not become ready in time.".to_string());
+        }
+        let session = HelperSession { port, token };
+        if let Ok(mut guard) = global_session().lock() {
+            *guard = Some(session.clone());
+        }
+        Ok((session.port, session.token))
     }
-    if !wait_for_helper_ready(port, &token) {
-        return Err("Elevated helper did not become ready in time.".to_string());
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (data_dir, preferred_port, parent_pid, helper_exe);
+        Err("Elevated helper is not supported on this platform".to_string())
     }
-    let session = HelperSession { port, token };
-    if let Ok(mut guard) = global_session().lock() {
-        *guard = Some(session.clone());
-    }
-    Ok((session.port, session.token))
 }
 
 fn active_session() -> Option<HelperSession> {
@@ -892,5 +1315,38 @@ mod tests {
         let sid = current_user_sid_string().expect("current Windows SID should resolve");
         assert!(sid.starts_with("S-1-"));
         assert!(task_name_for_current_user("miobox").starts_with("MioProxy-ElevatedHelper-miobox-S_1_"));
+    }
+
+    #[test]
+    fn validates_unix_suid_helper_permissions() {
+        assert!(is_unix_suid_mode_authorized(0, 0o104750, false));
+        assert!(!is_unix_suid_mode_authorized(1000, 0o104750, false));
+        assert!(!is_unix_suid_mode_authorized(0, 0o104750, true));
+        assert!(!is_unix_suid_mode_authorized(0, 0o100750, false));
+        assert!(!is_unix_suid_mode_authorized(0, 0o104755, false));
+        assert!(!is_unix_suid_mode_authorized(0, 0o106755, false));
+        assert!(!is_unix_suid_mode_authorized(0, 0o104770, false));
+    }
+
+    #[test]
+    fn builds_unix_elevation_shell_and_detects_cancellation() {
+        let src = Path::new("/Applications/Mio Box.app/Contents/MacOS/mio-helper");
+        let dst = Path::new("/Users/a'b/Library/Application Support/miobox/helper/mio-helper");
+        let mac = build_macos_helper_grant_shell(src, dst);
+        assert!(mac.contains("chown -h root:admin"));
+        assert!(mac.contains("chmod 4750"));
+        assert!(mac.contains("[ ! -L '/Applications/Mio Box.app/Contents/MacOS/mio-helper' ]"));
+        assert!(mac.contains("a'\\''b"));
+
+        let lin = build_linux_helper_grant_shell(src, dst);
+        assert!(lin.contains("PKEXEC_UID"));
+        assert!(lin.contains("chown -h \"root:$group\""));
+        assert!(lin.contains("chmod 4750"));
+
+        assert!(is_elevation_cancel_msg("execution error: User canceled. (-128)", Some(1)));
+        assert!(is_elevation_cancel_msg("Error executing command as another user: Request dismissed", Some(126)));
+        assert!(is_elevation_cancel_msg("Request cancelled", Some(126)));
+        assert!(is_elevation_cancel_msg("The operation was canceled by the user.", Some(1)));
+        assert!(!is_elevation_cancel_msg("Permission denied", Some(1)));
     }
 }
