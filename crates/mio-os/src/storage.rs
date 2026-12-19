@@ -15,7 +15,10 @@ pub struct DataDirInfo {
 
 fn is_dev_or_test_exe_dir(dir: &Path) -> bool {
     let norm = dir.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
-    norm.contains("\\target\\") || norm.contains("\\.nsh\\") || norm.ends_with("\\deps")
+    norm.contains("\\target\\")
+        || norm.contains("\\.nsh\\")
+        || norm.ends_with("\\deps")
+        || norm.contains(".app\\contents\\macos")
 }
 
 fn is_dir_writable(dir: &Path) -> bool {

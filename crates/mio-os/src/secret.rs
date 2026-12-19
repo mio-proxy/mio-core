@@ -1,3 +1,4 @@
+#[cfg(target_os = "windows")]
 use base64::Engine;
 
 const DPAPI_PREFIX: &str = "dpapi:";

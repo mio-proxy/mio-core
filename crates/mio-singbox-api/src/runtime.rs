@@ -548,9 +548,15 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
         .map_err(|e| format!("Failed writing runtime-config.json: {e}"))?;
 
     let (child_opt, job_handle, pid, stdout, stderr) = if use_helper {
-        let result_file = data_dir
-            .join("cache")
-            .join("windows-elevated-helper-start-result.json");
+        let result_file_path = if cfg!(target_os = "windows") {
+            data_dir
+                .join("cache")
+                .join("windows-elevated-helper-start-result.json")
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            String::new()
+        };
         let resp = helper::start_kernel(
             "miobox",
             &req.data_dir,
@@ -559,7 +565,7 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
                 binary_path: bin_path.to_string_lossy().into_owned(),
                 config_path: runtime_cfg.to_string_lossy().into_owned(),
                 working_directory: data_dir.to_string_lossy().into_owned(),
-                result_file_path: result_file.to_string_lossy().into_owned(),
+                result_file_path,
             },
         )?;
         (None, None, resp.pid.unwrap_or(0), None, None)

@@ -1,6 +1,9 @@
+#[cfg(target_os = "windows")]
 use crate::privilege;
+#[cfg(target_os = "windows")]
 use crate::process::cmd_no_window;
 use serde::Serialize;
+#[cfg(target_os = "windows")]
 use std::path::Path;
 
 #[derive(Debug, Clone, Serialize)]
@@ -84,11 +87,6 @@ fn enumerate_appcontainer_sids() -> Vec<String> {
     }
     unsafe { RegCloseKey(hkey) };
     sids
-}
-
-#[cfg(not(target_os = "windows"))]
-fn enumerate_appcontainer_sids() -> Vec<String> {
-    Vec::new()
 }
 
 pub fn get_status() -> UwpLoopbackStatus {

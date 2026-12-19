@@ -18,7 +18,6 @@ const HELPER_EXE_NAME: &str = "mio-helper";
 const HELPER_ARG: &str = "--mio-elevated-helper";
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 const REQUIRE_ROOT_ARG: &str = "--require-root";
-#[cfg(any(target_os = "windows", test))]
 const REQUEST_FILE_ARG: &str = "--request-file";
 const TOKEN_HEADER: &str = "X-Mio-Helper-Token";
 const TASK_NAME_PREFIX: &str = "MioProxy-ElevatedHelper";
@@ -174,7 +173,7 @@ pub fn build_linux_helper_grant_shell(src: &Path, dst: &Path) -> String {
     let q_src = shell_single_quote(&src.to_string_lossy());
     let q_dst = shell_single_quote(&dst.to_string_lossy());
     format!(
-        "group=$(id -g \"${{PKEXEC_UID:-$SUDO_UID}}\") && mkdir -p {q_dir} && [ -f {q_src} ] && [ ! -L {q_src} ] && rm -f {q_dst} && cp -f {q_src} {q_dst} && chown -h \"root:$group\" {q_dst} && chmod 4750 {q_dst}"
+        "group=$(id -g \"${{PKEXEC_UID:-${{SUDO_UID:-$(id -u)}}}}\") && mkdir -p {q_dir} && [ -f {q_src} ] && [ ! -L {q_src} ] && rm -f {q_dst} && cp -f {q_src} {q_dst} && chown -h \"root:$group\" {q_dst} && chmod 4750 {q_dst}"
     )
 }
 
@@ -274,7 +273,6 @@ pub fn current_user_sid_string() -> Option<String> {
     None
 }
 
-#[cfg(any(target_os = "windows", test))]
 fn escape_xml(input: &str) -> String {
     input
         .replace('&', "&amp;")
@@ -284,7 +282,6 @@ fn escape_xml(input: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-#[cfg(any(target_os = "windows", test))]
 fn unescape_xml(input: &str) -> String {
     input
         .replace("&quot;", "\"")
@@ -294,7 +291,6 @@ fn unescape_xml(input: &str) -> String {
         .replace("&amp;", "&")
 }
 
-#[cfg(any(target_os = "windows", test))]
 fn extract_xml_tag(xml: &str, tag: &str) -> Option<String> {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
@@ -303,7 +299,6 @@ fn extract_xml_tag(xml: &str, tag: &str) -> Option<String> {
     Some(unescape_xml(xml[start..end].trim()))
 }
 
-#[cfg(any(target_os = "windows", test))]
 fn normalize_path_cmp(path: &Path) -> String {
     let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let s = abs.to_string_lossy();
@@ -751,6 +746,15 @@ pub fn ensure_task_registered(app_slug: &str, data_dir: &str) -> TaskRegistratio
             };
         }
         let dst = authorized_unix_helper_path(data_dir);
+        if let Some(parent) = dst.parent()
+            && let Err(e) = std::fs::create_dir_all(parent)
+        {
+            return TaskRegistrationResult {
+                success: false,
+                cancelled: false,
+                error: Some(format!("Failed creating helper directory: {e}")),
+            };
+        }
         let shell = build_macos_helper_grant_shell(&src, &dst);
         let res = run_unix_elevated_shell(&shell, MACOS_HELPER_PROMPT);
         if !res.success {
@@ -779,6 +783,15 @@ pub fn ensure_task_registered(app_slug: &str, data_dir: &str) -> TaskRegistratio
             };
         };
         let dst = authorized_unix_helper_path(data_dir);
+        if let Some(parent) = dst.parent()
+            && let Err(e) = std::fs::create_dir_all(parent)
+        {
+            return TaskRegistrationResult {
+                success: false,
+                cancelled: false,
+                error: Some(format!("Failed creating helper directory: {e}")),
+            };
+        }
         let shell = build_linux_helper_grant_shell(&src, &dst);
         let res = run_unix_elevated_shell(&shell, "");
         if !res.success {
@@ -1146,6 +1159,9 @@ pub fn ensure_helper_running(app_slug: &str, data_dir: &str) -> Result<(u16, Str
                     if let Ok(mut guard) = global_session().lock() {
                         *guard = Some(session.clone());
                     }
+                    std::thread::spawn(move || {
+                        let _ = child.wait();
+                    });
                     return Ok((session.port, session.token));
                 }
                 let _ = child.kill();
