@@ -10,6 +10,7 @@ import {
   TABULAR_NUMS_STYLE,
   isDark,
 } from "../components/AppleUI";
+import { BackupSyncSection } from "../components/BackupSyncSection";
 import {
   CopyIcon,
   DownloadIcon,
@@ -18,7 +19,6 @@ import {
   RefreshCwIcon,
   ShieldIcon,
   TrashIcon,
-  UploadIcon,
 } from "../components/Icons";
 import { DOWNLOAD_MIRROR_OPTIONS, getKernelBinaryPlaceholder, supportsNativeBackdrop } from "../config";
 import { formatBytes, formatSpeed } from "../format";
@@ -41,11 +41,9 @@ import {
   dataDirInfo,
   downloadAppUpdateAction,
   exemptAllUwpLoopbackAction,
-  exportBackupToClipboardOrFile,
   getAppAssets,
   getAppBrand,
   getAppDataRootPath,
-  importBackupFromPicker,
   installAppUpdateNowAction,
   installAppUpdateOnQuitAction,
   installCustomKernelPath,
@@ -1029,20 +1027,6 @@ export function SettingsPage() {
                   />
                   <AppleButton
                     size="sm"
-                    variant="secondary"
-                    label={t("dataExport")}
-                    icon={<UploadIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
-                    onPress={() => void exportBackupToClipboardOrFile()}
-                  />
-                  <AppleButton
-                    size="sm"
-                    variant="secondary"
-                    label={t("dataImport")}
-                    icon={<DownloadIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
-                    onPress={() => void importBackupFromPicker()}
-                  />
-                  <AppleButton
-                    size="sm"
                     variant="destructive"
                     label={t("dataReset")}
                     icon={<TrashIcon size={12} color="#FF3B30" />}
@@ -1051,6 +1035,8 @@ export function SettingsPage() {
                 </View>
               </View>
             </AppleCard>
+
+            <BackupSyncSection />
 
             <AppleCard title={t("settingsSectionAbout")}>
               <View class="flex-row items-center justify-between gap-3">

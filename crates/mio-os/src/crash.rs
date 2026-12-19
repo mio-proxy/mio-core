@@ -122,9 +122,7 @@ pub fn set_crash_log_data_dir(data_dir: &str) {
 }
 
 pub fn current_gui_crash_log_path() -> PathBuf {
-    effective_data_dir_nonblocking()
-        .join("logs")
-        .join("gui-crash.log")
+    crate::storage::local_logs_dir(&effective_data_dir_nonblocking()).join("gui-crash.log")
 }
 
 /// Formats current UTC timestamp as `YYYY-MM-DDTHH:MM:SS.mmmZ`.
@@ -478,8 +476,7 @@ pub fn persist_kernel_crash_log(
     }
 
     let safe_name = kernel_name.trim().to_ascii_lowercase().replace(' ', "-");
-    let log_path = Path::new(trimmed_dir)
-        .join("logs")
+    let log_path = crate::storage::local_logs_dir(Path::new(trimmed_dir))
         .join(format!("{safe_name}-crash.log"));
 
     let ts = utc_timestamp_iso8601();

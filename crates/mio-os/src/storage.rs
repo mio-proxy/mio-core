@@ -3,6 +3,30 @@ use std::path::{Path, PathBuf};
 
 pub const PORTABLE_MARKER_FILE: &str = ".mio_portable_data";
 
+pub fn local_dir(root: &Path) -> PathBuf {
+    root.join("local")
+}
+
+pub fn local_bin_dir(root: &Path) -> PathBuf {
+    local_dir(root).join("bin")
+}
+
+pub fn local_runtime_dir(root: &Path) -> PathBuf {
+    local_dir(root).join("runtime")
+}
+
+pub fn local_cache_dir(root: &Path) -> PathBuf {
+    local_dir(root).join("cache")
+}
+
+pub fn local_logs_dir(root: &Path) -> PathBuf {
+    local_dir(root).join("logs")
+}
+
+pub fn local_helper_dir(root: &Path) -> PathBuf {
+    local_dir(root).join("helper")
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DataDirInfo {
@@ -111,17 +135,31 @@ pub fn migrate_user_data(src_root: &Path, dst_root: &Path) -> Result<(), String>
     }
     std::fs::create_dir_all(dst_root)
         .map_err(|e| format!("Failed creating '{}': {e}", dst_root.display()))?;
-    for sub in ["bin", "profiles"] {
-        let src_sub = src_root.join(sub);
-        if src_sub.is_dir() {
-            copy_dir_recursive(&src_sub, &dst_root.join(sub))?;
-        }
+    let src_profiles = src_root.join("profiles");
+    if src_profiles.is_dir() {
+        copy_dir_recursive(&src_profiles, &dst_root.join("profiles"))?;
     }
-    for file in ["preferences.json", "locals.json", "profiles.json"] {
+    for file in ["preferences.json", "profiles.json"] {
         let src_file = src_root.join(file);
         if src_file.is_file() {
             std::fs::copy(&src_file, dst_root.join(file))
                 .map_err(|e| format!("Failed copying '{file}': {e}"))?;
+        }
+    }
+
+    let src_local = local_dir(src_root);
+    let dst_local = local_dir(dst_root);
+    let src_bin = local_bin_dir(src_root);
+    if src_bin.is_dir() {
+        copy_dir_recursive(&src_bin, &local_bin_dir(dst_root))?;
+    }
+    for file in ["locals.json", "cloud_sync.json"] {
+        let src_file = src_local.join(file);
+        if src_file.is_file() {
+            std::fs::create_dir_all(&dst_local)
+                .map_err(|e| format!("Failed creating '{}': {e}", dst_local.display()))?;
+            std::fs::copy(&src_file, dst_local.join(file))
+                .map_err(|e| format!("Failed copying 'local/{file}': {e}"))?;
         }
     }
     Ok(())
@@ -214,7 +252,7 @@ pub fn clear_app_logs_files(data_dir: &str) -> Result<u32, String> {
             }
         }
     }
-    let logs_dir = root.join("logs");
+    let logs_dir = local_logs_dir(root);
     if logs_dir.is_dir() {
         if let Ok(entries) = std::fs::read_dir(&logs_dir) {
             for entry in entries.flatten() {
@@ -248,33 +286,38 @@ mod tests {
         let src = root.join("src_data");
         let dst = root.join("dst_data");
         ensure_data_dir(&src.join("profiles").to_string_lossy()).unwrap();
-        ensure_data_dir(&src.join("bin").to_string_lossy()).unwrap();
-        ensure_data_dir(&src.join("logs").to_string_lossy()).unwrap();
+        ensure_data_dir(&local_bin_dir(&src).to_string_lossy()).unwrap();
+        ensure_data_dir(&local_logs_dir(&src).to_string_lossy()).unwrap();
 
         write_data_file(&src.join("preferences.json").to_string_lossy(), "{}").unwrap();
-        write_data_file(&src.join("locals.json").to_string_lossy(), "{\"theme\":\"dark\"}").unwrap();
+        write_data_file(&local_dir(&src).join("locals.json").to_string_lossy(), "{\"theme\":\"dark\"}").unwrap();
+        write_data_file(&local_dir(&src).join("cloud_sync.json").to_string_lossy(), "{\"activeProvider\":1}").unwrap();
         write_data_file(&src.join("profiles.json").to_string_lossy(), "[]").unwrap();
         write_data_file(&src.join("profiles/a.json").to_string_lossy(), "{\"ok\":true}").unwrap();
-        write_data_file(&src.join("bin/tool.bin").to_string_lossy(), "bin").unwrap();
+        write_data_file(&local_bin_dir(&src).join("tool.bin").to_string_lossy(), "bin").unwrap();
         write_data_file(&src.join("crash-2026.log").to_string_lossy(), "err").unwrap();
-        write_data_file(&src.join("logs/app.log").to_string_lossy(), "log").unwrap();
+        write_data_file(&local_logs_dir(&src).join("app.log").to_string_lossy(), "log").unwrap();
 
         migrate_user_data(&src, &dst).unwrap();
         assert_eq!(
             read_data_file(&dst.join("profiles/a.json").to_string_lossy()).unwrap(),
             Some("{\"ok\":true}".to_string())
         );
-        assert!(dst.join("bin/tool.bin").is_file());
+        assert!(local_bin_dir(&dst).join("tool.bin").is_file());
         assert_eq!(
-            read_data_file(&dst.join("locals.json").to_string_lossy()).unwrap(),
+            read_data_file(&local_dir(&dst).join("locals.json").to_string_lossy()).unwrap(),
             Some("{\"theme\":\"dark\"}".to_string())
+        );
+        assert_eq!(
+            read_data_file(&local_dir(&dst).join("cloud_sync.json").to_string_lossy()).unwrap(),
+            Some("{\"activeProvider\":1}".to_string())
         );
         assert!(!dst.join("crash-2026.log").exists());
 
         let cleared = clear_app_logs_files(&src.to_string_lossy()).unwrap();
         assert_eq!(cleared, 2);
         assert!(!src.join("crash-2026.log").exists());
-        assert!(!src.join("logs/app.log").exists());
+        assert!(!local_logs_dir(&src).join("app.log").exists());
 
         assert!(remove_data_file(&dst.join("preferences.json").to_string_lossy()).unwrap());
         assert!(!remove_data_file(&dst.join("preferences.json").to_string_lossy()).unwrap());

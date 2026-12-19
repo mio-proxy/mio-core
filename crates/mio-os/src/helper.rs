@@ -142,7 +142,7 @@ pub fn is_helper_available() -> bool {
 }
 
 pub fn authorized_unix_helper_path(data_dir: &str) -> PathBuf {
-    Path::new(data_dir).join("helper").join("mio-helper")
+    crate::storage::local_helper_dir(Path::new(data_dir)).join("mio-helper")
 }
 
 pub fn is_unix_suid_mode_authorized(uid: u32, mode: u32, is_symlink: bool) -> bool {
@@ -194,12 +194,12 @@ pub fn is_elevation_cancel_msg(msg: &str, exit_code: Option<i32>) -> bool {
 }
 
 pub fn request_file_path(data_dir: &str) -> PathBuf {
-    Path::new(data_dir).join("cache").join(TASK_REQUEST_FILE_NAME)
+    crate::storage::local_cache_dir(Path::new(data_dir)).join(TASK_REQUEST_FILE_NAME)
 }
 
 #[cfg(target_os = "windows")]
 fn task_definition_path(data_dir: &str) -> PathBuf {
-    Path::new(data_dir).join("cache").join(TASK_DEFINITION_FILE_NAME)
+    crate::storage::local_cache_dir(Path::new(data_dir)).join(TASK_DEFINITION_FILE_NAME)
 }
 
 pub fn task_name_for_current_user(app_slug: &str) -> String {

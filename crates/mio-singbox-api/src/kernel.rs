@@ -157,7 +157,7 @@ pub fn binary_filename() -> &'static str {
 }
 
 pub fn managed_binary_path(data_dir: &str) -> PathBuf {
-    Path::new(data_dir).join("bin").join(binary_filename())
+    mio_os::storage::local_bin_dir(Path::new(data_dir)).join(binary_filename())
 }
 
 pub fn parse_version_text(stdout: &str) -> String {
@@ -208,7 +208,7 @@ fn kernel_info_from_bin(bin_path: &Path, source: &str, version: String) -> Kerne
 }
 
 pub fn detect_kernel(data_dir: &str) -> KernelInfo {
-    let bin_dir = Path::new(data_dir).join("bin");
+    let bin_dir = mio_os::storage::local_bin_dir(Path::new(data_dir));
     let _ = promote_builtin_kernel_if_needed(&bin_dir, binary_filename());
 
     let managed = managed_binary_path(data_dir);
@@ -238,15 +238,15 @@ pub fn detect_kernel(data_dir: &str) -> KernelInfo {
 }
 
 pub fn check_config(bin_path: &str, data_dir: &str, config_json: &str) -> ConfigCheckResult {
-    let data_root = Path::new(data_dir);
-    if let Err(e) = std::fs::create_dir_all(data_root) {
+    let runtime_dir = mio_os::storage::local_runtime_dir(Path::new(data_dir));
+    if let Err(e) = std::fs::create_dir_all(&runtime_dir) {
         return ConfigCheckResult {
             ok: false,
-            message: format!("Failed creating data directory: {e}"),
+            message: format!("Failed creating runtime directory: {e}"),
         };
     }
 
-    let temp_file = data_root.join(format!("validate-{}.json", std::process::id()));
+    let temp_file = runtime_dir.join(format!("validate-{}.json", std::process::id()));
     if let Err(e) = std::fs::write(&temp_file, config_json) {
         return ConfigCheckResult {
             ok: false,
@@ -257,6 +257,7 @@ pub fn check_config(bin_path: &str, data_dir: &str, config_json: &str) -> Config
     let res = cmd_no_window(Path::new(bin_path))
         .args(["check", "-c"])
         .arg(&temp_file)
+        .current_dir(&runtime_dir)
         .output();
 
     let _ = std::fs::remove_file(&temp_file);
@@ -314,7 +315,7 @@ fn install_bytes_staged(
     source_file: Option<&Path>,
     update_progress: bool,
 ) -> Result<KernelInfo, String> {
-    let bin_dir = Path::new(data_dir).join("bin");
+    let bin_dir = mio_os::storage::local_bin_dir(Path::new(data_dir));
     let target_bin = binary_filename();
     let staging = create_staging_dir(&bin_dir)?;
 
@@ -442,7 +443,7 @@ pub fn install_custom_kernel_staged(
 }
 
 pub fn uninstall_kernel(data_dir: &str) -> Result<KernelInfo, String> {
-    let bin_dir = Path::new(data_dir).join("bin");
+    let bin_dir = mio_os::storage::local_bin_dir(Path::new(data_dir));
     clear_builtin_kernel_marker(&bin_dir, binary_filename());
     remove_managed_kernel_and_sidecars(&bin_dir, binary_filename())?;
     Ok(detect_kernel(data_dir))
@@ -463,7 +464,7 @@ mod tests {
             "mio-sb-kernel-test-{nanos}-{}",
             std::process::id()
         ));
-        let bin_dir = dir.join("bin");
+        let bin_dir = mio_os::storage::local_bin_dir(&dir);
         std::fs::create_dir_all(&bin_dir).unwrap();
         let existing = managed_binary_path(&dir.to_string_lossy());
         std::fs::write(&existing, b"existing-working-singbox").unwrap();

@@ -1475,9 +1475,9 @@ pub fn promote_builtin_kernel_if_needed(
 
 pub fn clear_kernel_cache_db(data_dir: &Path) -> Result<u32, String> {
     let mut dirs = vec![data_dir.to_path_buf()];
-    let work_dir = data_dir.join("work");
-    if work_dir.is_dir() {
-        dirs.push(work_dir);
+    let runtime_dir = crate::storage::local_runtime_dir(data_dir);
+    if runtime_dir.is_dir() {
+        dirs.push(runtime_dir);
     }
     let mut removed = 0u32;
     for dir in dirs {
@@ -1859,19 +1859,19 @@ mod tests {
     #[test]
     fn clear_kernel_cache_db_removes_db_and_sidecars_only() {
         let dir = test_temp_dir("cache-clean");
-        let work_dir = dir.join("work");
-        std::fs::create_dir_all(&work_dir).unwrap();
+        let runtime_dir = crate::storage::local_runtime_dir(&dir);
+        std::fs::create_dir_all(&runtime_dir).unwrap();
         std::fs::write(dir.join("cache.db"), b"1").unwrap();
-        std::fs::write(dir.join("cache.db-wal"), b"2").unwrap();
-        std::fs::write(work_dir.join("cache.db.lock"), b"3").unwrap();
-        std::fs::write(dir.join("runtime.json"), b"keep").unwrap();
+        std::fs::write(runtime_dir.join("cache.db-wal"), b"2").unwrap();
+        std::fs::write(runtime_dir.join("cache.db.lock"), b"3").unwrap();
+        std::fs::write(runtime_dir.join("runtime.json"), b"keep").unwrap();
 
         let removed = clear_kernel_cache_db(&dir).unwrap();
         assert_eq!(removed, 3);
         assert!(!dir.join("cache.db").exists());
-        assert!(!dir.join("cache.db-wal").exists());
-        assert!(!work_dir.join("cache.db.lock").exists());
-        assert!(dir.join("runtime.json").exists());
+        assert!(!runtime_dir.join("cache.db-wal").exists());
+        assert!(!runtime_dir.join("cache.db.lock").exists());
+        assert!(runtime_dir.join("runtime.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1,15 +1,35 @@
 import type {
   AppBrandConfig,
   AppPreferences,
+  CloudSyncProviderCode,
   CopyShellFormat,
   KernelCacheCleanupPolicy,
   KernelType,
   LocalPreferences,
   LogLevel,
   OutboundGroup,
+  PersistedPreferencesFile,
+  PlatformKey,
+  PlatformPreferences,
   SyncedPreferences,
   WindowBackdropMode,
 } from "./types";
+
+export function normalizePlatformKey(raw?: string | null): PlatformKey {
+  switch ((raw ?? "").trim().toLowerCase()) {
+    case "windows":
+    case "win":
+    case "win32":
+      return "windows";
+    case "macos":
+    case "mac":
+    case "darwin":
+    case "osx":
+      return "macos";
+    default:
+      return "linux";
+  }
+}
 
 export const DOWNLOAD_MIRROR_OPTIONS = [
   { value: "", labelKey: "kernelMirrorDirect" as const },
@@ -106,6 +126,7 @@ export function buildDefaultPreferences(brand: AppBrandConfig): AppPreferences {
     lastApiHost: "",
     lastApiPort: 0,
     lastApiSecretProtected: "",
+    cloudSyncProvider: 0,
   };
 }
 
@@ -125,17 +146,21 @@ export const LOCAL_PREFERENCE_KEYS = [
   "lastApiHost",
   "lastApiPort",
   "lastApiSecretProtected",
+  "cloudSyncProvider",
 ] as const satisfies readonly (keyof LocalPreferences)[];
 
-export const SYNCED_PREFERENCE_KEYS = [
+export const PLATFORM_PREFERENCE_KEYS = [
   "kernelType",
-  "kernelCacheCleanupPolicy",
-  "downloadMirror",
-  "coreLogLevel",
   "mixedPort",
   "allowLan",
   "systemProxyEnabled",
   "tunEnabled",
+] as const satisfies readonly (keyof PlatformPreferences)[];
+
+export const SYNCED_PREFERENCE_KEYS = [
+  "kernelCacheCleanupPolicy",
+  "downloadMirror",
+  "coreLogLevel",
   "outboundMode",
   "autoDisconnectOnSwitch",
   "useProxyForRemoteUpdates",
@@ -164,6 +189,12 @@ export function pickSyncedPreferences(
   return pickFields<AppPreferences, keyof SyncedPreferences>(source, SYNCED_PREFERENCE_KEYS);
 }
 
+export function pickPlatformPreferences(
+  source: Partial<AppPreferences> | null | undefined,
+): Partial<PlatformPreferences> {
+  return pickFields<AppPreferences, keyof PlatformPreferences>(source, PLATFORM_PREFERENCE_KEYS);
+}
+
 export function pickLocalPreferences(
   source: Partial<AppPreferences> | null | undefined,
 ): Partial<LocalPreferences> {
@@ -172,23 +203,70 @@ export function pickLocalPreferences(
 
 export function splitAppPreferences(prefs: AppPreferences): {
   synced: SyncedPreferences;
+  platform: PlatformPreferences;
   local: LocalPreferences;
 } {
   return {
     synced: pickFields(prefs, SYNCED_PREFERENCE_KEYS) as SyncedPreferences,
+    platform: pickFields(prefs, PLATFORM_PREFERENCE_KEYS) as PlatformPreferences,
     local: pickFields(prefs, LOCAL_PREFERENCE_KEYS) as LocalPreferences,
+  };
+}
+
+export function extractOtherPlatformPreferences(
+  persisted: PersistedPreferencesFile | null | undefined,
+  currentPlatform: PlatformKey,
+): Partial<Record<PlatformKey, Partial<PlatformPreferences>>> {
+  const out: Partial<Record<PlatformKey, Partial<PlatformPreferences>>> = {};
+  const rawMap = persisted?.platforms;
+  if (!rawMap || typeof rawMap !== "object") {
+    return out;
+  }
+  for (const [rawKey, bucket] of Object.entries(rawMap)) {
+    const key = normalizePlatformKey(rawKey);
+    if (key === currentPlatform || !bucket || typeof bucket !== "object") {
+      continue;
+    }
+    const cleaned = pickPlatformPreferences(bucket);
+    if (Object.keys(cleaned).length > 0) {
+      out[key] = cleaned;
+    }
+  }
+  return out;
+}
+
+export function serializePersistedPreferences(
+  prefs: AppPreferences,
+  platform: PlatformKey,
+  otherPlatforms: Partial<Record<PlatformKey, Partial<PlatformPreferences>>> = {},
+): PersistedPreferencesFile {
+  const { synced, platform: currentBucket } = splitAppPreferences(prefs);
+  const platforms: Partial<Record<PlatformKey, Partial<PlatformPreferences>>> = {};
+  for (const [rawKey, bucket] of Object.entries(otherPlatforms)) {
+    const key = normalizePlatformKey(rawKey);
+    if (key !== platform && bucket && typeof bucket === "object") {
+      platforms[key] = pickPlatformPreferences(bucket);
+    }
+  }
+  platforms[platform] = currentBucket;
+  return {
+    ...synced,
+    platforms,
   };
 }
 
 export function mergeAppPreferences(
   defaults: AppPreferences,
-  syncedRaw: Partial<SyncedPreferences> | null | undefined,
+  syncedPersisted: PersistedPreferencesFile | null | undefined,
   localRaw: Partial<LocalPreferences> | null | undefined,
   brand: AppBrandConfig,
+  currentPlatform: PlatformKey = "windows",
 ): AppPreferences {
+  const platformBucket = syncedPersisted?.platforms?.[currentPlatform];
   const merged: AppPreferences = {
     ...defaults,
-    ...pickSyncedPreferences(syncedRaw),
+    ...pickSyncedPreferences(syncedPersisted),
+    ...pickPlatformPreferences(platformBucket),
     ...pickLocalPreferences(localRaw),
   };
 
@@ -209,6 +287,7 @@ export function mergeAppPreferences(
     typeof merged.editorFontSize === "number" && Number.isFinite(merged.editorFontSize)
       ? Math.max(10, Math.min(24, Math.round(merged.editorFontSize)))
       : defaults.editorFontSize;
+  const cloudSyncProvider: CloudSyncProviderCode = merged.cloudSyncProvider === 1 ? 1 : 0;
 
   return {
     ...merged,
@@ -216,6 +295,7 @@ export function mergeAppPreferences(
     kernelType,
     downloadMirror,
     editorFontSize,
+    cloudSyncProvider,
   };
 }
 

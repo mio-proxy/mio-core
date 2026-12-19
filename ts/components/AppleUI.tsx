@@ -228,12 +228,12 @@ export function AppleSwitch(props: {
   );
 }
 
-export interface SegmentedOption<T extends string> {
+export interface SegmentedOption<T extends string | number> {
   value: T;
   label: string;
 }
 
-export function AppleSegmented<T extends string>(props: {
+export function AppleSegmented<T extends string | number>(props: {
   options: SegmentedOption<T>[];
   value: T;
   onChange: (value: T) => void;

@@ -26,6 +26,14 @@ export type ProxyScope = "local" | "lan";
 export type ConnectionFilter = "all" | "active" | "closed";
 export type ProfileType = "local" | "remote";
 export type ConfigFormat = "json" | "yaml";
+export type PlatformKey = "windows" | "macos" | "linux";
+
+export type CloudSyncProviderCode = 0 | 1;
+
+export const CloudSyncProvider = {
+  WebDav: 0,
+  S3: 1,
+} as const satisfies Record<string, CloudSyncProviderCode>;
 
 export interface LocalPreferences {
   language: LanguageCode;
@@ -43,24 +51,32 @@ export interface LocalPreferences {
   lastApiHost: string;
   lastApiPort: number;
   lastApiSecretProtected: string;
+  cloudSyncProvider: CloudSyncProviderCode;
 }
 
-export interface SyncedPreferences {
+export interface PlatformPreferences {
   kernelType: KernelType;
-  kernelCacheCleanupPolicy: KernelCacheCleanupPolicy;
-  downloadMirror: string;
-  coreLogLevel: LogLevel;
   mixedPort: number;
   allowLan: boolean;
   systemProxyEnabled: boolean;
   tunEnabled: boolean;
+}
+
+export interface SyncedPreferences {
+  kernelCacheCleanupPolicy: KernelCacheCleanupPolicy;
+  downloadMirror: string;
+  coreLogLevel: LogLevel;
   outboundMode: OutboundMode;
   autoDisconnectOnSwitch: boolean;
   useProxyForRemoteUpdates: boolean;
   subscriptionUserAgent: string;
 }
 
-export interface AppPreferences extends SyncedPreferences, LocalPreferences {}
+export interface PersistedPreferencesFile extends Partial<SyncedPreferences> {
+  platforms?: Partial<Record<PlatformKey, Partial<PlatformPreferences>>>;
+}
+
+export interface AppPreferences extends SyncedPreferences, PlatformPreferences, LocalPreferences {}
 
 export interface ProfileRuntimeOverrides {
   mixedPort: number;
@@ -190,11 +206,84 @@ export interface InboundOutboundSummary {
   outboundCount: number;
 }
 
-export interface BackupPayload {
-  version: number;
-  exportedAt: string;
-  preferences: SyncedPreferences;
-  profiles: Array<ProfileItem & { content: string }>;
+export interface BackupSummary {
+  bytes: number;
+  createdAt: string;
+  profileCount: number;
+  savedPath: string | null;
+}
+
+export interface BackupPreview {
+  source: string;
+  appSlug: string;
+  appVersion: string;
+  createdAt: string;
+  deviceName: string;
+  profileCount: number;
+  bytes: number;
+}
+
+export interface BackupRestoreReport {
+  profileCount: number;
+  appVersion: string;
+}
+
+export interface WebDavPublicConfig {
+  serverUrl: string;
+  remoteDir: string;
+  username: string;
+  hasPassword: boolean;
+  lastSyncedAtMs: number;
+  lastRemoteBytes: number | null;
+}
+
+export interface S3PublicConfig {
+  endpoint: string;
+  region: string;
+  bucket: string;
+  prefix: string;
+  accessKeyId: string;
+  hasSecretKey: boolean;
+  pathStyle: boolean;
+  lastSyncedAtMs: number;
+  lastRemoteBytes: number | null;
+}
+
+export interface CloudSyncPublicConfig {
+  activeProvider: CloudSyncProviderCode;
+  webdav: WebDavPublicConfig;
+  s3: S3PublicConfig;
+}
+
+export interface SaveCloudSyncInput {
+  activeProvider: CloudSyncProviderCode;
+  webdavServerUrl: string;
+  webdavRemoteDir: string;
+  webdavUsername: string;
+  webdavPassword: string;
+  s3Endpoint: string;
+  s3Region: string;
+  s3Bucket: string;
+  s3Prefix: string;
+  s3AccessKeyId: string;
+  s3SecretAccessKey: string;
+  s3PathStyle: boolean;
+}
+
+export interface CloudTestReport {
+  ok: boolean;
+  provider: CloudSyncProviderCode;
+  remoteExists: boolean;
+  remoteBytes: number | null;
+  targetUrl: string;
+  message: string;
+}
+
+export interface CloudUploadReport {
+  provider: CloudSyncProviderCode;
+  remoteUrl: string;
+  summary: BackupSummary;
+  syncedAtMs: number;
 }
 
 export interface PrivilegeStatus {
@@ -444,4 +533,20 @@ export interface ProxyCoreAdapter {
 
   wasLaunchedHidden?(): boolean;
   applyLaunchAtLogin?(enabled: boolean, startHidden: boolean): Promise<void>;
+
+  pickSaveBackupPath?(): Promise<string | null>;
+  loadCloudSyncConfig?(dataDir: string): Promise<CloudSyncPublicConfig>;
+  saveCloudSyncConfig?(dataDir: string, input: SaveCloudSyncInput): Promise<CloudSyncPublicConfig>;
+  exportLocalBackup?(dataDir: string, appVersion: string, destPath: string): Promise<BackupSummary>;
+  inspectLocalBackup?(zipPath: string): Promise<BackupPreview>;
+  restoreLocalBackup?(dataDir: string, zipPath: string): Promise<BackupRestoreReport>;
+  testCloudSync?(dataDir: string, input?: SaveCloudSyncInput | null): Promise<CloudTestReport>;
+  uploadCloudSync?(
+    dataDir: string,
+    appVersion: string,
+    input?: SaveCloudSyncInput | null,
+  ): Promise<CloudUploadReport>;
+  inspectCloudSync?(dataDir: string, input?: SaveCloudSyncInput | null): Promise<BackupPreview>;
+  restoreCloudSync?(dataDir: string, input?: SaveCloudSyncInput | null): Promise<BackupRestoreReport>;
+  clearCloudSync?(dataDir: string, input?: SaveCloudSyncInput | null): Promise<void>;
 }

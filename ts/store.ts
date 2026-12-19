@@ -9,24 +9,29 @@ import {
   DEFAULT_PROFILE_UPDATE_INTERVAL_MINUTES,
   DOWNLOAD_MIRROR_OPTIONS,
   LOCAL_PREFERENCE_KEYS,
+  PLATFORM_PREFERENCE_KEYS,
   SYNCED_PREFERENCE_KEYS,
   buildDefaultPreferences,
   buildProxyShellCommand,
   collectUniqueLeafTargets,
+  extractOtherPlatformPreferences,
   getKernelDisplayName,
   mergeAppPreferences,
+  normalizePlatformKey,
   pickDefaultGlobalExit,
-  pickSyncedPreferences,
   recalculateEffectiveDelays,
+  serializePersistedPreferences,
   shouldClearKernelCache,
   shouldRefreshRemoteProfile,
   splitAppPreferences,
 } from "./config";
 import { DEFAULT_CONNECTIVITY_TARGETS, probeAllTargets } from "./connectivity";
+import { formatBytes } from "./format";
 import { translate, type TranslationKey } from "./i18n";
 import {
   checkAppUpdateWithMirrors,
   downloadAppUpdate,
+  getAppShellMetadata,
   installAppUpdateAndRestart,
   installAppUpdateOnQuit,
   type AppUpdate,
@@ -36,7 +41,12 @@ import {
 import type {
   AppBrandConfig,
   AppPreferences,
-  BackupPayload,
+  BackupPreview,
+  BackupRestoreReport,
+  BackupSummary,
+  CloudSyncPublicConfig,
+  CloudTestReport,
+  CloudUploadReport,
   ConnectionItem,
   ConnectivityResult,
   CopyShellFormat,
@@ -47,18 +57,23 @@ import type {
   KernelInfo,
   KernelLatestCheckResult,
   KernelType,
+  LocalPreferences,
   LogEntry,
   LogLevel,
   LogSource,
   NavTab,
   OutboundGroup,
   OutboundMode,
+  PersistedPreferencesFile,
+  PlatformKey,
+  PlatformPreferences,
   PreparedRuntime,
   PrivilegeStatus,
   ProfileItem,
   ProfileRuntimeOverrides,
   ProfileType,
   ProxyCoreAdapter,
+  SaveCloudSyncInput,
   ServiceStatus,
   SettingsCategory,
   TerminalShell,
@@ -147,9 +162,13 @@ function requireAdapter(): ProxyCoreAdapter {
 export interface AppPaths {
   root: string;
   profilesDir: string;
+  localDir: string;
   binDir: string;
+  runtimeDir: string;
+  cacheDir: string;
   preferencesFile: string;
   localsFile: string;
+  cloudSyncFile: string;
   profilesIndexFile: string;
 }
 
@@ -187,12 +206,17 @@ export function getAppPaths(): AppPaths {
       root = defaultRoot;
     }
   }
+  const localDir = path.join(root, "local");
   return {
     root,
     profilesDir: path.join(root, "profiles"),
-    binDir: path.join(root, "bin"),
+    localDir,
+    binDir: path.join(localDir, "bin"),
+    runtimeDir: path.join(localDir, "runtime"),
+    cacheDir: path.join(localDir, "cache"),
     preferencesFile: path.join(root, "preferences.json"),
-    localsFile: path.join(root, "locals.json"),
+    localsFile: path.join(localDir, "locals.json"),
+    cloudSyncFile: path.join(localDir, "cloud_sync.json"),
     profilesIndexFile: path.join(root, "profiles.json"),
   };
 }
@@ -234,7 +258,10 @@ export async function ensureAppDirs(): Promise<AppPaths> {
   try {
     await ensureDir(p.root);
     await ensureDir(p.profilesDir);
+    await ensureDir(p.localDir);
     await ensureDir(p.binDir);
+    await ensureDir(p.runtimeDir);
+    await ensureDir(p.cacheDir);
   } catch {
     // Headless test runs may run without filesystem permissions
   }
@@ -266,6 +293,8 @@ export const uwpLoopbackStatus = signal<UwpLoopbackStatus>({
   totalCount: 0,
 });
 export const uwpLoopbackBusy = signal<boolean>(false);
+export const cloudSyncConfig = signal<CloudSyncPublicConfig | null>(null);
+export const backupBusy = signal<boolean>(false);
 
 export const preferences = signal<AppPreferences>(buildDefaultPreferences(DEFAULT_BRAND));
 export const profiles = signal<ProfileItem[]>([]);
@@ -640,13 +669,52 @@ export function onWindowVisibilityChanged(visible: boolean): void {
   }
 }
 
+let otherPlatformPreferences: Partial<Record<PlatformKey, Partial<PlatformPreferences>>> = {};
+
+function currentPlatformKey(): PlatformKey {
+  return normalizePlatformKey(process.platform);
+}
+
+async function readPersistedPreferenceFiles(
+  paths: AppPaths,
+  defaults: AppPreferences,
+): Promise<{
+  syncedMissing: boolean;
+  localMissing: boolean;
+}> {
+  let syncedLoaded: PersistedPreferencesFile | null = null;
+  let localLoaded: Partial<LocalPreferences> | null = null;
+  try {
+    const raw = await readTextFile(paths.preferencesFile);
+    if (raw !== null) syncedLoaded = JSON.parse(raw) as PersistedPreferencesFile;
+  } catch {
+    syncedLoaded = null;
+  }
+  try {
+    const raw = await readTextFile(paths.localsFile);
+    if (raw !== null) localLoaded = JSON.parse(raw) as Partial<LocalPreferences>;
+  } catch {
+    localLoaded = null;
+  }
+  const platform = currentPlatformKey();
+  otherPlatformPreferences = extractOtherPlatformPreferences(syncedLoaded, platform);
+  preferences.set(mergeAppPreferences(defaults, syncedLoaded, localLoaded, activeBrand, platform));
+  return { syncedMissing: syncedLoaded === null, localMissing: localLoaded === null };
+}
+
 async function persistPreferences(scope: "all" | "synced" | "local" = "all"): Promise<void> {
   const paths = await ensureAppDirs();
-  const { synced, local } = splitAppPreferences(preferences());
+  const prefs = preferences();
   if (scope === "all" || scope === "synced") {
-    await writeTextFile(paths.preferencesFile, JSON.stringify(synced, null, 2)).catch(() => undefined);
+    const persisted = serializePersistedPreferences(
+      prefs,
+      currentPlatformKey(),
+      otherPlatformPreferences,
+    );
+    await writeTextFile(paths.preferencesFile, JSON.stringify(persisted, null, 2)).catch(() => undefined);
   }
   if (scope === "all" || scope === "local") {
+    const { local } = splitAppPreferences(prefs);
     await writeTextFile(paths.localsFile, JSON.stringify(local, null, 2)).catch(() => undefined);
   }
 }
@@ -713,31 +781,13 @@ export async function initializeApp(): Promise<void> {
     });
   }
 
-  // Load synced preferences (preferences.json) and device-local settings (locals.json)
-  let syncedLoaded: Partial<AppPreferences> | null = null;
-  let localLoaded: Partial<AppPreferences> | null = null;
-  try {
-    const raw = await readTextFile(paths.preferencesFile);
-    if (raw !== null) {
-      syncedLoaded = JSON.parse(raw) as Partial<AppPreferences>;
-    }
-  } catch {
-    syncedLoaded = null;
-  }
-  try {
-    const raw = await readTextFile(paths.localsFile);
-    if (raw !== null) {
-      localLoaded = JSON.parse(raw) as Partial<AppPreferences>;
-    }
-  } catch {
-    localLoaded = null;
-  }
-  preferences.set(mergeAppPreferences(defaults, syncedLoaded, localLoaded, activeBrand));
-  if (syncedLoaded === null || localLoaded === null) {
+  // Load synced preferences (preferences.json, including per-OS bucket) and device-local settings (local/locals.json)
+  const { syncedMissing, localMissing } = await readPersistedPreferenceFiles(paths, defaults);
+  if (syncedMissing || localMissing) {
     await persistPreferences(
-      syncedLoaded === null && localLoaded === null
+      syncedMissing && localMissing
         ? "all"
-        : syncedLoaded === null
+        : syncedMissing
           ? "synced"
           : "local",
     );
@@ -807,6 +857,7 @@ export async function initializeApp(): Promise<void> {
   await refreshSummaryFromSelectedProfile();
   void refreshPrivilegeStatus();
   void refreshUwpLoopbackStatus();
+  void loadCloudSyncConfigAction();
   startAutoUpdateTimer();
 
   const reattached = await tryReattachExistingCore(paths.root);
@@ -1463,7 +1514,7 @@ export async function updatePreferences(
   }
 
   const localKeySet = new Set<string>(LOCAL_PREFERENCE_KEYS);
-  const syncedKeySet = new Set<string>(SYNCED_PREFERENCE_KEYS);
+  const syncedKeySet = new Set<string>([...SYNCED_PREFERENCE_KEYS, ...PLATFORM_PREFERENCE_KEYS]);
   const patchKeys = Object.keys(patch).filter((k) => patch[k as keyof AppPreferences] !== undefined);
   const hasLocal = patchKeys.some((k) => localKeySet.has(k));
   const hasSynced = patchKeys.some((k) => syncedKeySet.has(k));
@@ -2567,7 +2618,7 @@ export async function installCustomKernelPicked(): Promise<void> {
       totalAttempts: 1,
       cancelled: false,
     });
-    const stagedPath = path.join(paths.root, `staged-${Date.now()}.bin`);
+    const stagedPath = path.join(paths.cacheDir, `staged-${Date.now()}.bin`);
     const chunkSize = 1536 * 1024;
     for (let offset = 0, idx = 0; offset < buf.byteLength; offset += chunkSize, idx++) {
       const end = Math.min(offset + chunkSize, buf.byteLength);
@@ -2909,53 +2960,278 @@ export async function clearKernelCacheAction(): Promise<void> {
   }
 }
 
-export async function exportBackupToClipboardOrFile(): Promise<void> {
-  const list = profiles();
-  const fullProfiles = await Promise.all(
-    list.map(async (p) => ({
-      ...p,
-      content: await readProfileContent(p),
-    })),
-  );
-  const payload: BackupPayload = {
-    version: 1,
-    exportedAt: new Date().toISOString(),
-    preferences: splitAppPreferences(preferences()).synced,
-    profiles: fullProfiles,
-  };
+async function reloadAfterBackupRestore(): Promise<void> {
   const paths = await ensureAppDirs();
-  const exportPath = path.join(paths.root, `${activeBrand.appSlug}-backup-${Date.now()}.json`);
-  const json = JSON.stringify(payload, null, 2);
-  await writeTextFile(exportPath, json);
-  await Clipboard.writeText(json).catch(() => undefined);
-  addToast("success", t("dataExport"), exportPath);
+  const defaults = buildDefaultPreferences(activeBrand);
+  await readPersistedPreferenceFiles(paths, defaults);
+  setColorScheme(preferences().theme);
+
+  try {
+    const raw = await readTextFile(paths.profilesIndexFile);
+    if (raw !== null) {
+      const parsed = JSON.parse(raw) as ProfileItem[];
+      profiles.set(Array.isArray(parsed) ? parsed : []);
+    } else {
+      profiles.set([]);
+    }
+  } catch {
+    profiles.set([]);
+  }
+
+  if (!selectedProfile() && profiles().length > 0) {
+    preferences.update((p) => ({ ...p, selectedProfileId: profiles()[0]?.id ?? null }));
+    await persistPreferences("local");
+  }
+  await refreshSummaryFromSelectedProfile();
 }
 
-export async function importBackupFromPicker(): Promise<void> {
-  const picked = await Picker.pickFiles({ multiple: false });
-  const file = picked[0]?.file;
-  if (!file) return;
+export async function loadCloudSyncConfigAction(): Promise<CloudSyncPublicConfig | null> {
+  if (!activeAdapter?.loadCloudSyncConfig) return null;
   try {
-    const raw = await file.text();
-    const data = JSON.parse(raw) as BackupPayload;
-    if (!data || !Array.isArray(data.profiles)) {
-      throw new Error("Invalid backup format");
-    }
-    for (const p of data.profiles) {
-      await saveProfile({
-        name: p.name,
-        type: p.type,
-        url: p.url,
-        content: p.content,
-      });
-    }
-    if (data.preferences) {
-      const syncedPatch = pickSyncedPreferences(data.preferences);
-      await updatePreferences(syncedPatch);
-    }
-    addToast("success", t("dataImport"), t("actionSuccess"));
+    const paths = await ensureAppDirs();
+    const cfg = await activeAdapter.loadCloudSyncConfig(paths.root);
+    cloudSyncConfig.set(cfg);
+    return cfg;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveCloudSyncConfigAction(
+  input: SaveCloudSyncInput,
+): Promise<CloudSyncPublicConfig | null> {
+  const adapter = requireAdapter();
+  if (!adapter.saveCloudSyncConfig) {
+    addToast("error", t("cloudSyncTitle"), t("backupUnsupportedInEnv"));
+    return null;
+  }
+  backupBusy.set(true);
+  try {
+    const paths = await ensureAppDirs();
+    const cfg = await adapter.saveCloudSyncConfig(paths.root, input);
+    cloudSyncConfig.set(cfg);
+    await updatePreferences({ cloudSyncProvider: input.activeProvider });
+    addToast("success", t("cloudSyncTitle"), t("cloudSaveOk"));
+    return cfg;
   } catch (err) {
-    addToast("error", t("dataImport"), err instanceof Error ? err.message : String(err));
+    addToast("error", t("cloudSyncTitle"), err instanceof Error ? err.message : String(err));
+    return null;
+  } finally {
+    backupBusy.set(false);
+  }
+}
+
+export async function exportLocalBackupAction(): Promise<BackupSummary | null> {
+  const adapter = requireAdapter();
+  if (!adapter.pickSaveBackupPath || !adapter.exportLocalBackup) {
+    addToast("error", t("backupLocalTitle"), t("backupUnsupportedInEnv"));
+    return null;
+  }
+  backupBusy.set(true);
+  try {
+    const destPath = await adapter.pickSaveBackupPath();
+    if (!destPath) return null;
+    const paths = await ensureAppDirs();
+    const summary = await adapter.exportLocalBackup(
+      paths.root,
+      getAppShellMetadata().version,
+      destPath,
+    );
+    addToast("success", t("backupLocalTitle"), t("backupExportOk", { path: summary.savedPath ?? destPath }));
+    return summary;
+  } catch (err) {
+    addToast("error", t("backupLocalTitle"), err instanceof Error ? err.message : String(err));
+    return null;
+  } finally {
+    backupBusy.set(false);
+  }
+}
+
+export async function cleanupStagedBackupFile(stagedPath: string): Promise<void> {
+  if (!stagedPath) return;
+  await removeFile(stagedPath).catch(() => undefined);
+}
+
+export async function pickAndInspectLocalBackupAction(): Promise<{
+  preview: BackupPreview;
+  stagedPath: string;
+} | null> {
+  const adapter = requireAdapter();
+  if (!adapter.inspectLocalBackup) {
+    addToast("error", t("backupLocalTitle"), t("backupUnsupportedInEnv"));
+    return null;
+  }
+  const picked = await Picker.pickFiles({
+    multiple: false,
+    filters: [{ name: "ZIP Backup", extensions: ["zip"] }],
+    maxSize: 64 * 1024 * 1024,
+  });
+  const first = picked[0];
+  if (!first) return null;
+  if (first.status === "tooLarge" || !first.file) {
+    addToast("error", t("backupLocalTitle"), t("backupFileTooLarge"));
+    return null;
+  }
+  backupBusy.set(true);
+  const paths = await ensureAppDirs();
+  const stagedPath = path.join(paths.cacheDir, `import-${Date.now()}.zip`);
+  try {
+    const buf = new Uint8Array(await first.file.arrayBuffer());
+    const chunkSize = 1536 * 1024;
+    for (let offset = 0, idx = 0; offset < buf.byteLength; offset += chunkSize, idx++) {
+      const slice = buf.subarray(offset, Math.min(offset + chunkSize, buf.byteLength));
+      await adapter.writeBinaryChunk(stagedPath, uint8ToBase64(slice), idx > 0);
+    }
+    const preview = await adapter.inspectLocalBackup(stagedPath);
+    return { preview, stagedPath };
+  } catch (err) {
+    await cleanupStagedBackupFile(stagedPath);
+    addToast("error", t("backupLocalTitle"), err instanceof Error ? err.message : String(err));
+    return null;
+  } finally {
+    backupBusy.set(false);
+  }
+}
+
+export async function restoreLocalBackupAction(
+  stagedPath: string,
+): Promise<BackupRestoreReport | null> {
+  const adapter = requireAdapter();
+  if (!adapter.restoreLocalBackup) {
+    await cleanupStagedBackupFile(stagedPath);
+    addToast("error", t("backupLocalTitle"), t("backupUnsupportedInEnv"));
+    return null;
+  }
+  backupBusy.set(true);
+  try {
+    if (serviceStatus() === "running") {
+      await stopService();
+    }
+    const paths = await ensureAppDirs();
+    const report = await adapter.restoreLocalBackup(paths.root, stagedPath);
+    await reloadAfterBackupRestore();
+    addToast("success", t("backupLocalTitle"), t("backupRestoreOk", { count: String(report.profileCount) }));
+    return report;
+  } catch (err) {
+    addToast("error", t("backupLocalTitle"), err instanceof Error ? err.message : String(err));
+    return null;
+  } finally {
+    await cleanupStagedBackupFile(stagedPath);
+    backupBusy.set(false);
+  }
+}
+
+export async function testCloudSyncAction(
+  input: SaveCloudSyncInput,
+): Promise<CloudTestReport | null> {
+  const adapter = requireAdapter();
+  if (!adapter.testCloudSync) {
+    addToast("error", t("cloudSyncTitle"), t("backupUnsupportedInEnv"));
+    return null;
+  }
+  backupBusy.set(true);
+  try {
+    const paths = await ensureAppDirs();
+    const report = await adapter.testCloudSync(paths.root, input);
+    addToast("success", t("cloudSyncTitle"), report.message);
+    return report;
+  } catch (err) {
+    addToast("error", t("cloudSyncTitle"), err instanceof Error ? err.message : String(err));
+    return null;
+  } finally {
+    backupBusy.set(false);
+  }
+}
+
+export async function uploadCloudSyncAction(
+  input: SaveCloudSyncInput,
+): Promise<CloudUploadReport | null> {
+  const adapter = requireAdapter();
+  if (!adapter.uploadCloudSync) {
+    addToast("error", t("cloudSyncTitle"), t("backupUnsupportedInEnv"));
+    return null;
+  }
+  backupBusy.set(true);
+  try {
+    const paths = await ensureAppDirs();
+    const report = await adapter.uploadCloudSync(paths.root, getAppShellMetadata().version, input);
+    await updatePreferences({ cloudSyncProvider: input.activeProvider });
+    await loadCloudSyncConfigAction();
+    addToast("success", t("cloudSyncTitle"), t("cloudUploadOk", { size: formatBytes(report.summary.bytes) }));
+    return report;
+  } catch (err) {
+    addToast("error", t("cloudSyncTitle"), err instanceof Error ? err.message : String(err));
+    return null;
+  } finally {
+    backupBusy.set(false);
+  }
+}
+
+export async function inspectCloudSyncAction(
+  input: SaveCloudSyncInput,
+): Promise<BackupPreview | null> {
+  const adapter = requireAdapter();
+  if (!adapter.inspectCloudSync) {
+    addToast("error", t("cloudSyncTitle"), t("backupUnsupportedInEnv"));
+    return null;
+  }
+  backupBusy.set(true);
+  try {
+    const paths = await ensureAppDirs();
+    return await adapter.inspectCloudSync(paths.root, input);
+  } catch (err) {
+    addToast("error", t("cloudSyncTitle"), err instanceof Error ? err.message : String(err));
+    return null;
+  } finally {
+    backupBusy.set(false);
+  }
+}
+
+export async function restoreCloudSyncAction(
+  input: SaveCloudSyncInput,
+): Promise<BackupRestoreReport | null> {
+  const adapter = requireAdapter();
+  if (!adapter.restoreCloudSync) {
+    addToast("error", t("cloudSyncTitle"), t("backupUnsupportedInEnv"));
+    return null;
+  }
+  backupBusy.set(true);
+  try {
+    if (serviceStatus() === "running") {
+      await stopService();
+    }
+    const paths = await ensureAppDirs();
+    const report = await adapter.restoreCloudSync(paths.root, input);
+    await updatePreferences({ cloudSyncProvider: input.activeProvider });
+    await reloadAfterBackupRestore();
+    addToast("success", t("cloudSyncTitle"), t("backupRestoreOk", { count: String(report.profileCount) }));
+    return report;
+  } catch (err) {
+    addToast("error", t("cloudSyncTitle"), err instanceof Error ? err.message : String(err));
+    return null;
+  } finally {
+    backupBusy.set(false);
+  }
+}
+
+export async function clearCloudSyncAction(input: SaveCloudSyncInput): Promise<boolean> {
+  const adapter = requireAdapter();
+  if (!adapter.clearCloudSync) {
+    addToast("error", t("cloudSyncTitle"), t("backupUnsupportedInEnv"));
+    return false;
+  }
+  backupBusy.set(true);
+  try {
+    const paths = await ensureAppDirs();
+    await adapter.clearCloudSync(paths.root, input);
+    await loadCloudSyncConfigAction();
+    addToast("success", t("cloudSyncTitle"), t("cloudClearOk"));
+    return true;
+  } catch (err) {
+    addToast("error", t("cloudSyncTitle"), err instanceof Error ? err.message : String(err));
+    return false;
+  } finally {
+    backupBusy.set(false);
   }
 }
 
@@ -2967,7 +3243,10 @@ export async function resetAllDataAction(): Promise<void> {
   }
   await removeFile(paths.preferencesFile).catch(() => undefined);
   await removeFile(paths.localsFile).catch(() => undefined);
+  await removeFile(paths.cloudSyncFile).catch(() => undefined);
   await removeFile(paths.profilesIndexFile).catch(() => undefined);
+  otherPlatformPreferences = {};
+  cloudSyncConfig.set(null);
   preferences.set(buildDefaultPreferences(activeBrand));
   profiles.set([]);
   setColorScheme("system");

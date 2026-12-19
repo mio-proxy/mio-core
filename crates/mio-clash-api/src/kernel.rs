@@ -107,7 +107,7 @@ impl ClashKernelKind {
 }
 
 pub fn managed_binary_path(data_dir: &str, kind: ClashKernelKind) -> PathBuf {
-    Path::new(data_dir).join("bin").join(kind.binary_filename())
+    mio_os::storage::local_bin_dir(Path::new(data_dir)).join(kind.binary_filename())
 }
 
 fn concord_version_marker(bin_dir: &Path) -> PathBuf {
@@ -209,7 +209,7 @@ pub fn query_binary_version(bin_path: &Path, kind: ClashKernelKind) -> Option<St
 
 pub fn detect_kernel(data_dir: &str, kernel_type: &str) -> KernelInfo {
     let kind = ClashKernelKind::parse(kernel_type).unwrap_or(ClashKernelKind::Concord);
-    let bin_dir = Path::new(data_dir).join("bin");
+    let bin_dir = mio_os::storage::local_bin_dir(Path::new(data_dir));
     let _ = promote_builtin_kernel_if_needed(&bin_dir, kind.binary_filename());
 
     let managed = managed_binary_path(data_dir, kind);
@@ -272,17 +272,17 @@ pub fn build_check_config_args(
 }
 
 pub fn check_config(bin_path: &str, data_dir: &str, config_yaml: &str) -> ConfigCheckResult {
-    let data_root = Path::new(data_dir);
-    if let Err(e) = std::fs::create_dir_all(data_root) {
+    let runtime_dir = mio_os::storage::local_runtime_dir(Path::new(data_dir));
+    if let Err(e) = std::fs::create_dir_all(&runtime_dir) {
         return ConfigCheckResult {
             ok: false,
-            message: format!("Failed creating data directory: {e}"),
+            message: format!("Failed creating runtime directory: {e}"),
         };
     }
 
     let bin = Path::new(bin_path);
     let kind = ClashKernelKind::from_binary_path(bin);
-    let temp_file = data_root.join(format!("validate-clash-{}.yaml", std::process::id()));
+    let temp_file = runtime_dir.join(format!("validate-clash-{}.yaml", std::process::id()));
     if let Err(e) = std::fs::write(&temp_file, config_yaml) {
         return ConfigCheckResult {
             ok: false,
@@ -290,10 +290,10 @@ pub fn check_config(bin_path: &str, data_dir: &str, config_yaml: &str) -> Config
         };
     }
 
-    let args = build_check_config_args(kind, data_root, &temp_file);
+    let args = build_check_config_args(kind, &runtime_dir, &temp_file);
     let res = cmd_no_window(bin)
         .args(&args)
-        .current_dir(data_root)
+        .current_dir(&runtime_dir)
         .output();
 
     let _ = std::fs::remove_file(&temp_file);
@@ -353,7 +353,7 @@ fn install_bytes_staged(
     installed_version: Option<&str>,
     update_progress: bool,
 ) -> Result<KernelInfo, String> {
-    let bin_dir = Path::new(data_dir).join("bin");
+    let bin_dir = mio_os::storage::local_bin_dir(Path::new(data_dir));
     let canonical = kind.binary_filename();
     let staging = create_staging_dir(&bin_dir)?;
 
@@ -646,7 +646,7 @@ pub fn install_custom_kernel_staged(
 
 pub fn uninstall_kernel(data_dir: &str, kernel_type: &str) -> Result<KernelInfo, String> {
     let kind = ClashKernelKind::parse(kernel_type)?;
-    let bin_dir = Path::new(data_dir).join("bin");
+    let bin_dir = mio_os::storage::local_bin_dir(Path::new(data_dir));
     clear_builtin_kernel_marker(&bin_dir, kind.binary_filename());
     if kind == ClashKernelKind::Concord {
         let _ = std::fs::remove_file(concord_version_marker(&bin_dir));
@@ -733,7 +733,7 @@ mod tests {
             "mio-mh-kernel-test-{nanos}-{}",
             std::process::id()
         ));
-        let bin_dir = dir.join("bin");
+        let bin_dir = mio_os::storage::local_bin_dir(&dir);
         std::fs::create_dir_all(&bin_dir).unwrap();
         let existing = managed_binary_path(&dir.to_string_lossy(), ClashKernelKind::Concord);
         std::fs::write(&existing, b"existing-working-concord").unwrap();

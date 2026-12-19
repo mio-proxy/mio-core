@@ -1,6 +1,7 @@
 //! Shared OS integration, process lifecycle, networking, archive, and privilege utilities for mio-proxy.
 
 pub mod archive;
+pub mod backup;
 pub mod connectivity;
 pub mod crash;
 pub mod helper;

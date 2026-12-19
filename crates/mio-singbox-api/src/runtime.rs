@@ -542,15 +542,15 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
     let _ = stop_core();
 
     let data_dir = Path::new(&req.data_dir);
-    std::fs::create_dir_all(data_dir).map_err(|e| format!("Failed creating data dir: {e}"))?;
-    let runtime_cfg = data_dir.join("runtime-config.json");
+    let runtime_dir = mio_os::storage::local_runtime_dir(data_dir);
+    std::fs::create_dir_all(&runtime_dir).map_err(|e| format!("Failed creating runtime dir: {e}"))?;
+    let runtime_cfg = runtime_dir.join("runtime-config.json");
     std::fs::write(&runtime_cfg, &req.runtime_json)
         .map_err(|e| format!("Failed writing runtime-config.json: {e}"))?;
 
     let (child_opt, job_handle, pid, stdout, stderr) = if use_helper {
         let result_file_path = if cfg!(target_os = "windows") {
-            data_dir
-                .join("cache")
+            mio_os::storage::local_cache_dir(data_dir)
                 .join("windows-elevated-helper-start-result.json")
                 .to_string_lossy()
                 .into_owned()
@@ -564,7 +564,7 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
                 kernel_kind: "sing-box".to_string(),
                 binary_path: bin_path.to_string_lossy().into_owned(),
                 config_path: runtime_cfg.to_string_lossy().into_owned(),
-                working_directory: data_dir.to_string_lossy().into_owned(),
+                working_directory: runtime_dir.to_string_lossy().into_owned(),
                 result_file_path,
             },
         )?;
@@ -573,7 +573,7 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
         let mut cmd = cmd_no_window(bin_path);
         cmd.args(["run", "-c"])
             .arg(&runtime_cfg)
-            .current_dir(data_dir)
+            .current_dir(&runtime_dir)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
