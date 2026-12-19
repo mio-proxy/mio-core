@@ -208,10 +208,41 @@ pub fn query_binary_version(bin_path: &Path, kind: ClashKernelKind) -> Option<St
     }
 }
 
+fn sync_builtin_concord_version_marker(bin_dir: &Path, binary_filename: &str) {
+    let Some(builtin_bin) = mio_os::archive::resolve_builtin_binary_path(binary_filename) else {
+        return;
+    };
+    let mut candidates = Vec::with_capacity(2);
+    if let Some(parent) = builtin_bin.parent() {
+        candidates.push(parent.join(".concord.version"));
+        if let Some(contents_dir) = parent.parent() {
+            candidates.push(contents_dir.join("Resources").join(".concord.version"));
+        }
+    }
+    for cand in candidates {
+        if cand.is_file()
+            && let Ok(ver) = std::fs::read_to_string(&cand)
+        {
+            let trimmed = ver.trim();
+            if !trimmed.is_empty() {
+                let _ = std::fs::write(concord_version_marker(bin_dir), trimmed.as_bytes());
+                return;
+            }
+        }
+    }
+}
+
 pub fn detect_kernel(data_dir: &str, kernel_type: &str) -> KernelInfo {
     let kind = ClashKernelKind::parse(kernel_type).unwrap_or(ClashKernelKind::Concord);
     let bin_dir = mio_os::storage::local_bin_dir(Path::new(data_dir));
-    let _ = promote_builtin_kernel_if_needed(&bin_dir, kind.binary_filename());
+    let promoted = promote_builtin_kernel_if_needed(&bin_dir, kind.binary_filename()).unwrap_or(false);
+    if kind == ClashKernelKind::Concord
+        && (promoted
+            || (is_promoted_builtin_kernel(&bin_dir, kind.binary_filename())
+                && !concord_version_marker(&bin_dir).is_file()))
+    {
+        sync_builtin_concord_version_marker(&bin_dir, kind.binary_filename());
+    }
 
     let managed = managed_binary_path(data_dir, kind);
     if let Some(version) = query_binary_version(&managed, kind) {

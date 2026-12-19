@@ -3,8 +3,7 @@ use crate::privilege;
 #[cfg(target_os = "windows")]
 use crate::process::cmd_no_window;
 use serde::Serialize;
-#[cfg(target_os = "windows")]
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -299,6 +298,103 @@ pub fn clear_all() -> UwpLoopbackActionResult {
             cancelled: false,
             exempt_count: 0,
             message: "UWP Loopback exemption is only supported on Windows.".to_string(),
+        }
+    }
+}
+
+pub fn resolve_enable_loopback_tool() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        candidates.push(exe_dir.join("EnableLoopback.exe"));
+        candidates.push(exe_dir.join("assets").join("windows").join("EnableLoopback.exe"));
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("EnableLoopback.exe"));
+        candidates.push(cwd.join("assets").join("windows").join("EnableLoopback.exe"));
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+pub fn launch_enable_loopback_tool() -> UwpLoopbackActionResult {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Foundation::{ERROR_CANCELLED, GetLastError};
+        use windows_sys::Win32::UI::Shell::{SHELLEXECUTEINFOW, ShellExecuteExW};
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let Some(tool_path) = resolve_enable_loopback_tool() else {
+            return UwpLoopbackActionResult {
+                success: false,
+                cancelled: false,
+                exempt_count: get_status().exempt_count,
+                message: "EnableLoopback.exe was not found in the application directory."
+                    .to_string(),
+            };
+        };
+
+        let verb: Vec<u16> = "runas\0".encode_utf16().collect();
+        let file: Vec<u16> = tool_path
+            .as_os_str()
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let work_dir: Vec<u16> = tool_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .as_os_str()
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+
+        let mut sei = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: 0,
+            lpVerb: verb.as_ptr(),
+            lpFile: file.as_ptr(),
+            lpDirectory: work_dir.as_ptr(),
+            nShow: SW_SHOWNORMAL,
+            ..Default::default()
+        };
+
+        let ok = unsafe { ShellExecuteExW(&mut sei) };
+        let st = get_status();
+        if ok == 0 {
+            let err = unsafe { GetLastError() };
+            return if err == ERROR_CANCELLED {
+                UwpLoopbackActionResult {
+                    success: false,
+                    cancelled: true,
+                    exempt_count: st.exempt_count,
+                    message: "UAC prompt cancelled.".to_string(),
+                }
+            } else {
+                UwpLoopbackActionResult {
+                    success: false,
+                    cancelled: false,
+                    exempt_count: st.exempt_count,
+                    message: format!("Failed launching EnableLoopback.exe (win32={err})"),
+                }
+            };
+        }
+
+        UwpLoopbackActionResult {
+            success: true,
+            cancelled: false,
+            exempt_count: st.exempt_count,
+            message: "EnableLoopback.exe launched.".to_string(),
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        UwpLoopbackActionResult {
+            success: false,
+            cancelled: false,
+            exempt_count: 0,
+            message: "UWP Loopback tool is only supported on Windows.".to_string(),
         }
     }
 }

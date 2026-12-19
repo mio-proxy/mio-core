@@ -522,6 +522,7 @@ export interface ProxyCoreAdapter {
   getUwpLoopbackStatus?(): Promise<UwpLoopbackStatus>;
   exemptAllUwpLoopback?(): Promise<UwpLoopbackActionResult>;
   clearUwpLoopback?(): Promise<UwpLoopbackActionResult>;
+  launchUwpLoopbackTool?(): Promise<UwpLoopbackActionResult>;
 
   getDataDirInfo?(defaultDataDir: string): Promise<DataDirInfo> | DataDirInfo;
   setPortableMode?(enable: boolean, defaultDataDir: string): Promise<DataDirInfo>;

@@ -55,6 +55,7 @@ import {
   kernelDownloadProgress,
   kernelInfo,
   latestKernelCheck,
+  launchUwpLoopbackToolAction,
   openDataDirectory,
   preferences,
   privilegeStatus,
@@ -684,6 +685,14 @@ export function SettingsPage() {
                     </Text>
                   </View>
                   <View class="flex-row items-center gap-2 shrink-0">
+                    <AppleButton
+                      size="sm"
+                      variant="secondary"
+                      disabled={uwpLoopbackBusy()}
+                      label={t("uwpLoopbackOpenTool")}
+                      icon={<ExternalLinkIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                      onPress={() => void launchUwpLoopbackToolAction()}
+                    />
                     <AppleButton
                       size="sm"
                       variant="secondary"

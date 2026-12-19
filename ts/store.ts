@@ -2811,6 +2811,26 @@ export async function clearUwpLoopbackAction(): Promise<void> {
   }
 }
 
+export async function launchUwpLoopbackToolAction(): Promise<void> {
+  const adapter = requireAdapter();
+  if (!adapter.launchUwpLoopbackTool || uwpLoopbackBusy()) return;
+  uwpLoopbackBusy.set(true);
+  try {
+    const res = await adapter.launchUwpLoopbackTool();
+    if (res.cancelled) {
+      addToast("info", t("uwpLoopbackTitle"), t("uwpLoopbackCancelled"));
+    } else if (res.success) {
+      addToast("success", t("uwpLoopbackTitle"), t("uwpLoopbackLaunched"));
+    } else {
+      addToast("error", t("uwpLoopbackTitle"), res.message);
+    }
+  } catch (err) {
+    addToast("error", t("uwpLoopbackTitle"), err instanceof Error ? err.message : String(err));
+  } finally {
+    uwpLoopbackBusy.set(false);
+  }
+}
+
 export async function checkAppUpdate(quiet = false): Promise<void> {
   if (appUpdateStatus() === "checking" || appUpdateStatus() === "downloading") return;
   appUpdateStatus.set("checking");
