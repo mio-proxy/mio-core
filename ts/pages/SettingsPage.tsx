@@ -359,7 +359,12 @@ export function SettingsPage() {
                 if (!p || !p.active) return null;
                 const total = p.totalBytes ?? 0;
                 const hasTotal = p.phase === "downloading" && total > 0;
-                const pct = hasTotal ? Math.min(100, Math.round((p.downloadedBytes / total) * 100)) : 0;
+                const pct =
+                  p.phase === "extracting" || p.phase === "verifying"
+                    ? 100
+                    : hasTotal
+                      ? Math.min(100, Math.max(0, (p.downloadedBytes / total) * 100))
+                      : 0;
                 const phaseText = formatKernelPhaseLabel(p);
                 const metricsText = formatKernelMetricsText(p);
 
@@ -380,7 +385,6 @@ export function SettingsPage() {
                     </View>
                     <AppleProgressBar
                       value={pct}
-                      indeterminate={!hasTotal}
                       accessibilityLabel={phaseText}
                     />
                   </View>
@@ -799,12 +803,14 @@ export function SettingsPage() {
           const effectiveRoot = dirInfo.activeDir || dataRoot;
           const updPct =
             updProg && updProg.total && updProg.total > 0
-              ? Math.min(1, Math.max(0, updProg.received / updProg.total))
-              : undefined;
+              ? Math.min(100, Math.max(0, (updProg.received / updProg.total) * 100))
+              : 0;
           const updProgressText = updProg
             ? updProg.total && updProg.total > 0
               ? `${formatBytes(updProg.received)} / ${formatBytes(updProg.total)} · ${Math.round((updProg.received / updProg.total) * 100)}%`
-              : formatBytes(updProg.received)
+              : updProg.received > 0
+                ? formatBytes(updProg.received)
+                : ""
             : "";
 
           return (
@@ -917,7 +923,7 @@ export function SettingsPage() {
                     </Text>
 
                     {updSt === "downloading" && (
-                      <AppleProgressBar value={updPct} indeterminate={updPct === undefined} />
+                      <AppleProgressBar value={updPct} />
                     )}
 
                     {availUpd && (

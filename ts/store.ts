@@ -2807,9 +2807,16 @@ export async function downloadAppUpdateAction(): Promise<void> {
   appUpdateProgress.set({ received: 0, total: null });
   appUpdateError.set("");
   try {
+    let knownTotal: number | null = null;
     await downloadAppUpdate(
       (progress) => {
-        appUpdateProgress.set(progress);
+        if (typeof progress.total === "number" && progress.total > 0) {
+          knownTotal = progress.total;
+        }
+        appUpdateProgress.set({
+          received: progress.received,
+          total: knownTotal ?? progress.total ?? null,
+        });
       },
       updateAbortController.signal,
     );
