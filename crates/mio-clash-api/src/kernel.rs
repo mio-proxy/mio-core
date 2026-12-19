@@ -32,11 +32,12 @@ impl ClashKernelKind {
     }
 
     pub fn from_binary_path(path: &Path) -> Self {
-        let stem = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .map(|s| s.to_ascii_lowercase())
-            .unwrap_or_default();
+        let raw = path.to_string_lossy();
+        let stem = raw
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
         let stem = stem.strip_suffix(".exe").unwrap_or(&stem);
         match stem {
             "mihomo" | "clash-meta" => Self::Mihomo,

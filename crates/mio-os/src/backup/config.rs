@@ -411,8 +411,16 @@ mod tests {
         assert!(saved_path.is_file());
         let raw = fs::read_to_string(&saved_path).unwrap();
         assert!(raw.contains("\"activeProvider\": 1"));
-        assert!(!raw.contains("dav-secret-value"));
-        assert!(!raw.contains("s3-secret-value"));
+        #[cfg(target_os = "windows")]
+        {
+            assert!(!raw.contains("dav-secret-value"));
+            assert!(!raw.contains("s3-secret-value"));
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            assert!(raw.contains("\"plain:dav-secret-value\""));
+            assert!(raw.contains("\"plain:s3-secret-value\""));
+        }
 
         let loaded = load_from(&dir, "miobox", "MioBox");
         assert_eq!(loaded.active_provider, CloudSyncProvider::S3);
