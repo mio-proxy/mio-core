@@ -299,8 +299,19 @@ fn extract_xml_tag(xml: &str, tag: &str) -> Option<String> {
     Some(unescape_xml(xml[start..end].trim()))
 }
 
+fn absolute_unless_foreign_windows(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    let looks_windows_abs =
+        (raw.len() >= 2 && raw.as_bytes()[1] == b':') || raw.starts_with(r"\\");
+    if cfg!(not(target_os = "windows")) && looks_windows_abs {
+        path.to_path_buf()
+    } else {
+        std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+    }
+}
+
 fn normalize_path_cmp(path: &Path) -> String {
-    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let abs = absolute_unless_foreign_windows(path);
     let s = abs.to_string_lossy();
     let stripped = s.strip_prefix(r"\\?\").unwrap_or(&s);
     stripped.to_ascii_lowercase()
@@ -402,8 +413,7 @@ pub fn xml_matches_registration(xml: &str, helper_exe: &Path, request_file: &Pat
         return false;
     }
 
-    let expected_req = std::path::absolute(request_file)
-        .unwrap_or_else(|_| request_file.to_path_buf());
+    let expected_req = absolute_unless_foreign_windows(request_file);
     let expected_req_str = expected_req.to_string_lossy();
     let expected_req_clean = expected_req_str.strip_prefix(r"\\?\").unwrap_or(&expected_req_str);
     let expected_args = format!("{HELPER_ARG} {REQUEST_FILE_ARG} \"{expected_req_clean}\"");

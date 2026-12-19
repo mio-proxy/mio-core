@@ -8,7 +8,7 @@ pub fn protect_secret(plain: &str) -> Result<String, String> {
     if plain.is_empty() {
         return Ok(String::new());
     }
-    if plain.starts_with(DPAPI_PREFIX) {
+    if plain.starts_with(DPAPI_PREFIX) || plain.starts_with(PLAIN_PREFIX) {
         return Ok(plain.to_string());
     }
 

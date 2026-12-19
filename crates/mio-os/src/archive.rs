@@ -1608,6 +1608,16 @@ mod tests {
         dir
     }
 
+    fn test_sidecar_name() -> &'static str {
+        if cfg!(target_os = "windows") {
+            "libcronet.dll"
+        } else if cfg!(target_os = "macos") {
+            "libcronet.dylib"
+        } else {
+            "libcronet.so"
+        }
+    }
+
     #[test]
     fn extract_to_staging_picks_main_binary_over_cli_companion() {
         use std::io::Write;
@@ -1635,11 +1645,7 @@ mod tests {
     fn extract_to_staging_zip_extracts_binary_and_sidecar() {
         use std::io::Write;
         let dir = test_temp_dir("zip-sidecar");
-        let sidecar_name = if cfg!(target_os = "windows") {
-            "libcronet.dll"
-        } else {
-            "libcronet.so"
-        };
+        let sidecar_name = test_sidecar_name();
         let bin_name = if cfg!(target_os = "windows") {
             "sing-box.exe"
         } else {
@@ -1684,11 +1690,7 @@ mod tests {
         } else {
             "sing-box"
         };
-        let sidecar_name = if cfg!(target_os = "windows") {
-            "libcronet.dll"
-        } else {
-            "libcronet.so"
-        };
+        let sidecar_name = test_sidecar_name();
 
         std::fs::write(bin_dir.join(bin_name), b"old-kernel").unwrap();
         std::fs::write(bin_dir.join(sidecar_name), b"stale-sidecar").unwrap();
@@ -1739,11 +1741,7 @@ mod tests {
     fn remove_managed_kernel_and_sidecars_cleans_both() {
         let dir = test_temp_dir("uninstall");
         let bin_name = "sing-box.exe";
-        let sidecar_name = if cfg!(target_os = "windows") {
-            "libcronet.dll"
-        } else {
-            "libcronet.so"
-        };
+        let sidecar_name = test_sidecar_name();
         std::fs::write(dir.join(bin_name), b"k").unwrap();
         std::fs::write(dir.join(sidecar_name), b"s").unwrap();
         std::fs::write(dir.join("keep.txt"), b"user").unwrap();
@@ -1819,11 +1817,7 @@ mod tests {
         let bundled_dir = root.join("bundled");
         let bin_dir = root.join("bin");
         std::fs::create_dir_all(&bundled_dir).unwrap();
-        let sidecar = if cfg!(target_os = "windows") {
-            "libcronet.dll"
-        } else {
-            "libcronet.so"
-        };
+        let sidecar = test_sidecar_name();
         let src_bin = bundled_dir.join("sing-box.exe");
         std::fs::write(&src_bin, b"builtin-v1").unwrap();
         std::fs::write(bundled_dir.join(sidecar), b"sidecar-v1").unwrap();
