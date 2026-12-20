@@ -514,7 +514,17 @@ export function RotateCcwIcon(props: IconProps) {
 }
 
 export function ZapIcon(props: IconProps) {
-  return <VectorIcon {...props} shapes={[{ kind: "path", d: "M13 2L4 14h7l-1 8 10-12h-7Z" }]} />;
+  const d = "M13.4 2.4L5.8 13h5.6l-.8 8.6L18.2 11h-5.6Z";
+  return (
+    <VectorIcon
+      {...props}
+      strokeWidth={props.strokeWidth ?? 1.1}
+      shapes={[
+        { kind: "path", d, fill: true },
+        { kind: "path", d },
+      ]}
+    />
+  );
 }
 
 export function PlusIcon(props: IconProps) {
@@ -629,9 +639,9 @@ export function UnlinkIcon(props: IconProps) {
     <VectorIcon
       {...props}
       shapes={[
-        { kind: "path", d: "M18.84 12.25l1.72-1.71a5 5 0 0 0-7.07-7.07l-1.72 1.71" },
-        { kind: "path", d: "M5.16 11.75l-1.72 1.71a5 5 0 0 0 7.07 7.07l1.72-1.71" },
-        { kind: "path", d: "M8 2v3M2 8h3M16 19v3M19 16h3" },
+        { kind: "path", d: "M15 7h2a4.5 4.5 0 0 1 0 9h-2" },
+        { kind: "path", d: "M9 16H7a4.5 4.5 0 0 1 0-9h2" },
+        { kind: "path", d: "M4 4l16 16" },
       ]}
     />
   );
