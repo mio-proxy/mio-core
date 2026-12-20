@@ -584,6 +584,59 @@ export function ChevronRightIcon(props: IconProps) {
   return <VectorIcon {...props} shapes={[{ kind: "path", d: "M9 6l6 6-6 6" }]} />;
 }
 
+export function ChevronUpIcon(props: IconProps) {
+  return <VectorIcon {...props} shapes={[{ kind: "path", d: "M18 15l-6-6-6 6" }]} />;
+}
+
+export function ChevronsUpDownIcon(props: IconProps) {
+  return (
+    <VectorIcon
+      {...props}
+      shapes={[
+        { kind: "path", d: "M7 15l5 5 5-5" },
+        { kind: "path", d: "M7 9l5-5 5 5" },
+      ]}
+    />
+  );
+}
+
+export function ChevronsDownUpIcon(props: IconProps) {
+  return (
+    <VectorIcon
+      {...props}
+      shapes={[
+        { kind: "path", d: "M7 20l5-5 5 5" },
+        { kind: "path", d: "M7 4l5 5 5-5" },
+      ]}
+    />
+  );
+}
+
+export function ArrowUpDownIcon(props: IconProps) {
+  return (
+    <VectorIcon
+      {...props}
+      shapes={[
+        { kind: "path", d: "M7 16V4M7 4L3 8M7 4l4 4" },
+        { kind: "path", d: "M17 8v12M17 20l4-4M17 20l-4-4" },
+      ]}
+    />
+  );
+}
+
+export function UnlinkIcon(props: IconProps) {
+  return (
+    <VectorIcon
+      {...props}
+      shapes={[
+        { kind: "path", d: "M18.84 12.25l1.72-1.71a5 5 0 0 0-7.07-7.07l-1.72 1.71" },
+        { kind: "path", d: "M5.16 11.75l-1.72 1.71a5 5 0 0 0 7.07 7.07l1.72-1.71" },
+        { kind: "path", d: "M8 2v3M2 8h3M16 19v3M19 16h3" },
+      ]}
+    />
+  );
+}
+
 export function CheckIcon(props: IconProps) {
   return <VectorIcon {...props} shapes={[{ kind: "path", d: "M20 6L9 17l-5-5" }]} />;
 }

@@ -3,6 +3,7 @@ import { Input } from "nsh/base";
 import {
   AppleButton,
   AppleCard,
+  AppleIconButton,
   AppleSegmented,
   TABULAR_NUMS_STYLE,
   cardSurfaceClass,
@@ -67,11 +68,11 @@ export function ConnectionsPage() {
   return (
     <View class="flex-1 flex-col min-h-0 p-4 gap-3.5">
       <View class="flex-row items-center justify-between gap-2.5 shrink-0 flex-wrap">
-        <AppleButton
-          size="sm"
+        <AppleIconButton
+          size="md"
           variant="destructive"
-          label={t("connCloseAll")}
-          icon={<TrashIcon size={13} color="#FF3B30" />}
+          accessibilityLabel={t("connCloseAll")}
+          icon={<TrashIcon size={15} color="#FF3B30" />}
           onPress={() => void closeAllConnectionsAction()}
         />
 

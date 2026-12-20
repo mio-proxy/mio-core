@@ -120,6 +120,15 @@ export function AppleCard(props: {
   );
 }
 
+function buildTooltipElement(text?: string): JSX.Element | undefined {
+  if (!text) return undefined;
+  return (
+    <View class="px-2 py-1 rounded-[7px] bg-[#1D1D1F]/92 dark:bg-[#2C2C2E]/96 border border-white/10 shadow-[0_4px_12px_rgba(0,0,0,0.22)]">
+      <Text class="text-[11px] font-medium text-white">{text}</Text>
+    </View>
+  );
+}
+
 export function AppleButton(props: {
   label?: string;
   icon?: JSX.Element;
@@ -129,6 +138,7 @@ export function AppleButton(props: {
   onPress?: () => void;
   class?: string;
   accessibilityLabel?: string;
+  tooltip?: string;
 }) {
   const variant = () => props.variant ?? "secondary";
   const size = () => props.size ?? "md";
@@ -167,6 +177,7 @@ export function AppleButton(props: {
       role="button"
       accessible
       accessibilityLabel={props.accessibilityLabel ?? props.label ?? "Button"}
+      tooltip={buildTooltipElement(props.tooltip)}
       style={variant() === "primary" ? { backgroundColor: accent().solid } : undefined}
       onPress={() => {
         if (!props.disabled) props.onPress?.();
@@ -183,10 +194,67 @@ export function AppleButton(props: {
   );
 }
 
+export function AppleIconButton(props: {
+  icon: JSX.Element;
+  onPress?: () => void;
+  accessibilityLabel: string;
+  tooltip?: string;
+  variant?: "primary" | "secondary" | "ghost" | "destructive";
+  size?: "xs" | "sm" | "md";
+  active?: boolean;
+  disabled?: boolean;
+  class?: string;
+}) {
+  const accent = () => useAccentPalette();
+  const effectiveVariant = () =>
+    props.active && props.variant !== "destructive" ? "primary" : (props.variant ?? "secondary");
+  const sizeCls = () => {
+    switch (props.size ?? "sm") {
+      case "xs":
+        return "w-[26px] h-[26px] rounded-[7px]";
+      case "md":
+        return "w-[34px] h-[34px] rounded-[9px]";
+      default:
+        return "w-[28px] h-[28px] rounded-[8px]";
+    }
+  };
+  const variantCls = () => {
+    switch (effectiveVariant()) {
+      case "primary":
+        return "hover:opacity-92 active:opacity-85 border border-white/[0.18] shadow-[0_1px_2px_rgba(0,0,0,0.16)]";
+      case "destructive":
+        return "bg-white hover:bg-[#FF3B30]/[0.06] border border-[#FF3B30]/25 shadow-[0_1px_1.5px_rgba(0,0,0,0.04)] dark:bg-[#FF453A]/12 dark:hover:bg-[#FF453A]/18 dark:border-[#FF453A]/28";
+      case "ghost":
+        return "bg-transparent hover:bg-black/[0.06] dark:hover:bg-white/[0.09]";
+      default:
+        return isFrostedGlass()
+          ? "bg-white/58 hover:bg-white/76 active:bg-white/48 border border-black/[0.09] shadow-[0_1px_1.5px_rgba(0,0,0,0.05)] dark:bg-white/[0.10] dark:hover:bg-white/[0.15] dark:active:bg-white/[0.07] dark:border-white/[0.13]"
+          : "bg-white hover:bg-[#FAFAFC] active:bg-[#F2F2F5] border border-black/[0.12] shadow-[0_1px_1.5px_rgba(0,0,0,0.06)] dark:bg-white/[0.11] dark:hover:bg-white/[0.15] dark:active:bg-white/[0.08] dark:border-white/[0.13] dark:shadow-[0_1px_1.5px_rgba(0,0,0,0.28)]";
+    }
+  };
+
+  return (
+    <View
+      role="button"
+      accessible
+      accessibilityLabel={props.accessibilityLabel}
+      tooltip={buildTooltipElement(props.tooltip ?? props.accessibilityLabel)}
+      style={effectiveVariant() === "primary" ? { backgroundColor: accent().solid } : undefined}
+      onPress={() => {
+        if (!props.disabled) props.onPress?.();
+      }}
+      class={`items-center justify-center transition-all duration-150 active:scale-[0.95] motion-reduce:active:scale-100 motion-reduce:transition-none disabled:opacity-45 shrink-0 ${sizeCls()} ${variantCls()} ${props.disabled ? "opacity-45" : ""} ${props.class ?? ""}`}
+    >
+      {props.icon}
+    </View>
+  );
+}
+
 export function CircularIconButton(props: {
   icon: JSX.Element;
   onPress: () => void;
   accessibilityLabel: string;
+  tooltip?: string;
   disabled?: boolean;
   active?: boolean;
 }) {
@@ -195,6 +263,7 @@ export function CircularIconButton(props: {
       role="button"
       accessible
       accessibilityLabel={props.accessibilityLabel}
+      tooltip={buildTooltipElement(props.tooltip ?? props.accessibilityLabel)}
       onPress={() => {
         if (!props.disabled) props.onPress();
       }}

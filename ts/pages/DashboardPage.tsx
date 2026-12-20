@@ -3,6 +3,7 @@ import { Input, Menu, MenuItem, MenuSeparator } from "nsh/base";
 import {
   AppleButton,
   AppleCard,
+  AppleIconButton,
   AppleSegmented,
   AppleSelect,
   AppleSwitch,
@@ -332,13 +333,13 @@ export function DashboardPage() {
           title={t("cardConnectivity")}
           class="flex-1 min-w-0"
           right={
-            <AppleButton
+            <AppleIconButton
               size="sm"
               variant="ghost"
-              label={t("testConnectivity")}
+              accessibilityLabel={t("testConnectivity")}
               icon={
                 <View class={connectivityResults().some((c) => c.testing) ? "animate-pulse motion-reduce:animate-none" : ""}>
-                  <ZapIcon size={13} color={dark() ? "#F5F5F7" : "#1D1D1F"} />
+                  <ZapIcon size={14} color={dark() ? "#F5F5F7" : "#1D1D1F"} />
                 </View>
               }
               onPress={() => void testConnectivityAll()}

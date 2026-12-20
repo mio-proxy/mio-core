@@ -3,16 +3,21 @@ import { Input } from "nsh/base";
 import {
   AppleButton,
   AppleCard,
+  AppleIconButton,
   TABULAR_NUMS_STYLE,
   inputSurfaceClass,
   isDark,
   isFrostedGlass,
 } from "../components/AppleUI";
 import {
+  ArrowUpDownIcon,
   CheckIcon,
   ChevronRightIcon,
+  ChevronsDownUpIcon,
+  ChevronsUpDownIcon,
   LayersIcon,
   SearchIcon,
+  UnlinkIcon,
   ZapIcon,
 } from "../components/Icons";
 import { shouldDisplayGroup } from "../config";
@@ -252,40 +257,54 @@ export function GroupsPage() {
           />
         </View>
 
-        <View class="flex-row items-center gap-2 shrink-0">
-          <AppleButton
-            size="sm"
-            variant={sortByDelay() ? "primary" : "secondary"}
-            label={t("groupsSortByDelay")}
+        <View class="flex-row items-center gap-1.5 shrink-0">
+          <AppleIconButton
+            size="md"
+            active={sortByDelay()}
+            accessibilityLabel={t("groupsSortByDelay")}
+            icon={
+              <ArrowUpDownIcon
+                size={15}
+                color={sortByDelay() ? "#FFFFFF" : dark() ? "#E5E5EA" : "#1D1D1F"}
+              />
+            }
             onPress={() => sortByDelay.update((v) => !v)}
           />
-          <AppleButton
-            size="sm"
-            variant={preferences().autoDisconnectOnSwitch ? "primary" : "secondary"}
-            label={t("groupsAutoDisconnect")}
+          <AppleIconButton
+            size="md"
+            active={preferences().autoDisconnectOnSwitch}
+            accessibilityLabel={t("groupsAutoDisconnect")}
+            icon={
+              <UnlinkIcon
+                size={15}
+                color={preferences().autoDisconnectOnSwitch ? "#FFFFFF" : dark() ? "#E5E5EA" : "#1D1D1F"}
+              />
+            }
             onPress={() =>
               void updatePreferences({ autoDisconnectOnSwitch: !preferences().autoDisconnectOnSwitch })
             }
           />
-          <AppleButton
-            size="sm"
+          <AppleIconButton
+            size="md"
             variant="secondary"
-            label={t("groupsExpandAll")}
+            accessibilityLabel={t("groupsExpandAll")}
+            icon={<ChevronsUpDownIcon size={15} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
             onPress={() => setAllGroupsExpanded(true)}
           />
-          <AppleButton
-            size="sm"
+          <AppleIconButton
+            size="md"
             variant="secondary"
-            label={t("groupsCollapseAll")}
+            accessibilityLabel={t("groupsCollapseAll")}
+            icon={<ChevronsDownUpIcon size={15} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
             onPress={() => setAllGroupsExpanded(false)}
           />
-          <AppleButton
-            size="sm"
+          <AppleIconButton
+            size="md"
             variant="primary"
-            label={t("groupsTestAll")}
+            accessibilityLabel={t("groupsTestAll")}
             icon={
               <View class={groups().some((g) => g.testing) ? "animate-pulse motion-reduce:animate-none" : ""}>
-                <ZapIcon size={13} color="#FFFFFF" />
+                <ZapIcon size={15} color="#FFFFFF" />
               </View>
             }
             onPress={() => void testAllGroupNodes()}
@@ -402,13 +421,13 @@ function GroupHeaderRow(props: {
             onPress={() => void unfixGroupNode(name())}
           />
         )}
-        <AppleButton
+        <AppleIconButton
           size="sm"
           variant="ghost"
-          label={testing() ? "..." : t("groupsTestGroup")}
+          accessibilityLabel={t("groupsTestGroup")}
           icon={
             <View class={testing() ? "animate-pulse motion-reduce:animate-none" : ""}>
-              <ZapIcon size={13} color={props.dark() ? "#E5E5EA" : "#1D1D1F"} />
+              <ZapIcon size={14} color={props.dark() ? "#E5E5EA" : "#1D1D1F"} />
             </View>
           }
           onPress={() => void testGroupNodes(name())}

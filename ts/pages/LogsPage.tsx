@@ -2,7 +2,7 @@ import { List, Text, View, computed, effect, signal, type ListRef } from "nsh";
 import { Input } from "nsh/base";
 import { Menu } from "nsh/desktop";
 import {
-  AppleButton,
+  AppleIconButton,
   AppleSegmented,
   AppleSelect,
   AppleSwitch,
@@ -168,21 +168,21 @@ export function LogsPage() {
               {filteredLogs().length}
             </Text>
           </View>
-          <AppleButton
+          <AppleIconButton
             size="sm"
             variant="secondary"
-            label={t("logsCopyAll")}
-            icon={<CopyIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+            accessibilityLabel={t("logsCopyAll")}
+            icon={<CopyIcon size={13} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
             onPress={() => {
               const dump = filteredLogs().map(formatLogLine).join("\n");
               void copyToClipboard(dump);
             }}
           />
-          <AppleButton
+          <AppleIconButton
             size="sm"
             variant="destructive"
-            label={t("logsClear")}
-            icon={<TrashIcon size={12} color="#FF3B30" />}
+            accessibilityLabel={t("logsClear")}
+            icon={<TrashIcon size={13} color="#FF3B30" />}
             onPress={() => {
               selectedIds.set(new Set());
               anchorId.set(null);

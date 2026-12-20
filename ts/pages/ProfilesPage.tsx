@@ -3,6 +3,7 @@ import { AlertDialog, Editor, Input, type EditorRef, type EditorSearchResult } f
 import {
   AppleButton,
   AppleCard,
+  AppleIconButton,
   AppleSegmented,
   AppleSwitch,
   TABULAR_NUMS_STYLE,
@@ -15,6 +16,7 @@ import {
   ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  ChevronUpIcon,
   CopyIcon,
   ExternalLinkIcon,
   FileCodeIcon,
@@ -260,18 +262,21 @@ function ProfileContentEditor(props: {
               Aa
             </Text>
           </View>
-          <AppleButton
-            size="sm"
+          <AppleIconButton
+            size="xs"
             variant="ghost"
-            label="Prev"
+            accessibilityLabel="Prev"
+            tooltip="Previous"
+            icon={<ChevronUpIcon size={13} color={props.dark() ? "#E5E5EA" : "#1D1D1F"} />}
             disabled={!searchQuery() || searchResult().count === 0}
             onPress={() => editorRef?.run("findPrevious")}
           />
-          <AppleButton
-            size="sm"
+          <AppleIconButton
+            size="xs"
             variant="ghost"
-            label="Next"
-            icon={<ChevronDownIcon size={12} color={props.dark() ? "#E5E5EA" : "#1D1D1F"} />}
+            accessibilityLabel="Next"
+            tooltip="Next"
+            icon={<ChevronDownIcon size={13} color={props.dark() ? "#E5E5EA" : "#1D1D1F"} />}
             disabled={!searchQuery() || searchResult().count === 0}
             onPress={() => editorRef?.run("findNext")}
           />
@@ -918,7 +923,7 @@ export function ProfilesPage() {
 
                 <View class="flex-row items-center gap-1.5 pr-4 pl-1 py-3.5 shrink-0">
                   {item.type === "remote" && (
-                    <AppleButton
+                    <AppleIconButton
                       size="sm"
                       variant="secondary"
                       accessibilityLabel={t("profilesSync")}
@@ -930,7 +935,7 @@ export function ProfilesPage() {
                       onPress={() => runSyncProfile(item.id)}
                     />
                   )}
-                  <AppleButton
+                  <AppleIconButton
                     size="sm"
                     variant="destructive"
                     disabled={!canDelete()}
