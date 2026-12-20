@@ -12,8 +12,17 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+static CLASH_API_AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
+    ureq::Agent::config_builder()
+        .proxy(None)
+        .http_status_as_error(false)
+        .timeout_connect(Some(Duration::from_secs(5)))
+        .build()
+        .new_agent()
+});
 
 const MAX_LOG_ENTRIES: usize = 900;
 const MAX_CLOSED_CONNECTIONS: usize = 200;
@@ -1330,47 +1339,34 @@ pub fn clash_api_request(
     } else {
         10
     };
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .proxy(None)
-        .timeout_global(Some(Duration::from_secs(timeout_secs)))
-        .http_status_as_error(false)
-        .build()
-        .into();
+    let agent = &*CLASH_API_AGENT;
+    let mut builder = ureq::http::Request::builder()
+        .method(method_upper.as_str())
+        .uri(url.as_str());
+    if !secret.is_empty() {
+        builder = builder.header("Authorization", &format!("Bearer {secret}"));
+    }
     let mut resp = match method_upper.as_str() {
-        "GET" => {
-            let mut req = agent.get(&url);
-            if !secret.is_empty() {
-                req = req.header("Authorization", &format!("Bearer {secret}"));
-            }
-            req.call()
+        "GET" | "DELETE" => {
+            let req = builder
+                .body(())
+                .map_err(|e| format!("Clash API request error: {e}"))?;
+            let req = agent
+                .configure_request(req)
+                .timeout_global(Some(Duration::from_secs(timeout_secs)))
+                .build();
+            agent.run(req)
         }
-        "PUT" => {
-            let mut req = agent.put(&url).header("Content-Type", "application/json");
-            if !secret.is_empty() {
-                req = req.header("Authorization", &format!("Bearer {secret}"));
-            }
-            req.send(body_json.unwrap_or_default())
-        }
-        "PATCH" => {
-            let mut req = agent.patch(&url).header("Content-Type", "application/json");
-            if !secret.is_empty() {
-                req = req.header("Authorization", &format!("Bearer {secret}"));
-            }
-            req.send(body_json.unwrap_or_default())
-        }
-        "POST" => {
-            let mut req = agent.post(&url).header("Content-Type", "application/json");
-            if !secret.is_empty() {
-                req = req.header("Authorization", &format!("Bearer {secret}"));
-            }
-            req.send(body_json.unwrap_or_default())
-        }
-        "DELETE" => {
-            let mut req = agent.delete(&url);
-            if !secret.is_empty() {
-                req = req.header("Authorization", &format!("Bearer {secret}"));
-            }
-            req.call()
+        "PUT" | "PATCH" | "POST" => {
+            let req = builder
+                .header("Content-Type", "application/json")
+                .body(body_json.unwrap_or_default())
+                .map_err(|e| format!("Clash API request error: {e}"))?;
+            let req = agent
+                .configure_request(req)
+                .timeout_global(Some(Duration::from_secs(timeout_secs)))
+                .build();
+            agent.run(req)
         }
         _ => return Err(format!("Unsupported HTTP method: {method}")),
     }

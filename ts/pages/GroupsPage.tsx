@@ -79,6 +79,15 @@ export function GroupsPage() {
   const query = signal("");
   const sortByDelay = signal(false);
   const dark = () => isDark();
+  let prevGroupRows = new Map<
+    string,
+    {
+      group: OutboundGroup;
+      shouldSort: boolean;
+      isFirst: boolean;
+      rows: GroupVirtualRow[];
+    }
+  >();
 
   const virtualRows = computed<GroupVirtualRow[]>(() => {
     const q = query().trim().toLowerCase();
@@ -98,30 +107,93 @@ export function GroupsPage() {
           .filter((x): x is OutboundGroup => x !== null);
 
     const out: GroupVirtualRow[] = [];
+    const nextCache = new Map<
+      string,
+      {
+        group: OutboundGroup;
+        shouldSort: boolean;
+        isFirst: boolean;
+        rows: GroupVirtualRow[];
+      }
+    >();
+
     for (let gIdx = 0; gIdx < matched.length; gIdx++) {
       const baseGroup = matched[gIdx]!;
+      const isFirst = gIdx === 0;
+      const prevEntry = !q ? prevGroupRows.get(baseGroup.name) : undefined;
+      if (
+        prevEntry &&
+        prevEntry.group === baseGroup &&
+        prevEntry.shouldSort === shouldSort &&
+        prevEntry.isFirst === isFirst
+      ) {
+        nextCache.set(baseGroup.name, prevEntry);
+        for (const r of prevEntry.rows) out.push(r);
+        continue;
+      }
+
       const orderedNodes = shouldSort ? sortGroupNodesByDelay(baseGroup.nodes) : baseGroup.nodes;
       const g = orderedNodes === baseGroup.nodes ? baseGroup : { ...baseGroup, nodes: orderedNodes };
-      out.push({ kind: "header", key: `h:${g.name}`, group: g, isFirst: gIdx === 0 });
+      const groupRows: GroupVirtualRow[] = [];
+      groupRows.push({ kind: "header", key: `h:${g.name}`, group: g, isFirst });
       if (!g.expanded) {
-        out.push({ kind: "preview", key: `p:${g.name}`, group: g });
+        groupRows.push({ kind: "preview", key: `p:${g.name}`, group: g });
       } else {
+        let prevRowsByKey: Map<string, Extract<GroupVirtualRow, { kind: "nodeRow" }>> | null = null;
+        if (prevEntry && prevEntry.shouldSort === shouldSort) {
+          prevRowsByKey = new Map();
+          for (const pr of prevEntry.rows) {
+            if (pr.kind === "nodeRow") prevRowsByKey.set(pr.key, pr);
+          }
+        }
         const totalRows = Math.ceil(g.nodes.length / 3);
+        const canFix = Boolean(g.canFix);
         for (let rIdx = 0; rIdx < totalRows; rIdx++) {
           const slice = g.nodes.slice(rIdx * 3, rIdx * 3 + 3);
-          out.push({
-            kind: "nodeRow",
-            key: `r:${g.name}:${rIdx}`,
-            groupName: g.name,
-            selectable: g.selectable,
-            canFix: Boolean(g.canFix),
-            now: g.now,
-            nodes: slice,
-            isFirstRow: rIdx === 0,
-            isLastRow: rIdx === totalRows - 1,
-          });
+          const rowKey = `r:${g.name}:${rIdx}`;
+          const isFirstRow = rIdx === 0;
+          const isLastRow = rIdx === totalRows - 1;
+          const prevRow = prevRowsByKey?.get(rowKey);
+          if (
+            prevRow &&
+            prevRow.now === g.now &&
+            prevRow.selectable === g.selectable &&
+            prevRow.canFix === canFix &&
+            prevRow.isFirstRow === isFirstRow &&
+            prevRow.isLastRow === isLastRow &&
+            prevRow.nodes.length === slice.length &&
+            prevRow.nodes.every((n, i) => n === slice[i])
+          ) {
+            groupRows.push(prevRow);
+          } else {
+            groupRows.push({
+              kind: "nodeRow",
+              key: rowKey,
+              groupName: g.name,
+              selectable: g.selectable,
+              canFix,
+              now: g.now,
+              nodes: slice,
+              isFirstRow,
+              isLastRow,
+            });
+          }
         }
       }
+
+      if (!q) {
+        nextCache.set(baseGroup.name, {
+          group: baseGroup,
+          shouldSort,
+          isFirst,
+          rows: groupRows,
+        });
+      }
+      for (const r of groupRows) out.push(r);
+    }
+
+    if (!q) {
+      prevGroupRows = nextCache;
     }
     return out;
   });
@@ -209,184 +281,228 @@ export function GroupsPage() {
         }
       >
         {(getRow) => {
-          const row = () => getRow();
+          const kind = computed(() => getRow().kind);
           return (
             <View>
-              {row().kind === "header" ? (
-                <View
-                  class={`${(row() as Extract<GroupVirtualRow, { kind: "header" }>).isFirst ? "" : "mt-3"} px-4 pt-3.5 pb-2.5 rounded-t-[14px] border-t border-x ${surfaceCls()} flex-row items-center justify-between gap-2`}
-                >
-                  <View
-                    role="button"
-                    accessible
-                    onPress={() =>
-                      toggleGroupExpanded((row() as Extract<GroupVirtualRow, { kind: "header" }>).group.name)
-                    }
-                    class="flex-1 flex-row items-center gap-2 min-w-0 py-0.5"
-                  >
-                    <View
-                      class={`transition-transform duration-150 motion-reduce:transition-none ${
-                        (row() as Extract<GroupVirtualRow, { kind: "header" }>).group.expanded ? "rotate-90" : "rotate-0"
-                      }`}
-                    >
-                      <ChevronRightIcon size={15} color={dark() ? "#AEAEB2" : "#515156"} />
-                    </View>
-                    <Text class="text-[13.5px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
-                      {(row() as Extract<GroupVirtualRow, { kind: "header" }>).group.name}
-                    </Text>
-                    <View class="px-2 py-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.08] shrink-0">
-                      <Text class="text-[11px] font-medium text-[#515156] dark:text-[#AEAEB2]">
-                        {(row() as Extract<GroupVirtualRow, { kind: "header" }>).group.type}
-                      </Text>
-                    </View>
-                    {Boolean((row() as Extract<GroupVirtualRow, { kind: "header" }>).group.now) && (
-                      <View class="px-2 py-0.5 rounded-full bg-black/[0.065] dark:bg-white/[0.11] max-w-[200px]">
-                        <Text class="text-[11px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
-                          {(row() as Extract<GroupVirtualRow, { kind: "header" }>).group.now}
-                        </Text>
-                      </View>
-                    )}
-                  </View>
-
-                  <View class="flex-row items-center gap-1.5 shrink-0">
-                    {Boolean((row() as Extract<GroupVirtualRow, { kind: "header" }>).group.fixed) && (
-                      <AppleButton
-                        size="sm"
-                        variant="secondary"
-                        label={t("groupsUnfix")}
-                        onPress={() =>
-                          void unfixGroupNode(
-                            (row() as Extract<GroupVirtualRow, { kind: "header" }>).group.name,
-                          )
-                        }
-                      />
-                    )}
-                    <AppleButton
-                      size="sm"
-                      variant="ghost"
-                      label={
-                        (row() as Extract<GroupVirtualRow, { kind: "header" }>).group.testing
-                          ? "..."
-                          : t("groupsTestGroup")
-                      }
-                      icon={
-                        <View
-                          class={
-                            (row() as Extract<GroupVirtualRow, { kind: "header" }>).group.testing
-                              ? "animate-pulse motion-reduce:animate-none"
-                              : ""
-                          }
-                        >
-                          <ZapIcon size={13} color={dark() ? "#E5E5EA" : "#1D1D1F"} />
-                        </View>
-                      }
-                      onPress={() =>
-                        void testGroupNodes(
-                          (row() as Extract<GroupVirtualRow, { kind: "header" }>).group.name,
-                        )
-                      }
-                    />
-                  </View>
-                </View>
-              ) : row().kind === "preview" ? (
-                <View class={`px-4 pb-3.5 pt-1 rounded-b-[14px] border-x border-b ${surfaceCls()}`}>
-                  <View class="flex-row items-center gap-1.5 flex-wrap">
-                    {(row() as Extract<GroupVirtualRow, { kind: "preview" }>).group.nodes
-                      .slice(0, 42)
-                      .map((n) => {
-                        const g = () => (row() as Extract<GroupVirtualRow, { kind: "preview" }>).group;
-                        return (
-                          <View
-                            class={`w-2 h-2 rounded-full ${delayDotClass(n.delay)} ${
-                              g().now === n.name ? "ring-1 ring-[#1D1D1F] dark:ring-[#F5F5F7]" : ""
-                            }`}
-                          />
-                        );
-                      })}
-                    {(row() as Extract<GroupVirtualRow, { kind: "preview" }>).group.nodes.length > 42 && (
-                      <Text class="text-[11px] text-[#5C5C62] dark:text-[#8E8E93] ml-1" style={TABULAR_NUMS_STYLE}>
-                        +{(row() as Extract<GroupVirtualRow, { kind: "preview" }>).group.nodes.length - 42}
-                      </Text>
-                    )}
-                  </View>
-                </View>
+              {kind() === "header" ? (
+                <GroupHeaderRow
+                  getRow={() => getRow() as Extract<GroupVirtualRow, { kind: "header" }>}
+                  surfaceCls={surfaceCls}
+                  dark={dark}
+                />
+              ) : kind() === "preview" ? (
+                <GroupPreviewRow
+                  getRow={() => getRow() as Extract<GroupVirtualRow, { kind: "preview" }>}
+                  surfaceCls={surfaceCls}
+                />
               ) : (
-                <View
-                  class={`px-4 border-x ${surfaceCls()} ${
-                    (row() as Extract<GroupVirtualRow, { kind: "nodeRow" }>).isFirstRow
-                      ? "pt-3 border-t border-black/[0.05] dark:border-white/[0.06]"
-                      : "pt-2"
-                  } ${
-                    (row() as Extract<GroupVirtualRow, { kind: "nodeRow" }>).isLastRow
-                      ? "pb-3.5 rounded-b-[14px] border-b"
-                      : ""
-                  }`}
-                >
-                  <View class="flex-row gap-2 min-w-0">
-                    {[0, 1, 2].map((colIdx) => {
-                      const nr = () => row() as Extract<GroupVirtualRow, { kind: "nodeRow" }>;
-                      const node = () => nr().nodes[colIdx];
-                      const isSelected = () => Boolean(node() && nr().now === node()!.name);
-                      return node() ? (
-                        <View
-                          role="button"
-                          onPress={() => {
-                            const n = node();
-                            if (!n) return;
-                            if (nr().selectable || nr().canFix) {
-                              void selectGroupNode(nr().groupName, n.name);
-                            } else {
-                              void testSingleNodeDelay(nr().groupName, n.name);
-                            }
-                          }}
-                          class={`flex-1 min-w-0 rounded-[10px] p-2.5 border transition-all duration-150 active:scale-[0.98] ${
-                            isSelected()
-                              ? "bg-black/[0.06] border-black/[0.22] dark:bg-white/[0.10] dark:border-white/[0.28]"
-                              : "bg-black/[0.025] hover:bg-black/[0.05] border-black/[0.05] dark:bg-white/[0.04] dark:hover:bg-white/[0.08] dark:border-white/[0.06]"
-                          }`}
-                        >
-                          <View class="flex-row items-center justify-between gap-1.5">
-                            <Text
-                              class={`text-[12.5px] flex-1 truncate ${
-                                isSelected()
-                                  ? "font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]"
-                                  : "font-medium text-[#3A3A3C] dark:text-[#D1D1D6]"
-                              }`}
-                            >
-                              {node()!.name}
-                            </Text>
-                            {isSelected() && <CheckIcon size={12} color={useAccentPalette().icon} />}
-                          </View>
-
-                          <View class="flex-row items-center justify-between gap-1.5 mt-1.5">
-                            <Text class="text-[11px] text-[#5C5C62] dark:text-[#8E8E93] truncate">
-                              {node()!.type}
-                            </Text>
-                            <Text
-                              class={`text-[11px] font-semibold ${delayTextClass(node()!.delay)}`}
-                              style={TABULAR_NUMS_STYLE}
-                            >
-                              {node()!.testing
-                                ? "..."
-                                : node()!.delay < 0
-                                  ? "—"
-                                  : node()!.delay === 0
-                                    ? t("timeout")
-                                    : `${node()!.delay} ms`}
-                            </Text>
-                          </View>
-                        </View>
-                      ) : (
-                        <View class="flex-1 min-w-0" />
-                      );
-                    })}
-                  </View>
-                </View>
+                <GroupNodeRow
+                  getRow={() => getRow() as Extract<GroupVirtualRow, { kind: "nodeRow" }>}
+                  surfaceCls={surfaceCls}
+                />
               )}
             </View>
           );
         }}
       </List>
+    </View>
+  );
+}
+
+function GroupHeaderRow(props: {
+  getRow: () => Extract<GroupVirtualRow, { kind: "header" }>;
+  surfaceCls: () => string;
+  dark: () => boolean;
+}) {
+  const isFirst = computed(() => props.getRow().isFirst);
+  const name = computed(() => props.getRow().group.name);
+  const groupType = computed(() => props.getRow().group.type);
+  const now = computed(() => props.getRow().group.now);
+  const hasNow = computed(() => Boolean(now()));
+  const expanded = computed(() => props.getRow().group.expanded);
+  const hasFixed = computed(() => Boolean(props.getRow().group.fixed));
+  const testing = computed(() => Boolean(props.getRow().group.testing));
+
+  return (
+    <View
+      class={`${isFirst() ? "" : "mt-3"} px-4 pt-3.5 pb-2.5 rounded-t-[14px] border-t border-x ${props.surfaceCls()} flex-row items-center justify-between gap-2`}
+    >
+      <View
+        role="button"
+        accessible
+        onPress={() => toggleGroupExpanded(name())}
+        class="flex-1 flex-row items-center gap-2 min-w-0 py-0.5"
+      >
+        <View
+          class={`transition-transform duration-150 motion-reduce:transition-none ${
+            expanded() ? "rotate-90" : "rotate-0"
+          }`}
+        >
+          <ChevronRightIcon size={15} color={props.dark() ? "#AEAEB2" : "#515156"} />
+        </View>
+        <Text class="text-[13.5px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
+          {name()}
+        </Text>
+        <View class="px-2 py-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.08] shrink-0">
+          <Text class="text-[11px] font-medium text-[#515156] dark:text-[#AEAEB2]">
+            {groupType()}
+          </Text>
+        </View>
+        {hasNow() && (
+          <View class="px-2 py-0.5 rounded-full bg-black/[0.065] dark:bg-white/[0.11] max-w-[200px]">
+            <Text class="text-[11px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
+              {now()}
+            </Text>
+          </View>
+        )}
+      </View>
+
+      <View class="flex-row items-center gap-1.5 shrink-0">
+        {hasFixed() && (
+          <AppleButton
+            size="sm"
+            variant="secondary"
+            label={t("groupsUnfix")}
+            onPress={() => void unfixGroupNode(name())}
+          />
+        )}
+        <AppleButton
+          size="sm"
+          variant="ghost"
+          label={testing() ? "..." : t("groupsTestGroup")}
+          icon={
+            <View class={testing() ? "animate-pulse motion-reduce:animate-none" : ""}>
+              <ZapIcon size={13} color={props.dark() ? "#E5E5EA" : "#1D1D1F"} />
+            </View>
+          }
+          onPress={() => void testGroupNodes(name())}
+        />
+      </View>
+    </View>
+  );
+}
+
+function GroupPreviewRow(props: {
+  getRow: () => Extract<GroupVirtualRow, { kind: "preview" }>;
+  surfaceCls: () => string;
+}) {
+  const previewCount = computed(() => props.getRow().group.nodes.length);
+  const extraCount = computed(() => Math.max(0, previewCount() - 42));
+  const hasExtra = computed(() => extraCount() > 0);
+  const previewNodes = computed(() => props.getRow().group.nodes.slice(0, 42));
+  const now = computed(() => props.getRow().group.now);
+
+  return (
+    <View class={`px-4 pb-3.5 pt-1 rounded-b-[14px] border-x border-b ${props.surfaceCls()}`}>
+      <View class="flex-row items-center gap-1.5 flex-wrap">
+        {previewNodes().map((n) => (
+          <View
+            class={`w-2 h-2 rounded-full ${delayDotClass(n.delay)} ${
+              now() === n.name ? "ring-1 ring-[#1D1D1F] dark:ring-[#F5F5F7]" : ""
+            }`}
+          />
+        ))}
+        {hasExtra() && (
+          <Text class="text-[11px] text-[#5C5C62] dark:text-[#8E8E93] ml-1" style={TABULAR_NUMS_STYLE}>
+            +{extraCount()}
+          </Text>
+        )}
+      </View>
+    </View>
+  );
+}
+
+function GroupNodeCard(props: {
+  getRow: () => Extract<GroupVirtualRow, { kind: "nodeRow" }>;
+  colIdx: number;
+}) {
+  const hasNode = computed(() => Boolean(props.getRow().nodes[props.colIdx]));
+  const name = computed(() => props.getRow().nodes[props.colIdx]?.name ?? "");
+  const nodeType = computed(() => props.getRow().nodes[props.colIdx]?.type ?? "");
+  const delay = computed(() => props.getRow().nodes[props.colIdx]?.delay ?? -1);
+  const testing = computed(() => Boolean(props.getRow().nodes[props.colIdx]?.testing));
+  const isSelected = computed(() => hasNode() && props.getRow().now === name());
+  const delayText = computed(() => {
+    if (testing()) return "...";
+    const d = delay();
+    if (d < 0) return "—";
+    if (d === 0) return t("timeout");
+    return `${d} ms`;
+  });
+
+  return hasNode() ? (
+    <View
+      role="button"
+      onPress={() => {
+        const nr = props.getRow();
+        const nodeName = name();
+        if (!nodeName) return;
+        if (nr.selectable || nr.canFix) {
+          void selectGroupNode(nr.groupName, nodeName);
+        } else {
+          void testSingleNodeDelay(nr.groupName, nodeName);
+        }
+      }}
+      class={`flex-1 min-w-0 rounded-[10px] p-2.5 border transition-all duration-150 active:scale-[0.98] ${
+        isSelected()
+          ? "bg-black/[0.06] border-black/[0.22] dark:bg-white/[0.10] dark:border-white/[0.28]"
+          : "bg-black/[0.025] hover:bg-black/[0.05] border-black/[0.05] dark:bg-white/[0.04] dark:hover:bg-white/[0.08] dark:border-white/[0.06]"
+      }`}
+    >
+      <View class="flex-row items-center justify-between gap-1.5">
+        <Text
+          class={`text-[12.5px] flex-1 truncate ${
+            isSelected()
+              ? "font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]"
+              : "font-medium text-[#3A3A3C] dark:text-[#D1D1D6]"
+          }`}
+        >
+          {name()}
+        </Text>
+        {isSelected() && <CheckIcon size={12} color={useAccentPalette().icon} />}
+      </View>
+
+      <View class="flex-row items-center justify-between gap-1.5 mt-1.5">
+        <Text class="text-[11px] text-[#5C5C62] dark:text-[#8E8E93] truncate">
+          {nodeType()}
+        </Text>
+        <Text
+          class={`text-[11px] font-semibold ${delayTextClass(delay())}`}
+          style={TABULAR_NUMS_STYLE}
+        >
+          {delayText()}
+        </Text>
+      </View>
+    </View>
+  ) : (
+    <View class="flex-1 min-w-0" />
+  );
+}
+
+function GroupNodeRow(props: {
+  getRow: () => Extract<GroupVirtualRow, { kind: "nodeRow" }>;
+  surfaceCls: () => string;
+}) {
+  const isFirstRow = computed(() => props.getRow().isFirstRow);
+  const isLastRow = computed(() => props.getRow().isLastRow);
+
+  return (
+    <View
+      class={`px-4 border-x ${props.surfaceCls()} ${
+        isFirstRow()
+          ? "pt-3 border-t border-black/[0.05] dark:border-white/[0.06]"
+          : "pt-2"
+      } ${
+        isLastRow()
+          ? "pb-3.5 rounded-b-[14px] border-b"
+          : ""
+      }`}
+    >
+      <View class="flex-row gap-2 min-w-0">
+        <GroupNodeCard getRow={props.getRow} colIdx={0} />
+        <GroupNodeCard getRow={props.getRow} colIdx={1} />
+        <GroupNodeCard getRow={props.getRow} colIdx={2} />
+      </View>
     </View>
   );
 }
