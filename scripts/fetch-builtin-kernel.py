@@ -209,13 +209,50 @@ def fetch_concord(platform: str, dest: Path, version_dest: Path) -> None:
     )
 
 
+def pack_zip(stage_dir: Path, zip_out: Path, required_files: list[str]) -> None:
+    zip_out.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(zip_out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+        for item in sorted(stage_dir.iterdir(), key=lambda p: p.name):
+            if item.is_file():
+                zf.write(item, arcname=item.name)
+    if not zip_out.is_file() or zip_out.stat().st_size == 0:
+        raise RuntimeError(f"Failed creating built-in kernel archive: {zip_out}")
+    with zipfile.ZipFile(zip_out, "r") as zf:
+        names = set(zf.namelist())
+    for req in required_files:
+        if req not in names:
+            raise RuntimeError(f"Archive {zip_out} missing required entry {req}; entries={sorted(names)}")
+    print(f"Packed built-in kernel archive -> {zip_out} ({zip_out.stat().st_size} bytes), entries={sorted(names)}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Download official built-in kernel for release bundles.")
     parser.add_argument("--kernel", required=True, choices=["sing-box", "concord"])
     parser.add_argument("--platform", required=True, choices=["windows-x64", "macos-arm64", "linux-x64"])
-    parser.add_argument("--dest", required=True)
+    parser.add_argument("--dest", default=None)
     parser.add_argument("--version-dest", default=None)
+    parser.add_argument("--zip-out", default=None)
     args = parser.parse_args()
+
+    if not args.dest and not args.zip_out:
+        parser.error("At least one of --dest or --zip-out is required")
+
+    target_bin = (
+        ("sing-box.exe" if args.platform == "windows-x64" else "sing-box")
+        if args.kernel == "sing-box"
+        else ("concord.exe" if args.platform == "windows-x64" else "concord")
+    )
+
+    if args.zip_out and not args.dest:
+        with tempfile.TemporaryDirectory(prefix="mio-builtin-stage-") as stage:
+            stage_dir = Path(stage)
+            if args.kernel == "sing-box":
+                fetch_singbox(args.platform, stage_dir)
+                pack_zip(stage_dir, Path(args.zip_out), [target_bin])
+            else:
+                fetch_concord(args.platform, stage_dir, stage_dir)
+                pack_zip(stage_dir, Path(args.zip_out), [target_bin, ".concord.version"])
+        return
 
     dest = Path(args.dest)
     dest.mkdir(parents=True, exist_ok=True)
@@ -223,8 +260,14 @@ def main() -> None:
 
     if args.kernel == "sing-box":
         fetch_singbox(args.platform, dest)
+        if args.zip_out:
+            pack_zip(dest, Path(args.zip_out), [target_bin])
     else:
         fetch_concord(args.platform, dest, version_dest)
+        if args.zip_out:
+            if version_dest != dest and (version_dest / ".concord.version").is_file():
+                shutil.copy2(version_dest / ".concord.version", dest / ".concord.version")
+            pack_zip(dest, Path(args.zip_out), [target_bin, ".concord.version"])
 
 
 if __name__ == "__main__":

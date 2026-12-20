@@ -8,7 +8,7 @@ import {
   TABULAR_NUMS_STYLE,
   cardSurfaceClass,
   isDark,
-  isWinAcrylic,
+  isFrostedGlass,
 } from "../components/AppleUI";
 import {
   CheckIcon,
@@ -859,10 +859,10 @@ export function ProfilesPage() {
             const canDelete = () => !(serviceStatus() === "running" && active());
             const cardStateClass = () =>
               inspected()
-                ? isWinAcrylic()
+                ? isFrostedGlass()
                   ? "border-black/[0.24] dark:border-white/[0.32] bg-white/68 dark:bg-white/[0.15]"
                   : "border-black/[0.22] dark:border-white/[0.28] bg-white/95 dark:bg-[#343438]/90"
-                : isWinAcrylic()
+                : isFrostedGlass()
                   ? "hover:bg-white/68 hover:border-black/[0.12] dark:hover:bg-white/[0.14] dark:hover:border-white/[0.18]"
                   : "hover:bg-[#F2F2F7]/92 hover:border-black/[0.12] dark:hover:bg-[#36363A]/88 dark:hover:border-white/[0.16]";
             return (

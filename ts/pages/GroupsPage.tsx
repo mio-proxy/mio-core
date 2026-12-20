@@ -6,7 +6,7 @@ import {
   TABULAR_NUMS_STYLE,
   inputSurfaceClass,
   isDark,
-  isWinAcrylic,
+  isFrostedGlass,
 } from "../components/AppleUI";
 import {
   CheckIcon,
@@ -127,7 +127,7 @@ export function GroupsPage() {
   });
 
   const surfaceCls = () =>
-    isWinAcrylic()
+    isFrostedGlass()
       ? "bg-white/46 dark:bg-white/[0.08] border-white/45 dark:border-white/[0.12]"
       : "bg-white/84 dark:bg-[#2B2B2E]/78 border-black/[0.06] dark:border-white/[0.09]";
 

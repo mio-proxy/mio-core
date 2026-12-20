@@ -47,7 +47,7 @@ import { GroupsPage } from "../pages/GroupsPage";
 import { LogsPage } from "../pages/LogsPage";
 import { ProfilesPage } from "../pages/ProfilesPage";
 import { SettingsPage } from "../pages/SettingsPage";
-import { PageTransition, StatusDot, TABULAR_NUMS_STYLE, ToastStack, isDark, isWinAcrylic } from "./AppleUI";
+import { PageTransition, StatusDot, TABULAR_NUMS_STYLE, ToastStack, isDark, isFrostedGlass, isWinAcrylic } from "./AppleUI";
 import {
   AnimatedNavIcon,
   CheckIcon,
@@ -210,7 +210,7 @@ export function AppShell() {
                     ? "bg-[#34C759]/15 hover:bg-[#34C759]/22 border border-[#34C759]/35 dark:bg-[#30D158]/20 dark:border-[#30D158]/35"
                     : isBusy()
                       ? "bg-[#FF9500]/16 border border-[#FF9500]/30 animate-pulse motion-reduce:animate-none"
-                      : isWinAcrylic()
+                      : isFrostedGlass()
                         ? "bg-white/62 hover:bg-white/80 active:bg-white/50 border border-black/[0.10] shadow-[0_1px_3px_rgba(0,0,0,0.06)] dark:bg-white/[0.11] dark:hover:bg-white/[0.16] dark:border-white/[0.14]"
                         : "bg-white/90 hover:bg-white active:bg-[#F2F2F5] border border-black/[0.12] shadow-[0_1px_3px_rgba(0,0,0,0.08)] dark:bg-white/[0.12] dark:hover:bg-white/[0.16] dark:border-white/[0.14]"
                 }`}
@@ -343,7 +343,7 @@ export function AppShell() {
                   trigger={
                     <View
                       class={`flex-row items-center gap-1.5 px-2.5 py-1 rounded-full max-w-[230px] min-w-0 transition-colors duration-150 ${
-                        isWinAcrylic()
+                        isFrostedGlass()
                           ? "bg-white/48 hover:bg-white/68 border border-white/40 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] dark:border-white/[0.12]"
                           : "bg-white/75 hover:bg-white/95 border border-black/[0.08] dark:bg-white/[0.09] dark:hover:bg-white/[0.14] dark:border-white/[0.10]"
                       }`}
@@ -378,7 +378,7 @@ export function AppShell() {
                   role="button"
                   onPress={() => activeTab.set("profiles")}
                   class={`flex-row items-center gap-1.5 px-2.5 py-1 rounded-full max-w-[220px] min-w-0 ${
-                    isWinAcrylic()
+                    isFrostedGlass()
                       ? "bg-white/48 hover:bg-white/68 border border-white/40 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] dark:border-white/[0.12]"
                       : "bg-white/75 hover:bg-white/95 border border-black/[0.08] dark:bg-white/[0.09] dark:hover:bg-white/[0.14] dark:border-white/[0.10]"
                   }`}
@@ -404,7 +404,7 @@ export function AppShell() {
               onPress={() => activeTab.set("settings")}
               class={`flex-row items-center gap-1.5 px-2.5 py-1 rounded-full ${
                 kernelSupported()
-                  ? isWinAcrylic()
+                  ? isFrostedGlass()
                     ? "bg-white/48 hover:bg-white/68 border border-white/40 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] dark:border-white/[0.12]"
                     : "bg-white/75 hover:bg-white/95 border border-black/[0.08] dark:bg-white/[0.09] dark:hover:bg-white/[0.14] dark:border-white/[0.10]"
                   : kernel().installed

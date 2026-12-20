@@ -2229,61 +2229,18 @@ export async function testGroupNodes(groupName: string): Promise<void> {
 
   groups.update((list) => list.map((g) => (g.name === groupName ? { ...g, testing: true } : g)));
   try {
-    if (activeAdapter?.testGroupDelay) {
-      acquireTestingNodes(targets);
-      let batchResult: Record<string, number> | null = null;
-      try {
-        batchResult = await activeAdapter.testGroupDelay(groupName, 5000);
-      } catch {
-        batchResult = null;
-      } finally {
-        for (const tag of targets) {
-          const key = tag.toLowerCase();
-          const next = (testingNodeRefCounts.get(key) ?? 0) - 1;
-          if (next <= 0) {
-            testingNodeRefCounts.delete(key);
-          } else {
-            testingNodeRefCounts.set(key, next);
-          }
-        }
-        syncTestingFlagsOnGroups();
-      }
-      if (batchResult !== null) {
-        if (currentGroup?.fixed && currentGroup.canFix && !currentGroup.selectable) {
-          void persistGroupSelection(groupName, null);
-        }
-        if (session === groupTestSession) {
-          const lowerBatch = new Map<string, number>();
-          for (const [k, v] of Object.entries(batchResult)) {
-            if (typeof v === "number" && Number.isFinite(v) && v > 0) {
-              lowerBatch.set(k.toLowerCase(), Math.round(v));
-            }
-          }
-          const delayPatch = new Map<string, number>();
-          for (const tag of targets) {
-            const direct = batchResult[tag];
-            const resolved =
-              typeof direct === "number" && Number.isFinite(direct) && direct > 0
-                ? Math.round(direct)
-                : (lowerBatch.get(tag.toLowerCase()) ?? 0);
-            delayPatch.set(tag, resolved);
-          }
-          groups.update((list) =>
-            recalculateEffectiveDelays(
-              list.map((g) =>
-                g.name === groupName && g.fixed && g.canFix && !g.selectable
-                  ? { ...g, fixed: undefined }
-                  : g,
-              ),
-              delayPatch,
-            ),
-          );
-        }
-        return;
-      }
-    }
-
     await runDeduplicatedNodeTests(targets, session, 10);
+    if (
+      session === groupTestSession &&
+      currentGroup?.fixed &&
+      currentGroup.canFix &&
+      !currentGroup.selectable
+    ) {
+      void persistGroupSelection(groupName, null);
+      groups.update((list) =>
+        list.map((g) => (g.name === groupName ? { ...g, fixed: undefined } : g)),
+      );
+    }
   } finally {
     if (session === groupTestSession) {
       groups.update((list) => list.map((g) => (g.name === groupName ? { ...g, testing: false } : g)));

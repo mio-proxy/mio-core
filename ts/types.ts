@@ -498,7 +498,6 @@ export interface ProxyCoreAdapter {
   selectOutbound(groupName: string, nodeName: string): Promise<void>;
   unfixOutbound?(groupName: string): Promise<void>;
   testNodeDelay(tag: string, timeoutMs?: number): Promise<number>;
-  testGroupDelay?(groupName: string, timeoutMs?: number): Promise<Record<string, number> | null>;
   fetchModeConfig(): Promise<{ mode: string; modeList: string[] } | null>;
   setOutboundMode(mode: string): Promise<void>;
   closeConnection(id: string): Promise<void>;

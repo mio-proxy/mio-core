@@ -8,7 +8,7 @@ import {
   cardSurfaceClass,
   inputSurfaceClass,
   isDark,
-  isWinAcrylic,
+  isFrostedGlass,
 } from "../components/AppleUI";
 import { ActivityIcon, CopyIcon, SearchIcon, TrashIcon, XIcon } from "../components/Icons";
 import { formatBytes, formatDateTime } from "../format";
@@ -141,10 +141,10 @@ export function ConnectionsPage() {
                 onPress={() => openDetail(item().id)}
                 class={`rounded-[12px] px-3.5 py-2.5 ${cardSurfaceClass()} transition-colors duration-150 ${
                   isSelected()
-                    ? isWinAcrylic()
+                    ? isFrostedGlass()
                       ? "border-black/[0.24] dark:border-white/[0.32] bg-white/68 dark:bg-white/[0.15]"
                       : "border-black/[0.22] dark:border-white/[0.26] bg-white/95 dark:bg-[#343438]/90"
-                    : isWinAcrylic()
+                    : isFrostedGlass()
                       ? "hover:bg-white/60 dark:hover:bg-white/[0.12]"
                       : "hover:bg-white/92 dark:hover:bg-[#323236]/84"
                 }`}

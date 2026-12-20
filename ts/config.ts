@@ -67,6 +67,13 @@ export function isWindowsAcrylic(
   return platform === "windows" && resolveEffectiveBackdrop(mode, platform) === "hud";
 }
 
+export function isFrostedHudBackdrop(
+  mode: WindowBackdropMode | undefined,
+  platform: string,
+): boolean {
+  return resolveEffectiveBackdrop(mode, platform) === "hud";
+}
+
 export function getKernelDisplayName(brand: AppBrandConfig, kernelType: KernelType): string {
   switch (kernelType) {
     case "concord":

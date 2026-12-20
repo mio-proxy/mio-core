@@ -12,7 +12,7 @@ import {
 } from "nsh";
 import type { JSX } from "nsh/jsx-runtime";
 import { Progress, Select, Switch, type SelectItem } from "nsh/base";
-import { isWindowsAcrylic } from "../config";
+import { isFrostedHudBackdrop, isWindowsAcrylic } from "../config";
 import { formatSpeed } from "../format";
 import { MOTION_DURATION, POPUP_MOTION_PROPS, POPUP_TRANSITION_CLASS } from "../motion";
 import { dismissToast, preferences, privilegeStatus, toasts } from "../store";
@@ -28,14 +28,18 @@ export function isWinAcrylic(): boolean {
   return isWindowsAcrylic(preferences().windowBackdrop, privilegeStatus().platform);
 }
 
+export function isFrostedGlass(): boolean {
+  return isFrostedHudBackdrop(preferences().windowBackdrop, privilegeStatus().platform);
+}
+
 export function cardSurfaceClass(): string {
-  return isWinAcrylic()
+  return isFrostedGlass()
     ? "bg-white/46 dark:bg-white/[0.08] border border-white/45 dark:border-white/[0.12] shadow-[0_1px_3px_rgba(0,0,0,0.06)] dark:shadow-[0_2px_10px_rgba(0,0,0,0.22)]"
     : "bg-white/84 dark:bg-[#2B2B2E]/78 border border-black/[0.06] dark:border-white/[0.09] shadow-[0_1px_3px_rgba(0,0,0,0.045)] dark:shadow-[0_2px_10px_rgba(0,0,0,0.24)]";
 }
 
 export function inputSurfaceClass(): string {
-  return isWinAcrylic()
+  return isFrostedGlass()
     ? "bg-white/46 dark:bg-white/[0.08] border border-white/40 dark:border-white/[0.12]"
     : "bg-white/84 dark:bg-[#2B2B2E]/78 border border-black/[0.07] dark:border-white/[0.09]";
 }
@@ -142,7 +146,7 @@ export function AppleButton(props: {
       case "ghost":
         return "bg-transparent hover:bg-black/[0.05] dark:hover:bg-white/[0.08]";
       default:
-        return isWinAcrylic()
+        return isFrostedGlass()
           ? "bg-white/58 hover:bg-white/76 active:bg-white/48 border border-black/[0.09] shadow-[0_1px_1.5px_rgba(0,0,0,0.05)] dark:bg-white/[0.10] dark:hover:bg-white/[0.15] dark:active:bg-white/[0.07] dark:border-white/[0.13]"
           : "bg-white hover:bg-[#FAFAFC] active:bg-[#F2F2F5] border border-black/[0.12] shadow-[0_1px_1.5px_rgba(0,0,0,0.06)] dark:bg-white/[0.11] dark:hover:bg-white/[0.15] dark:active:bg-white/[0.08] dark:border-white/[0.13] dark:shadow-[0_1px_1.5px_rgba(0,0,0,0.28)]";
     }
@@ -197,7 +201,7 @@ export function CircularIconButton(props: {
       class={`w-[30px] h-[30px] rounded-full items-center justify-center transition-all duration-150 active:scale-[0.93] motion-reduce:active:scale-100 motion-reduce:transition-none shrink-0 ${
         props.active
           ? "bg-black/[0.08] border border-black/[0.15] dark:bg-white/[0.18] dark:border-white/[0.22]"
-          : isWinAcrylic()
+          : isFrostedGlass()
             ? "bg-white/58 hover:bg-white/76 border border-black/[0.09] shadow-[0_1px_1.5px_rgba(0,0,0,0.05)] dark:bg-white/[0.10] dark:hover:bg-white/[0.15] dark:border-white/[0.12]"
             : "bg-white hover:bg-[#FAFAFC] border border-black/[0.11] shadow-[0_1px_1.5px_rgba(0,0,0,0.05)] dark:bg-white/[0.10] dark:hover:bg-white/[0.15] dark:border-white/[0.12]"
       } ${props.disabled ? "opacity-45" : ""}`}
@@ -289,7 +293,7 @@ export function AppleSegmented<T extends string | number>(props: {
       {pillWidth() > 0 && (
         <View
           class={`absolute top-[3px] bottom-[3px] left-[3px] rounded-[7px] shadow-[0_1px_3px_rgba(0,0,0,0.12)] dark:shadow-[0_1px_4px_rgba(0,0,0,0.38)] border border-black/[0.05] dark:border-white/[0.13] ${
-            isWinAcrylic() ? "bg-white/72 dark:bg-white/[0.18]" : "bg-white dark:bg-[#48484C]"
+            isFrostedGlass() ? "bg-white/72 dark:bg-white/[0.18]" : "bg-white dark:bg-[#48484C]"
           }`}
           style={{
             width: pillWidth(),
@@ -308,7 +312,7 @@ export function AppleSegmented<T extends string | number>(props: {
             }}
             class={`flex-1 h-full items-center justify-center rounded-[7px] px-2 transition-opacity duration-150 ${
               pillWidth() <= 0 && active()
-                ? isWinAcrylic()
+                ? isFrostedGlass()
                   ? "bg-white/72 dark:bg-white/[0.18]"
                   : "bg-white dark:bg-[#3A3A3D]"
                 : ""
@@ -355,7 +359,7 @@ export function AppleSelect(props: {
       trigger={
         <View
           class={`h-[30px] px-2.5 rounded-[8px] flex-row items-center justify-between gap-2 ${
-            isWinAcrylic()
+            isFrostedGlass()
               ? "bg-white/58 hover:bg-white/76 border border-black/[0.09] shadow-[0_1px_1.5px_rgba(0,0,0,0.05)] dark:bg-white/[0.10] dark:hover:bg-white/[0.15] dark:border-white/[0.13]"
               : "bg-white hover:bg-[#FAFAFC] border border-black/[0.12] shadow-[0_1px_1.5px_rgba(0,0,0,0.06)] dark:bg-white/[0.11] dark:hover:bg-white/[0.15] dark:border-white/[0.13]"
           } ${props.disabled ? "opacity-55" : ""} ${props.class ?? ""}`}

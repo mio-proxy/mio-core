@@ -1394,6 +1394,23 @@ fn file_identity_string(path: &Path) -> Result<String, String> {
     Ok(format!("{}:{modified_nanos}", meta.len()))
 }
 
+pub fn resolve_builtin_archive_path() -> Option<PathBuf> {
+    let exe_path = std::env::current_exe().ok()?;
+    let exe_dir = exe_path.parent()?;
+    let mut candidates = Vec::with_capacity(3);
+    if let Some(contents_dir) = exe_dir.parent() {
+        candidates.push(
+            contents_dir
+                .join("Resources")
+                .join("kernels")
+                .join("builtin-kernel.zip"),
+        );
+    }
+    candidates.push(exe_dir.join("kernels").join("builtin-kernel.zip"));
+    candidates.push(exe_dir.join("builtin-kernel.zip"));
+    candidates.into_iter().find(|cand| cand.is_file())
+}
+
 pub fn resolve_builtin_binary_path(canonical_binary_name: &str) -> Option<PathBuf> {
     let exe_path = std::env::current_exe().ok()?;
     let exe_dir = exe_path.parent()?;
@@ -1463,10 +1480,131 @@ pub fn promote_builtin_kernel_from_source(
     Ok(true)
 }
 
+pub fn promote_builtin_kernel_from_zip(
+    archive_path: &Path,
+    bin_dir: &Path,
+    canonical_binary_name: &str,
+) -> Result<bool, String> {
+    if !archive_path.is_file() {
+        return Ok(false);
+    }
+
+    let managed_bin = bin_dir.join(canonical_binary_name);
+    let marker_path = builtin_marker_path(bin_dir, canonical_binary_name);
+    let identity = file_identity_string(archive_path)?;
+
+    if managed_bin.is_file() {
+        if !marker_path.is_file() {
+            // User-installed or downloaded kernel present; never overwrite with bundled archive.
+            return Ok(false);
+        }
+        if let Ok(existing) = std::fs::read_to_string(&marker_path)
+            && existing.trim() == identity
+        {
+            return Ok(false);
+        }
+    }
+
+    let file = std::fs::File::open(archive_path)
+        .map_err(|e| format!("Failed opening builtin archive '{}': {e}", archive_path.display()))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| format!("Invalid builtin kernel archive '{}': {e}", archive_path.display()))?;
+
+    let mut matched_idx: Option<usize> = None;
+    for i in 0..archive.len() {
+        let Ok(entry) = archive.by_index(i) else {
+            continue;
+        };
+        if entry.is_dir() {
+            continue;
+        }
+        let Ok(raw_name) = entry.name() else {
+            continue;
+        };
+        let base = raw_name.rsplit(['/', '\\']).next().unwrap_or("");
+        if base.eq_ignore_ascii_case(canonical_binary_name) {
+            matched_idx = Some(i);
+            break;
+        }
+    }
+
+    // Archive does not contain this kernel (e.g. user selected a different kernelType).
+    let Some(bin_idx) = matched_idx else {
+        return Ok(false);
+    };
+
+    let staging = create_staging_dir(bin_dir)?;
+    let promote_res: Result<(), String> = (|| {
+        let staged_bin = staging.0.join(canonical_binary_name);
+        {
+            let mut entry = archive
+                .by_index(bin_idx)
+                .map_err(|e| format!("Failed reading builtin kernel entry: {e}"))?;
+            let mut out = std::fs::File::create(&staged_bin).map_err(|e| {
+                format!("Failed creating staged kernel '{}': {e}", staged_bin.display())
+            })?;
+            std::io::copy(&mut entry, &mut out)
+                .map_err(|e| format!("Failed extracting builtin kernel: {e}"))?;
+        }
+        ensure_executable(&staged_bin)?;
+
+        let mut has_concord_version = false;
+        for i in 0..archive.len() {
+            if i == bin_idx {
+                continue;
+            }
+            let Ok(mut entry) = archive.by_index(i) else {
+                continue;
+            };
+            if entry.is_dir() {
+                continue;
+            }
+            let Ok(raw_name) = entry.name() else {
+                continue;
+            };
+            let base = raw_name.rsplit(['/', '\\']).next().unwrap_or("").to_owned();
+            if is_sidecar_runtime_file(&base) || base.eq_ignore_ascii_case(".concord.version") {
+                let dst = staging.0.join(&base);
+                let mut out = std::fs::File::create(&dst).map_err(|e| {
+                    format!("Failed creating staged builtin file '{}': {e}", dst.display())
+                })?;
+                std::io::copy(&mut entry, &mut out)
+                    .map_err(|e| format!("Failed extracting builtin file '{base}': {e}"))?;
+                if base.eq_ignore_ascii_case(".concord.version") {
+                    has_concord_version = true;
+                }
+            }
+        }
+
+        swap_staged_kernel(&staging.0, bin_dir, canonical_binary_name)?;
+        if has_concord_version {
+            let staged_ver = staging.0.join(".concord.version");
+            if staged_ver.is_file() {
+                let _ = std::fs::copy(&staged_ver, bin_dir.join(".concord.version"));
+            }
+        }
+        std::fs::write(&marker_path, identity.as_bytes()).map_err(|e| {
+            format!(
+                "Failed writing builtin marker '{}': {e}",
+                marker_path.display()
+            )
+        })?;
+        Ok(())
+    })();
+
+    promote_res?;
+    Ok(true)
+}
+
 pub fn promote_builtin_kernel_if_needed(
     bin_dir: &Path,
     canonical_binary_name: &str,
 ) -> Result<bool, String> {
+    if let Some(zip_path) = resolve_builtin_archive_path()
+        && promote_builtin_kernel_from_zip(&zip_path, bin_dir, canonical_binary_name)?
+    {
+        return Ok(true);
+    }
     let Some(source_bin) = resolve_builtin_binary_path(canonical_binary_name) else {
         return Ok(false);
     };
@@ -1918,6 +2056,68 @@ mod tests {
         assert_eq!(downloaded.len(), expected.len());
         assert_eq!(downloaded, expected);
         drop(server);
+    }
+
+    #[test]
+    fn promotes_builtin_kernel_from_zip_and_skips_unrelated_kernels() {
+        use std::io::Write;
+        let root = test_temp_dir("builtin-zip-promote");
+        let bin_dir = root.join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let sidecar = test_sidecar_name();
+        let archive_path = root.join("builtin-kernel.zip");
+
+        let write_archive = |payload: &[u8], version: &str| {
+            let file = std::fs::File::create(&archive_path).unwrap();
+            let mut zw = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("concord", opts).unwrap();
+            zw.write_all(payload).unwrap();
+            zw.start_file(sidecar, opts).unwrap();
+            zw.write_all(b"sidecar-bytes").unwrap();
+            zw.start_file(".concord.version", opts).unwrap();
+            zw.write_all(version.as_bytes()).unwrap();
+            zw.finish().unwrap();
+        };
+
+        write_archive(b"concord-v1", "0.1.0+3");
+        // Unrelated kernel request is safely skipped without touching bin_dir.
+        assert!(!promote_builtin_kernel_from_zip(&archive_path, &bin_dir, "mihomo").unwrap());
+        assert!(!bin_dir.join("mihomo").exists());
+
+        assert!(promote_builtin_kernel_from_zip(&archive_path, &bin_dir, "concord").unwrap());
+        assert_eq!(std::fs::read(bin_dir.join("concord")).unwrap(), b"concord-v1");
+        assert_eq!(std::fs::read(bin_dir.join(sidecar)).unwrap(), b"sidecar-bytes");
+        assert_eq!(
+            std::fs::read_to_string(bin_dir.join(".concord.version")).unwrap(),
+            "0.1.0+3"
+        );
+        assert!(is_promoted_builtin_kernel(&bin_dir, "concord"));
+
+        // Same archive identity is a no-op.
+        assert!(!promote_builtin_kernel_from_zip(&archive_path, &bin_dir, "concord").unwrap());
+
+        // Updated archive (different size) refreshes managed builtin copy.
+        write_archive(b"concord-v2-updated", "0.1.0+4");
+        assert!(promote_builtin_kernel_from_zip(&archive_path, &bin_dir, "concord").unwrap());
+        assert_eq!(
+            std::fs::read(bin_dir.join("concord")).unwrap(),
+            b"concord-v2-updated"
+        );
+        assert_eq!(
+            std::fs::read_to_string(bin_dir.join(".concord.version")).unwrap(),
+            "0.1.0+4"
+        );
+
+        // User-replaced binary (no marker) must never be overwritten.
+        clear_builtin_kernel_marker(&bin_dir, "concord");
+        std::fs::write(bin_dir.join("concord"), b"custom-user-concord").unwrap();
+        assert!(!promote_builtin_kernel_from_zip(&archive_path, &bin_dir, "concord").unwrap());
+        assert_eq!(
+            std::fs::read(bin_dir.join("concord")).unwrap(),
+            b"custom-user-concord"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
