@@ -8,6 +8,7 @@
 
 #[cfg(target_os = "macos")]
 fn mark_button_in_view(view: &objc2_app_kit::NSView, depth: u8) -> bool {
+    use objc2::Message;
     use objc2::rc::Retained;
     use objc2_app_kit::NSStatusBarButton;
 
@@ -18,7 +19,7 @@ fn mark_button_in_view(view: &objc2_app_kit::NSView, depth: u8) -> bool {
         if let Some(image) = button.image() {
             image.setTemplate(true);
             button.setImage(Some(&image));
-            button.setNeedsDisplay(true);
+            view.setNeedsDisplay(true);
             return true;
         }
         return false;
@@ -60,11 +61,13 @@ pub fn mark_macos_tray_icon_template() -> bool {
         if let Some(mtm) = objc2::MainThreadMarker::new() {
             return mark_on_main_thread(mtm);
         }
-        return dispatch2::DispatchQueue::main().exec_sync(|| {
-            objc2::MainThreadMarker::new()
+        let mut marked = false;
+        dispatch2::DispatchQueue::main().exec_sync(|| {
+            marked = objc2::MainThreadMarker::new()
                 .map(mark_on_main_thread)
-                .unwrap_or(false)
+                .unwrap_or(false);
         });
+        return marked;
     }
     #[cfg(not(target_os = "macos"))]
     {
