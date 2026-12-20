@@ -17,15 +17,17 @@ import {
   ExternalLinkIcon,
   FolderIcon,
   RefreshCwIcon,
+  RotateCcwIcon,
   ShieldIcon,
   TrashIcon,
 } from "../components/Icons";
 import { DOWNLOAD_MIRROR_OPTIONS, getKernelBinaryPlaceholder, supportsNativeBackdrop } from "../config";
-import { formatBytes, formatSpeed } from "../format";
-import { ACCENT_PRESETS } from "../theme";
+import { formatBytes, formatCheckTime, formatSpeed } from "../format";
+import { ACCENT_PRESETS, useAccentPalette } from "../theme";
 import { getAppShellMetadata, getRunningAppPackage } from "../updater";
 import {
   appUpdateError,
+  appUpdateLastCheckedAt,
   appUpdateProgress,
   appUpdateSource,
   appUpdateStatus,
@@ -44,6 +46,7 @@ import {
   getAppAssets,
   getAppBrand,
   getAppDataRootPath,
+  hasAppUpdateBadge,
   installAppUpdateNowAction,
   installAppUpdateOnQuitAction,
   installCustomKernelPath,
@@ -255,7 +258,12 @@ export function SettingsPage() {
             { value: "kernel", label: t("settingsTabKernel") },
             { value: "general", label: t("settingsTabGeneral") },
             { value: "appearance", label: t("settingsTabAppearance") },
-            { value: "data", label: t("settingsTabData") },
+            {
+              value: "data",
+              label: t("settingsTabData"),
+              badgeDot: hasAppUpdateBadge(),
+              badgeLabel: t("updateBadgeLabel"),
+            },
           ]}
           onChange={(tab) => settingsActiveTab.set(tab)}
         />
@@ -818,6 +826,8 @@ export function SettingsPage() {
           const updProg = appUpdateProgress();
           const updSrc = appUpdateSource();
           const updErr = appUpdateError();
+          const lastCheckedAt = appUpdateLastCheckedAt();
+          const accent = useAccentPalette();
           const dirInfo = dataDirInfo();
           const effectiveRoot = dirInfo.activeDir || dataRoot;
           const updPct =
@@ -831,10 +841,54 @@ export function SettingsPage() {
                 ? formatBytes(updProg.received)
                 : ""
             : "";
+          const statusTitle =
+            updSt === "development"
+              ? t("updateStatusDevelopment")
+              : updSt === "checking"
+                ? t("updateStatusChecking")
+                : updSt === "upToDate"
+                  ? t("updateUpToDate")
+                  : updSt === "available"
+                    ? t("updateStatusAvailable")
+                    : updSt === "downloading"
+                      ? t("updateStatusDownloading")
+                      : updSt === "ready"
+                        ? t("updateStatusReady")
+                        : updSt === "installing"
+                          ? t("updateStatusInstalling")
+                          : updSt === "error"
+                            ? t("updateStatusFailed")
+                            : t("updateStatusIdle");
+          const checkedTimeLabel = lastCheckedAt ? `${t("updateLastChecked")} ${formatCheckTime(lastCheckedAt)}` : "";
+          const sourceStamp = [updSrc, checkedTimeLabel].filter(Boolean).join(" · ");
+          const showCheckBtn =
+            updSt === "idle" ||
+            updSt === "upToDate" ||
+            updSt === "available" ||
+            updSt === "error" ||
+            updSt === "checking";
+          const isHighlightAvailable = updSt === "available" && Boolean(availUpd);
+          const isHighlightReady = updSt === "ready";
+          const showStatusCardBg = isHighlightAvailable || isHighlightReady;
+          const statusDotClass =
+            updSt === "available" || updSt === "error"
+              ? "bg-[#FF3B30]"
+              : updSt === "upToDate" || updSt === "ready"
+                ? "bg-[#34C759] dark:bg-[#30D158]"
+                : updSt === "checking" || updSt === "downloading" || updSt === "installing"
+                  ? "animate-pulse motion-reduce:animate-none"
+                  : "bg-[#8E8E93]";
+          const statusDotStyle =
+            updSt === "checking" || updSt === "downloading" || updSt === "installing"
+              ? { backgroundColor: accent.solid }
+              : undefined;
 
           return (
           <>
-            <AppleCard title={t("settingsSectionUpdate")}>
+            <AppleCard
+              title={t("settingsSectionUpdate")}
+              icon={<RotateCcwIcon size={15} color={dark() ? "#F5F5F7" : "#1D1D1F"} />}
+            >
               <View class="flex-col gap-3">
                 <View class="flex-row items-center justify-between gap-3 flex-wrap">
                   <View class="flex-1 min-w-0 gap-1">
@@ -854,18 +908,102 @@ export function SettingsPage() {
                           </Text>
                         </View>
                       )}
-                      {Boolean(updSrc) && (
-                        <View class="px-2 py-0.5 rounded-full bg-black/[0.06] dark:bg-white/[0.10]">
-                          <Text class="text-[10.5px] font-medium text-[#515156] dark:text-[#AEAEB2]">
-                            {t("updateSourceMirror", { source: updSrc })}
-                          </Text>
-                        </View>
-                      )}
                     </View>
                   </View>
 
-                  <View class="flex-row items-center gap-2 shrink-0 flex-wrap">
-                    {(updSt === "idle" || updSt === "upToDate" || updSt === "error" || updSt === "checking") && (
+                  <View class="flex-row items-center gap-2 shrink-0">
+                    <Text class="text-[12.5px] font-medium text-[#515156] dark:text-[#98989D]">
+                      {t("updateSourceLabel")}
+                    </Text>
+                    <AppleSelect
+                      class="w-[175px]"
+                      disabled={updSt === "checking" || updSt === "downloading" || updSt === "installing"}
+                      value={
+                        DOWNLOAD_MIRROR_OPTIONS.some((m) => m.value === prefs().downloadMirror)
+                          ? prefs().downloadMirror
+                          : ""
+                      }
+                      items={mirrorPresetItems()}
+                      accessibilityLabel={t("updateSourceLabel")}
+                      onChange={(val) => void updatePreferences({ downloadMirror: val })}
+                    />
+                  </View>
+                </View>
+
+                <View class="h-[1px] bg-black/[0.06] dark:bg-white/[0.08]" />
+
+                <View
+                  class={
+                    showStatusCardBg
+                      ? `flex-col gap-2.5 rounded-[11px] p-3.5 border ${
+                          isHighlightReady
+                            ? "bg-[#34C759]/10 border-[#34C759]/30 dark:bg-[#30D158]/14 dark:border-[#30D158]/30"
+                            : "border-black/[0.08] dark:border-white/[0.12]"
+                        }`
+                      : "flex-col gap-2"
+                  }
+                  style={isHighlightAvailable ? { backgroundColor: accent.softBg } : undefined}
+                >
+                  <View class="flex-row items-center gap-2 flex-wrap">
+                    <View class={`w-2.5 h-2.5 rounded-full shrink-0 ${statusDotClass}`} style={statusDotStyle} />
+                    <Text class="text-[14px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">
+                      {statusTitle}
+                    </Text>
+                    {availUpd && (updSt === "available" || updSt === "downloading" || updSt === "ready" || updSt === "installing") && (
+                      <View
+                        class="px-2 py-0.5 rounded-full"
+                        style={{
+                          backgroundColor:
+                            updSt === "ready" || updSt === "installing" ? "#34C759" : accent.solid,
+                        }}
+                      >
+                        <Text class="text-[11.5px] font-semibold text-white" style={TABULAR_NUMS_STYLE}>
+                          v{shellMeta.version} → v{availUpd.version}
+                        </Text>
+                      </View>
+                    )}
+                  </View>
+
+                  {Boolean(sourceStamp) && (
+                    <Text class="text-[12px] text-[#5C5C62] dark:text-[#8E8E93]" style={TABULAR_NUMS_STYLE}>
+                      {sourceStamp}
+                    </Text>
+                  )}
+
+                  {availUpd && (updSt === "available" || updSt === "downloading" || updSt === "ready" || updSt === "installing") && (
+                    <View class="flex-col gap-1">
+                      <Text class="text-[12.5px] text-[#1D1D1F] dark:text-[#F5F5F7]">
+                        {availUpd.notes?.trim() || t("updateNoNotes")}
+                      </Text>
+                      <Text class="text-[11.5px] text-[#5C5C62] dark:text-[#8E8E93]">
+                        {t("updatePreserveDataHint")}
+                      </Text>
+                    </View>
+                  )}
+
+                  {availUpd && !availUpd.canInstall && updSt === "available" && (
+                    <Text class="text-[12.5px] text-[#FF3B30]">
+                      {t("updateCannotInstallHint")}
+                    </Text>
+                  )}
+
+                  {updSt === "downloading" && (
+                    <View class="flex-col gap-1.5">
+                      <AppleProgressBar value={updPct} accessibilityLabel={t("updateStatusDownloading")} />
+                      <Text class="text-[12px] text-[#5C5C62] dark:text-[#8E8E93]" style={TABULAR_NUMS_STYLE}>
+                        {updProgressText || t("updateConnecting")}
+                      </Text>
+                    </View>
+                  )}
+
+                  {Boolean(updErr) && (
+                    <Text class="text-[12px] text-[#FF3B30]">
+                      {updErr}
+                    </Text>
+                  )}
+
+                  <View class="flex-row items-center justify-end gap-2 pt-1 flex-wrap">
+                    {showCheckBtn && (
                       <AppleButton
                         size="sm"
                         variant="secondary"
@@ -876,25 +1014,17 @@ export function SettingsPage() {
                       />
                     )}
                     {updSt === "available" && availUpd && (
-                      <>
-                        <AppleButton
-                          size="sm"
-                          variant="secondary"
-                          label={t("updateCheckNow")}
-                          onPress={() => void checkAppUpdate(false)}
-                        />
-                        <AppleButton
-                          size="sm"
-                          variant="primary"
-                          label={availUpd.canInstall ? t("updateDownloadBtn") : t("updateOpenReleaseBtn")}
-                          icon={
-                            availUpd.canInstall
-                              ? <DownloadIcon size={12} color="#FFFFFF" />
-                              : <ExternalLinkIcon size={12} color="#FFFFFF" />
-                          }
-                          onPress={() => void downloadAppUpdateAction()}
-                        />
-                      </>
+                      <AppleButton
+                        size="sm"
+                        variant="primary"
+                        label={availUpd.canInstall ? t("updateDownloadBtn") : t("updateOpenReleaseBtn")}
+                        icon={
+                          availUpd.canInstall
+                            ? <DownloadIcon size={12} color="#FFFFFF" />
+                            : <ExternalLinkIcon size={12} color="#FFFFFF" />
+                        }
+                        onPress={() => void downloadAppUpdateAction()}
+                      />
                     )}
                     {updSt === "downloading" && (
                       <AppleButton
@@ -920,43 +1050,17 @@ export function SettingsPage() {
                         />
                       </>
                     )}
+                    {updSt === "installing" && (
+                      <AppleButton
+                        size="sm"
+                        variant="primary"
+                        disabled
+                        label={t("updateStatusInstalling")}
+                        onPress={() => undefined}
+                      />
+                    )}
                   </View>
                 </View>
-
-                {updSt !== "idle" && (
-                  <View class="flex-col gap-1.5 pt-2 border-t border-black/[0.05] dark:border-white/[0.06]">
-                    <Text class="text-[12px] text-[#515156] dark:text-[#AEAEB2]" style={TABULAR_NUMS_STYLE}>
-                      {updSt === "checking"
-                        ? t("updateChecking")
-                        : updSt === "available" && availUpd
-                          ? t("updateFoundVersion", { version: availUpd.version })
-                          : updSt === "downloading"
-                            ? t("updateDownloading", { progress: updProgressText || "..." })
-                            : updSt === "ready"
-                              ? t("updateReadyToInstall", { version: availUpd?.version ?? shellMeta.version })
-                              : updSt === "error"
-                                ? updErr
-                                : shellMeta.hasPackagedShell
-                                  ? t("updateUpToDate")
-                                  : t("updateUnconfiguredOrDev")}
-                    </Text>
-
-                    {updSt === "downloading" && (
-                      <AppleProgressBar value={updPct} />
-                    )}
-
-                    {availUpd && (
-                      <>
-                        <Text class="text-[11.5px] text-[#5C5C62] dark:text-[#8E8E93]">
-                          {availUpd.notes?.trim() || t("updateNoNotes")}
-                        </Text>
-                        <Text class="text-[11px] text-[#5C5C62] dark:text-[#8E8E93]">
-                          {t("updatePreserveDataHint")}
-                        </Text>
-                      </>
-                    )}
-                  </View>
-                )}
 
                 <View class="flex-row items-center justify-between gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
                   <View class="flex-1 min-w-0">

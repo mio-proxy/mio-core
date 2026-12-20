@@ -29,11 +29,14 @@ import { DEFAULT_CONNECTIVITY_TARGETS, probeAllTargets } from "./connectivity";
 import { formatBytes } from "./format";
 import { translate, type TranslationKey } from "./i18n";
 import {
+  APP_UPDATE_AUTO_COOLDOWN_MS,
   checkAppUpdateWithMirrors,
-  downloadAppUpdate,
+  downloadAppUpdateWithMirrors,
   getAppShellMetadata,
   installAppUpdateAndRestart,
   installAppUpdateOnQuit,
+  isAppUpdateAbortError,
+  shouldThrottleAutoUpdateCheck,
   type AppUpdate,
   type AppUpdateStatus,
   type UpdateProgress,
@@ -296,11 +299,18 @@ export const dataDirInfo = signal<DataDirInfo>({
   isPortable: false,
   canTogglePortable: false,
 });
-export const appUpdateStatus = signal<AppUpdateStatus>("idle");
+export const appUpdateStatus = signal<AppUpdateStatus>(
+  getAppShellMetadata().hasPackagedShell ? "idle" : "development",
+);
 export const availableAppUpdate = signal<AppUpdate | null>(null);
 export const appUpdateProgress = signal<UpdateProgress | null>(null);
 export const appUpdateSource = signal<string>("");
 export const appUpdateError = signal<string>("");
+export const appUpdateLastCheckedAt = signal<number | null>(null);
+export const hasAppUpdateBadge = computed<boolean>(() => {
+  const s = appUpdateStatus();
+  return s === "available" || s === "downloading" || s === "ready" || s === "installing";
+});
 export const uwpLoopbackStatus = signal<UwpLoopbackStatus>({
   supported: false,
   exemptCount: 0,
@@ -327,14 +337,26 @@ export const kernelBusyMessage = signal<string>("");
 export const kernelDownloadProgress = signal<KernelDownloadProgress | null>(null);
 export const windowTaskbarProgress = computed<WindowProgress | null>(() => {
   const p = kernelDownloadProgress();
-  if (!p || !p.active) return null;
-  if (p.phase === "downloading" && p.totalBytes && p.totalBytes > 0) {
-    return {
-      state: "normal",
-      value: Math.max(0, Math.min(1, p.downloadedBytes / p.totalBytes)),
-    } satisfies WindowProgress;
+  if (p && p.active) {
+    if (p.phase === "downloading" && p.totalBytes && p.totalBytes > 0) {
+      return {
+        state: "normal",
+        value: Math.max(0, Math.min(1, p.downloadedBytes / p.totalBytes)),
+      } satisfies WindowProgress;
+    }
+    return { state: "indeterminate" } satisfies WindowProgress;
   }
-  return { state: "indeterminate" } satisfies WindowProgress;
+  if (appUpdateStatus() === "downloading") {
+    const up = appUpdateProgress();
+    if (up && typeof up.total === "number" && up.total > 0) {
+      return {
+        state: "normal",
+        value: Math.max(0, Math.min(1, up.received / up.total)),
+      } satisfies WindowProgress;
+    }
+    return { state: "indeterminate" } satisfies WindowProgress;
+  }
+  return null;
 });
 
 export const trafficStats = signal<TrafficStats>({
@@ -472,6 +494,11 @@ let runningCoreElevated = false;
 let uptimeBaselineSecs: number | null = null;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let autoUpdateTimer: ReturnType<typeof setInterval> | null = null;
+let appUpdatePeriodicTimer: ReturnType<typeof setInterval> | null = null;
+let appUpdateStartupTimer: ReturnType<typeof setTimeout> | null = null;
+let boundAppUpdateSource: string | null = null;
+let appUpdateCheckInFlight = false;
+let lastNotifiedUpdateVersion: string | null = null;
 let trayTrimTimer: ReturnType<typeof setTimeout> | null = null;
 let connectivityProbeTimer: ReturnType<typeof setTimeout> | null = null;
 let connectivityTestSeq = 0;
@@ -516,12 +543,27 @@ export function appendAppLog(level: LogLevel, message: string): void {
   appendLogsBatch([{ timestamp: nowHms(), level, message, source: "app" }]);
 }
 
-export function addToast(kind: ToastItem["kind"], title: string, message = ""): void {
+export function addToast(
+  kind: ToastItem["kind"],
+  title: string,
+  message = "",
+  options?: { actionLabel?: string; onAction?: () => void; durationMs?: number },
+): void {
   const id = toastSeq++;
-  toasts.update((prev) => [...prev.slice(-3), { id, kind, title, message }]);
+  toasts.update((prev) => [
+    ...prev.slice(-3),
+    {
+      id,
+      kind,
+      title,
+      message,
+      actionLabel: options?.actionLabel,
+      onAction: options?.onAction,
+    },
+  ]);
   setTimeout(() => {
     toasts.update((prev) => prev.filter((item) => item.id !== id));
-  }, 4200);
+  }, options?.durationMs ?? 4200);
 }
 
 export function dismissToast(id: number): void {
@@ -664,6 +706,40 @@ function stopAutoUpdateTimer(): void {
   }
 }
 
+function startAppUpdatePeriodicTimer(): void {
+  stopAppUpdatePeriodicTimer();
+  appUpdatePeriodicTimer = setInterval(() => {
+    if (!preferences().autoCheckAppUpdate) return;
+    void checkAppUpdate(true);
+  }, APP_UPDATE_AUTO_COOLDOWN_MS);
+}
+
+function stopAppUpdatePeriodicTimer(): void {
+  if (appUpdatePeriodicTimer !== null) {
+    clearInterval(appUpdatePeriodicTimer);
+    appUpdatePeriodicTimer = null;
+  }
+}
+
+function clearAppUpdateStartupTimer(): void {
+  if (appUpdateStartupTimer !== null) {
+    clearTimeout(appUpdateStartupTimer);
+    appUpdateStartupTimer = null;
+  }
+}
+
+export function openAppUpdateSettings(): void {
+  activeTab.set("settings");
+  settingsActiveTab.set("data");
+  windowVisible.set(true);
+}
+
+export function onWindowFocusChanged(focused: boolean): void {
+  if (focused && preferences().autoCheckAppUpdate) {
+    void checkAppUpdate(true);
+  }
+}
+
 export function onWindowVisibilityChanged(visible: boolean): void {
   if (trayTrimTimer !== null) {
     clearTimeout(trayTrimTimer);
@@ -689,6 +765,9 @@ export function onWindowVisibilityChanged(visible: boolean): void {
       startCorePolling();
     }
     startAutoUpdateTimer();
+    if (preferences().autoCheckAppUpdate) {
+      void checkAppUpdate(true);
+    }
   }
 }
 
@@ -900,11 +979,18 @@ export async function initializeApp(): Promise<void> {
     }
   }
 
-  // P2: Optional quiet startup check via NSH native updater
-  if (preferences().autoCheckAppUpdate) {
-    setTimeout(() => {
+  // P2: Optional quiet startup + periodic check via NSH native updater
+  if (!getAppShellMetadata(activeBrand.version).hasPackagedShell) {
+    if (appUpdateStatus() === "idle") {
+      appUpdateStatus.set("development");
+    }
+  } else if (preferences().autoCheckAppUpdate) {
+    clearAppUpdateStartupTimer();
+    appUpdateStartupTimer = setTimeout(() => {
+      appUpdateStartupTimer = null;
       void checkAppUpdate(true);
-    }, 2500);
+    }, 1200);
+    startAppUpdatePeriodicTimer();
   }
 }
 
@@ -914,6 +1000,8 @@ export async function shutdownCleanup(): Promise<void> {
   runningCoreElevated = false;
   stopCorePolling();
   stopAutoUpdateTimer();
+  clearAppUpdateStartupTimer();
+  stopAppUpdatePeriodicTimer();
   cancelScheduledConnectivityProbe();
   connectivityTestSeq++;
   if (activeAdapter) {
@@ -1531,6 +1619,14 @@ export async function updatePreferences(
     syncLogin.catch((err: unknown) => {
       addToast("warning", t("generalLaunchAtStartup"), err instanceof Error ? err.message : String(err));
     });
+  }
+  if (patch.autoCheckAppUpdate !== undefined) {
+    if (next.autoCheckAppUpdate) {
+      startAppUpdatePeriodicTimer();
+    } else {
+      clearAppUpdateStartupTimer();
+      stopAppUpdatePeriodicTimer();
+    }
   }
 
   const localKeySet = new Set<string>(LOCAL_PREFERENCE_KEYS);
@@ -3093,7 +3189,30 @@ export async function launchUwpLoopbackToolAction(): Promise<void> {
 }
 
 export async function checkAppUpdate(quiet = false): Promise<void> {
-  if (appUpdateStatus() === "checking" || appUpdateStatus() === "downloading") return;
+  const shellMeta = getAppShellMetadata(activeBrand.version);
+  if (!shellMeta.hasPackagedShell) {
+    appUpdateStatus.set("development");
+    if (!quiet) {
+      addToast("info", t("settingsSectionUpdate"), t("updateStatusDevelopment"));
+    }
+    return;
+  }
+
+  const currentStatus = appUpdateStatus();
+  if (
+    appUpdateCheckInFlight ||
+    currentStatus === "checking" ||
+    currentStatus === "downloading" ||
+    currentStatus === "installing"
+  ) {
+    return;
+  }
+  if (quiet && currentStatus === "ready") return;
+  if (quiet && shouldThrottleAutoUpdateCheck(appUpdateLastCheckedAt())) return;
+
+  const prevStatus = currentStatus;
+  appUpdateCheckInFlight = true;
+  boundAppUpdateSource = null;
   appUpdateStatus.set("checking");
   appUpdateError.set("");
   try {
@@ -3105,15 +3224,29 @@ export async function checkAppUpdate(quiet = false): Promise<void> {
       preferredMirror: preferences().downloadMirror,
       directLabel: t("kernelMirrorDirect"),
       locale: preferences().language,
+      onSourceAttempt: (label) => appUpdateSource.set(label),
     });
+    appUpdateLastCheckedAt.set(Date.now());
     appUpdateSource.set(sourceLabel);
     if (update) {
+      boundAppUpdateSource = sourceLabel;
       availableAppUpdate.set(update);
       appUpdateStatus.set("available");
-      if (quiet) {
-        addToast("info", t("updateFoundVersion", { version: update.version }), update.notes || undefined);
+      if (!quiet || lastNotifiedUpdateVersion !== update.version) {
+        lastNotifiedUpdateVersion = update.version;
+        addToast(
+          "info",
+          t("updateFoundVersion", { version: update.version }),
+          update.notes?.trim() || t("updateNoNotes"),
+          {
+            actionLabel: t("updateViewAction"),
+            onAction: openAppUpdateSettings,
+            durationMs: 7000,
+          },
+        );
       }
     } else {
+      boundAppUpdateSource = null;
       availableAppUpdate.set(null);
       appUpdateStatus.set("upToDate");
       if (!quiet) {
@@ -3122,57 +3255,59 @@ export async function checkAppUpdate(quiet = false): Promise<void> {
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    appUpdateLastCheckedAt.set(Date.now());
     appUpdateError.set(msg);
     if (!quiet) {
       appUpdateStatus.set("error");
       appendAppLog("warn", `Update check failed: ${msg}`);
       addToast("warning", t("settingsSectionUpdate"), msg);
     } else {
-      appUpdateStatus.set("idle");
+      appUpdateStatus.set(prevStatus === "available" ? "available" : "idle");
     }
+  } finally {
+    appUpdateCheckInFlight = false;
   }
 }
 
 export async function downloadAppUpdateAction(): Promise<void> {
   const upd = availableAppUpdate();
-  if (!upd) return;
+  if (!upd || appUpdateStatus() !== "available") return;
   if (!upd.canInstall) {
     await openUrl(upd.url);
     return;
   }
   updateAbortController?.abort();
   updateAbortController = new AbortController();
+  const initialBoundSource = boundAppUpdateSource;
+  boundAppUpdateSource = null;
   appUpdateStatus.set("downloading");
   appUpdateProgress.set({ received: 0, total: null });
   appUpdateError.set("");
   try {
-    let knownTotal: number | null = null;
-    await downloadAppUpdate(
-      (progress) => {
-        if (typeof progress.total === "number" && progress.total > 0) {
-          knownTotal = progress.total;
-        }
-        appUpdateProgress.set({
-          received: progress.received,
-          total: knownTotal ?? progress.total ?? null,
-        });
-      },
-      updateAbortController.signal,
-    );
+    const { sourceLabel } = await downloadAppUpdateWithMirrors({
+      githubUrl: activeBrand.githubUrl,
+      preferredMirror: preferences().downloadMirror,
+      directLabel: t("kernelMirrorDirect"),
+      locale: preferences().language,
+      expectedVersion: upd.version,
+      boundSourceLabel: initialBoundSource,
+      onSourceChange: (label) => appUpdateSource.set(label),
+      onProgress: (progress) => appUpdateProgress.set(progress),
+      signal: updateAbortController.signal,
+    });
+    appUpdateSource.set(sourceLabel);
     appUpdateStatus.set("ready");
     addToast("success", t("settingsSectionUpdate"), t("updateReadyToInstall", { version: upd.version }));
   } catch (err) {
-    const aborted =
-      updateAbortController?.signal.aborted ||
-      (err instanceof Error && (err.name === "AbortError" || (err as { code?: string }).code === "ABORT_ERR"));
-    if (aborted) {
-      appUpdateProgress.set(null);
+    appUpdateProgress.set(null);
+    if (isAppUpdateAbortError(err, updateAbortController?.signal)) {
+      appUpdateError.set("");
       appUpdateStatus.set("available");
       return;
     }
     const msg = err instanceof Error ? err.message : String(err);
     appUpdateError.set(msg);
-    appUpdateStatus.set("error");
+    appUpdateStatus.set("available");
     addToast("error", t("settingsSectionUpdate"), msg);
   } finally {
     updateAbortController = null;
@@ -3188,13 +3323,16 @@ export function cancelAppUpdateDownloadAction(): void {
 }
 
 export async function installAppUpdateNowAction(): Promise<void> {
+  if (appUpdateStatus() !== "ready") return;
+  appUpdateError.set("");
+  appUpdateStatus.set("installing");
   try {
     await shutdownCleanup();
     await installAppUpdateAndRestart();
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     appUpdateError.set(msg);
-    appUpdateStatus.set("error");
+    appUpdateStatus.set("ready");
     addToast("error", t("settingsSectionUpdate"), msg);
   }
 }

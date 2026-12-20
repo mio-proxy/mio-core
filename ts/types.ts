@@ -189,6 +189,8 @@ export interface ToastItem {
   kind: "info" | "success" | "warning" | "error";
   title: string;
   message: string;
+  actionLabel?: string;
+  onAction?: () => void;
 }
 
 export interface TrafficStats {

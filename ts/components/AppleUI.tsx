@@ -304,6 +304,8 @@ export function AppleSwitch(props: {
 export interface SegmentedOption<T extends string | number> {
   value: T;
   label: string;
+  badgeDot?: boolean;
+  badgeLabel?: string;
 }
 
 export function AppleSegmented<T extends string | number>(props: {
@@ -387,15 +389,24 @@ export function AppleSegmented<T extends string | number>(props: {
                 : ""
             }`}
           >
-            <Text
-              class={`${props.size === "sm" ? "text-[12px]" : "text-[13px]"} truncate ${
-                active()
-                  ? "font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]"
-                  : "font-medium text-[#515156] dark:text-[#98989D] hover:text-[#1D1D1F] dark:hover:text-[#F5F5F7]"
-              }`}
-            >
-              {opt.label}
-            </Text>
+            <View class="flex-row items-center justify-center gap-1.5 max-w-full">
+              <Text
+                class={`${props.size === "sm" ? "text-[12px]" : "text-[13px]"} truncate ${
+                  active()
+                    ? "font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]"
+                    : "font-medium text-[#515156] dark:text-[#98989D] hover:text-[#1D1D1F] dark:hover:text-[#F5F5F7]"
+                }`}
+              >
+                {opt.label}
+              </Text>
+              {opt.badgeDot && (
+                <View
+                  accessible={Boolean(opt.badgeLabel)}
+                  accessibilityLabel={opt.badgeLabel}
+                  class="w-[6.5px] h-[6.5px] rounded-full bg-[#FF3B30] shrink-0"
+                />
+              )}
+            </View>
           </View>
         );
       })}
@@ -659,6 +670,25 @@ function ToastItemCard(props: { item: ToastItem }) {
           <Text class="text-[11.5px] text-[#515156] dark:text-[#98989D] mt-0.5 line-clamp-2">
             {props.item.message}
           </Text>
+        )}
+        {props.item.actionLabel && props.item.onAction && (
+          <View class="flex-row mt-1.5">
+            <View
+              role="button"
+              accessible
+              accessibilityLabel={props.item.actionLabel}
+              onPress={() => {
+                props.item.onAction?.();
+                handleDismiss();
+              }}
+              class="px-2.5 py-1 rounded-full transition-opacity duration-150 hover:opacity-85 active:opacity-70"
+              style={{ backgroundColor: useAccentPalette().softBg }}
+            >
+              <Text class="text-[11.5px] font-semibold" style={{ color: useAccentPalette().icon }}>
+                {props.item.actionLabel}
+              </Text>
+            </View>
+          </View>
         )}
       </View>
       <View
