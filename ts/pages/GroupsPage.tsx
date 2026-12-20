@@ -319,7 +319,7 @@ export function GroupsPage() {
         {(getRow) => {
           const kind = computed(() => getRow().kind);
           return (
-            <View>
+            <View class="w-full">
               {kind() === "header" ? (
                 <GroupHeaderRow
                   getRow={() => getRow() as Extract<GroupVirtualRow, { kind: "header" }>}
@@ -460,52 +460,59 @@ function GroupNodeCard(props: {
   const isSelected = computed(() => hasNode() && props.getRow().now === name());
   const delayDisplay = computed(() => resolveDelayDisplay(delay(), testing()));
 
-  return hasNode() ? (
-    <View
-      role="button"
-      onPress={() => {
-        const nr = props.getRow();
-        const nodeName = name();
-        if (!nodeName) return;
-        if (nr.selectable || nr.canFix) {
-          void selectGroupNode(nr.groupName, nodeName);
-        } else {
-          void testSingleNodeDelay(nr.groupName, nodeName);
-        }
-      }}
-      class={`flex-1 min-w-0 rounded-[10px] p-2.5 border transition-all duration-150 active:scale-[0.98] ${
-        isSelected()
-          ? "bg-black/[0.06] border-black/[0.22] dark:bg-white/[0.10] dark:border-white/[0.28]"
-          : "bg-black/[0.025] hover:bg-black/[0.05] border-black/[0.05] dark:bg-white/[0.04] dark:hover:bg-white/[0.08] dark:border-white/[0.06]"
-      }`}
-    >
-      <View class="flex-row items-center justify-between gap-1.5">
-        <Text
-          class={`text-[12.5px] flex-1 truncate ${
+  return (
+    <View class="min-w-0 overflow-hidden">
+      {hasNode() && (
+        <View
+          testID={`card-${name()}`}
+          role="button"
+          onPress={() => {
+            const nr = props.getRow();
+            const nodeName = name();
+            if (!nodeName) return;
+            if (nr.selectable || nr.canFix) {
+              void selectGroupNode(nr.groupName, nodeName);
+            } else {
+              void testSingleNodeDelay(nr.groupName, nodeName);
+            }
+          }}
+          class={`w-full min-w-0 overflow-hidden rounded-[10px] p-2.5 border transition-all duration-150 active:scale-[0.98] ${
             isSelected()
-              ? "font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]"
-              : "font-medium text-[#3A3A3C] dark:text-[#D1D1D6]"
+              ? "bg-black/[0.06] border-black/[0.22] dark:bg-white/[0.10] dark:border-white/[0.28]"
+              : "bg-black/[0.025] hover:bg-black/[0.05] border-black/[0.05] dark:bg-white/[0.04] dark:hover:bg-white/[0.08] dark:border-white/[0.06]"
           }`}
         >
-          {name()}
-        </Text>
-        {isSelected() && <CheckIcon size={12} color={useAccentPalette().icon} />}
-      </View>
+          <View class="flex-row items-center justify-between gap-1.5 min-w-0">
+            <Text
+              class={`text-[12.5px] flex-1 min-w-0 truncate ${
+                isSelected()
+                  ? "font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]"
+                  : "font-medium text-[#3A3A3C] dark:text-[#D1D1D6]"
+              }`}
+            >
+              {name()}
+            </Text>
+            {isSelected() && (
+              <View class="shrink-0">
+                <CheckIcon size={12} color={useAccentPalette().icon} />
+              </View>
+            )}
+          </View>
 
-      <View class="flex-row items-center justify-between gap-1.5 mt-1.5">
-        <Text class="text-[11px] text-[#5C5C62] dark:text-[#8E8E93] truncate">
-          {nodeType()}
-        </Text>
-        <Text
-          class={`text-[11px] font-semibold ${delayDisplay().className}`}
-          style={TABULAR_NUMS_STYLE}
-        >
-          {delayDisplay().text}
-        </Text>
-      </View>
+          <View class="flex-row items-center justify-between gap-1.5 mt-1.5 min-w-0">
+            <Text class="text-[11px] flex-1 min-w-0 text-[#5C5C62] dark:text-[#8E8E93] truncate">
+              {nodeType()}
+            </Text>
+            <Text
+              class={`text-[11px] shrink-0 font-semibold ${delayDisplay().className}`}
+              style={TABULAR_NUMS_STYLE}
+            >
+              {delayDisplay().text}
+            </Text>
+          </View>
+        </View>
+      )}
     </View>
-  ) : (
-    <View class="flex-1 min-w-0" />
   );
 }
 
@@ -528,7 +535,7 @@ function GroupNodeRow(props: {
           : ""
       }`}
     >
-      <View class="flex-row gap-2 min-w-0">
+      <View class="grid grid-cols-3 gap-2 w-full">
         <GroupNodeCard getRow={props.getRow} colIdx={0} />
         <GroupNodeCard getRow={props.getRow} colIdx={1} />
         <GroupNodeCard getRow={props.getRow} colIdx={2} />
