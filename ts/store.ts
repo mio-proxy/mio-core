@@ -162,6 +162,10 @@ export function getCoreCapabilities(): CoreCapabilities {
   );
 }
 
+export function markMacosTrayIconTemplate(): boolean {
+  return activeAdapter?.markTrayIconTemplate?.() ?? false;
+}
+
 function requireAdapter(): ProxyCoreAdapter {
   if (!activeAdapter) {
     throw new Error("ProxyCoreAdapter has not been configured");

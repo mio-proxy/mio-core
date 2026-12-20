@@ -13,4 +13,5 @@ pub mod secret;
 pub mod startup;
 pub mod storage;
 pub mod sysproxy;
+pub mod tray;
 pub mod webui;

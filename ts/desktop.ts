@@ -6,6 +6,7 @@ import {
   getAppAssets,
   getAppBrand,
   groups,
+  markMacosTrayIconTemplate,
   onWindowVisibilityChanged,
   preferences,
   profiles,
@@ -89,6 +90,21 @@ export function setupDesktopIntegration(): () => void {
   let menuBarHidden = false;
   let lastTraySignature = "";
   let trayTimer: ReturnType<typeof setTimeout> | null = null;
+  let macosTemplateDone = false;
+  let macosTemplateTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const ensureMacosTemplate = (attempt = 0) => {
+    if (process.platform !== "macos" || macosTemplateDone) return;
+    if (markMacosTrayIconTemplate()) {
+      macosTemplateDone = true;
+      return;
+    }
+    if (attempt >= 15) return;
+    macosTemplateTimer = setTimeout(() => {
+      macosTemplateTimer = null;
+      ensureMacosTemplate(attempt + 1);
+    }, 80);
+  };
 
   effect(() => {
     const brand = getAppBrand();
@@ -260,6 +276,13 @@ export function setupDesktopIntegration(): () => void {
             windowVisible.set(true);
           },
         });
+        if (process.platform === "macos" && !macosTemplateDone) {
+          if (macosTemplateTimer !== null) {
+            clearTimeout(macosTemplateTimer);
+            macosTemplateTimer = null;
+          }
+          ensureMacosTemplate(0);
+        }
       }
     };
 
@@ -281,6 +304,10 @@ export function setupDesktopIntegration(): () => void {
     if (trayTimer !== null) {
       clearTimeout(trayTimer);
       trayTimer = null;
+    }
+    if (macosTemplateTimer !== null) {
+      clearTimeout(macosTemplateTimer);
+      macosTemplateTimer = null;
     }
     stopReopen();
     stopSecond();
