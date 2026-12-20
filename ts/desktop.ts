@@ -1,5 +1,5 @@
 import process from "process";
-import { colorScheme, effect, keymap, setColorScheme } from "nsh";
+import { colorScheme, effect, keymap, setColorScheme, type ImageAsset } from "nsh";
 import { Application, Menu, Tray, isAvailable as desktopAvailable, type MenuItem } from "nsh/desktop";
 import {
   activeTab,
@@ -21,6 +21,14 @@ import {
   updatePreferences,
   windowVisible,
 } from "./store";
+
+export function resolvePlatformTrayIcon(
+  platform: string,
+  trayIcon: ImageAsset | string,
+  macosTrayIcon?: ImageAsset | string,
+): ImageAsset | string {
+  return platform === "macos" && macosTrayIcon ? macosTrayIcon : trayIcon;
+}
 
 let desktopWired = false;
 
@@ -84,7 +92,8 @@ export function setupDesktopIntegration(): () => void {
 
   effect(() => {
     const brand = getAppBrand();
-    const { trayIcon } = getAppAssets();
+    const { trayIcon, macosTrayIcon } = getAppAssets();
+    const activeTrayIcon = resolvePlatformTrayIcon(process.platform, trayIcon, macosTrayIcon);
     const status = serviceStatus();
     const prof = selectedProfile();
     const allProfiles = profiles();
@@ -242,9 +251,9 @@ export function setupDesktopIntegration(): () => void {
         },
       ];
 
-      if (trayIcon) {
+      if (activeTrayIcon) {
         Tray.set({
-          icon: trayIcon,
+          icon: activeTrayIcon,
           tooltip: `${brand.appName} (${isRunning ? t("statusRunning") : t("statusStopped")})`,
           menu: trayMenu,
           onClick: () => {

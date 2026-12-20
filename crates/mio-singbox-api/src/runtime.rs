@@ -93,6 +93,7 @@ struct TelemetryState {
     memory_bytes: f64,
     goroutines: i32,
     groups: Vec<GroupSnapshot>,
+    groups_revision: u64,
     clash_mode: Option<ClashModeStatus>,
     connections_json: Option<String>,
     logs: VecDeque<CoreLogEntry>,
@@ -111,6 +112,7 @@ impl Default for TelemetryState {
             memory_bytes: 0.0,
             goroutines: 0,
             groups: Vec::new(),
+            groups_revision: 0,
             clash_mode: None,
             connections_json: None,
             logs: VecDeque::with_capacity(MAX_LOG_ENTRIES),
@@ -1133,6 +1135,7 @@ fn spawn_singbox_streams(
                                         let mapped = map_groups(gs);
                                         if let Ok(mut g) = tel.lock() {
                                             g.groups = mapped;
+                                            g.groups_revision = g.groups_revision.wrapping_add(1);
                                         }
                                         gn.notify_waiters();
                                     }
@@ -1496,6 +1499,7 @@ pub fn poll_core_state(after_log_id: u32) -> Result<CoreStatePoll, String> {
         download_total: guard.download_total,
         memory_bytes: guard.memory_bytes,
         goroutines: guard.goroutines,
+        groups_revision: guard.groups_revision,
         connections_json: guard.connections_json.clone(),
         new_logs,
     })
@@ -1599,6 +1603,65 @@ pub fn select_outbound(group_tag: &str, outbound_tag: &str) -> Result<(), String
     })
 }
 
+pub fn resolve_url_test_group_tag(groups: &[GroupSnapshot], tag: &str) -> Option<String> {
+    let trimmed = tag.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(grp) = groups.iter().find(|g| g.name.eq_ignore_ascii_case(trimmed)) {
+        return Some(grp.name.clone());
+    }
+    let is_auto_group = |gt: &str| {
+        let lower = gt.trim().to_ascii_lowercase();
+        lower == "urltest" || lower == "url-test" || lower == "fallback"
+    };
+    if let Some(grp) = groups.iter().find(|g| {
+        is_auto_group(&g.group_type)
+            && g.items.iter().any(|it| it.name.eq_ignore_ascii_case(trimmed))
+    }) {
+        return Some(grp.name.clone());
+    }
+    groups
+        .iter()
+        .find(|g| g.items.iter().any(|it| it.name.eq_ignore_ascii_case(trimmed)))
+        .map(|g| g.name.clone())
+}
+
+pub fn trigger_url_test(outbound_tag: &str) -> Result<(), String> {
+    let (ch, secret, tel, _) = active_channel_and_secret()?;
+    let tag = outbound_tag.trim().to_string();
+    if tag.is_empty() {
+        return Ok(());
+    }
+    let rpc_tag = {
+        let g = tel
+            .lock()
+            .map_err(|_| "Telemetry lock poisoned".to_string())?;
+        resolve_url_test_group_tag(&g.groups, &tag).unwrap_or_else(|| tag.clone())
+    };
+    tokio_rt().block_on(async move {
+        let mut grpc = tonic::client::Grpc::new(ch);
+        grpc.ready()
+            .await
+            .map_err(|e| format!("gRPC not ready: {e}"))?;
+        let path = http::uri::PathAndQuery::from_static("/daemon.StartedService/URLTest");
+        let codec = tonic::codec::ProstCodec::<UrlTestRequest, Empty>::default();
+        grpc.unary(
+            grpc_req(
+                UrlTestRequest {
+                    outbound_tag: rpc_tag,
+                },
+                &secret,
+            ),
+            path,
+            codec,
+        )
+        .await
+        .map_err(|e| format!("URLTest failed: {e}"))?;
+        Ok(())
+    })
+}
+
 pub fn url_test(outbound_tag: &str, timeout_ms: u32) -> Result<i32, String> {
     let (ch, secret, tel, gn) = active_channel_and_secret()?;
     let tag = outbound_tag.trim().to_string();
@@ -1606,8 +1669,8 @@ pub fn url_test(outbound_tag: &str, timeout_ms: u32) -> Result<i32, String> {
         return Ok(0);
     }
 
-    // Record baseline url_test_time & delay for this tag from current SubscribeGroups snapshot
-    let (baseline_time, baseline_delay) = {
+    // Record baseline url_test_time & delay and resolve group tag for sing-box 1.14 URLTest RPC
+    let (baseline_time, baseline_delay, rpc_tag) = {
         let g = tel
             .lock()
             .map_err(|_| "Telemetry lock poisoned".to_string())?;
@@ -1620,7 +1683,8 @@ pub fn url_test(outbound_tag: &str, timeout_ms: u32) -> Result<i32, String> {
                 }
             }
         }
-        found
+        let resolved = resolve_url_test_group_tag(&g.groups, &tag).unwrap_or_else(|| tag.clone());
+        (found.0, found.1, resolved)
     };
 
     tokio_rt().block_on(async move {
@@ -1633,7 +1697,7 @@ pub fn url_test(outbound_tag: &str, timeout_ms: u32) -> Result<i32, String> {
         grpc.unary(
             grpc_req(
                 UrlTestRequest {
-                    outbound_tag: tag.clone(),
+                    outbound_tag: rpc_tag,
                 },
                 &secret,
             ),
@@ -1722,6 +1786,58 @@ mod tests {
         assert!(!is_fresh_url_test_result(1700, 120, 1700, 120));
         assert!(is_fresh_url_test_result(1700, 120, 1701, 120));
         assert!(is_fresh_url_test_result(1700, 120, 1700, 0));
+    }
+
+    #[test]
+    fn resolves_url_test_group_tag_for_groups_and_leaves() {
+        let sample = vec![
+            GroupSnapshot {
+                name: "Proxy".into(),
+                group_type: "Selector".into(),
+                selectable: true,
+                now: "Auto".into(),
+                expanded: true,
+                items: vec![
+                    GroupItemSnapshot {
+                        name: "Auto".into(),
+                        item_type: "URLTest".into(),
+                        delay: 0,
+                        url_test_time: 0,
+                    },
+                    GroupItemSnapshot {
+                        name: "HK-01".into(),
+                        item_type: "VLESS".into(),
+                        delay: 0,
+                        url_test_time: 0,
+                    },
+                    GroupItemSnapshot {
+                        name: "US-01".into(),
+                        item_type: "VLESS".into(),
+                        delay: 0,
+                        url_test_time: 0,
+                    },
+                ],
+            },
+            GroupSnapshot {
+                name: "Auto".into(),
+                group_type: "URLTest".into(),
+                selectable: false,
+                now: "HK-01".into(),
+                expanded: false,
+                items: vec![GroupItemSnapshot {
+                    name: "HK-01".into(),
+                    item_type: "VLESS".into(),
+                    delay: 0,
+                    url_test_time: 0,
+                }],
+            },
+        ];
+
+        assert_eq!(resolve_url_test_group_tag(&sample, "proxy").as_deref(), Some("Proxy"));
+        assert_eq!(resolve_url_test_group_tag(&sample, "hk-01").as_deref(), Some("Auto"));
+        assert_eq!(resolve_url_test_group_tag(&sample, "US-01").as_deref(), Some("Proxy"));
+        assert_eq!(resolve_url_test_group_tag(&sample, "non-existent"), None);
+        assert_eq!(resolve_url_test_group_tag(&sample, "  "), None);
     }
 
     #[test]

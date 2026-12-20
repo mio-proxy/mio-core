@@ -134,13 +134,22 @@ let activeBrand: AppBrandConfig = DEFAULT_BRAND;
 let activeAdapter: ProxyCoreAdapter | null = null;
 let activeAppIcon: ImageAsset | string = "";
 let activeTrayIcon: ImageAsset | string = "";
+let activeMacosTrayIcon: ImageAsset | string = "";
 
 export function getAppBrand(): AppBrandConfig {
   return activeBrand;
 }
 
-export function getAppAssets(): { appIcon: ImageAsset | string; trayIcon: ImageAsset | string } {
-  return { appIcon: activeAppIcon, trayIcon: activeTrayIcon };
+export function getAppAssets(): {
+  appIcon: ImageAsset | string;
+  trayIcon: ImageAsset | string;
+  macosTrayIcon: ImageAsset | string;
+} {
+  return {
+    appIcon: activeAppIcon,
+    trayIcon: activeTrayIcon,
+    macosTrayIcon: activeMacosTrayIcon,
+  };
 }
 
 export function getCoreCapabilities(): CoreCapabilities {
@@ -438,11 +447,13 @@ export function configureMioApp(opts: {
   adapter: ProxyCoreAdapter;
   appIcon: ImageAsset | string;
   trayIcon: ImageAsset | string;
+  macosTrayIcon?: ImageAsset | string;
 }): void {
   activeBrand = opts.brand;
   activeAdapter = opts.adapter;
   activeAppIcon = opts.appIcon;
   activeTrayIcon = opts.trayIcon;
+  activeMacosTrayIcon = opts.macosTrayIcon ?? "";
   installGlobalGuiCrashHandlers();
   preferences.set(buildDefaultPreferences(opts.brand));
   privilegeStatus.set(opts.adapter.getPrivilegeStatus());
@@ -581,6 +592,15 @@ function pollOnce(): void {
           ? [...prev.downloadHistory.slice(1), snap.downloadSpeed]
           : prev.downloadHistory,
     }));
+
+    if (
+      typeof snap.groupsRevision === "number" &&
+      snap.groupsRevision > 0 &&
+      snap.groupsRevision !== lastGroupsRevision
+    ) {
+      lastGroupsRevision = snap.groupsRevision;
+      scheduleGroupsRefresh();
+    }
 
     if (
       activeTab() === "connections" &&
@@ -1087,6 +1107,7 @@ export async function startService(): Promise<boolean> {
       await persistPreferences();
     }
 
+    lastGroupsRevision = 0;
     await refreshGroups();
     await restoreProfileSelections(adapter, latestProf, groups());
     scheduleConnectivityProbe();
@@ -2029,16 +2050,97 @@ export function getSampleProfileText(): string {
   return activeAdapter?.sampleProfileContent() ?? "{}";
 }
 
+let lastGroupsRevision = 0;
+let groupsRefreshInFlight = false;
+let groupsRefreshQueued = false;
+
+function scheduleGroupsRefresh(): void {
+  if (groupsRefreshInFlight) {
+    groupsRefreshQueued = true;
+    return;
+  }
+  groupsRefreshInFlight = true;
+  void (async () => {
+    try {
+      do {
+        groupsRefreshQueued = false;
+        await refreshGroups();
+      } while (groupsRefreshQueued && serviceStatus() === "running");
+    } finally {
+      groupsRefreshInFlight = false;
+    }
+  })();
+}
+
+function reconcileGroupsStructurally(
+  prev: readonly OutboundGroup[],
+  next: readonly OutboundGroup[],
+): OutboundGroup[] {
+  const prevByName = new Map<string, OutboundGroup>();
+  for (const g of prev) {
+    prevByName.set(g.name, g);
+  }
+  let listChanged = prev.length !== next.length;
+  const out = next.map((g, gIdx) => {
+    const prevGroup = prevByName.get(g.name);
+    if (!prevGroup) {
+      listChanged = true;
+      return g;
+    }
+    if (prev[gIdx]?.name !== g.name) {
+      listChanged = true;
+    }
+    let nodesChanged = prevGroup.nodes.length !== g.nodes.length;
+    const prevNodesByName = new Map<string, OutboundNode>();
+    for (const pn of prevGroup.nodes) {
+      prevNodesByName.set(pn.name, pn);
+    }
+    const nextNodes = g.nodes.map((n, nIdx) => {
+      const pn = prevGroup.nodes[nIdx]?.name === n.name ? prevGroup.nodes[nIdx]! : prevNodesByName.get(n.name);
+      if (
+        pn &&
+        pn.name === n.name &&
+        pn.type === n.type &&
+        pn.udp === n.udp &&
+        pn.delay === n.delay &&
+        (pn.urlTestTime ?? 0) === (n.urlTestTime ?? 0)
+      ) {
+        return pn;
+      }
+      nodesChanged = true;
+      return n;
+    });
+    const metaSame =
+      prevGroup.type === g.type &&
+      prevGroup.now === g.now &&
+      prevGroup.selectable === g.selectable &&
+      prevGroup.fixed === g.fixed &&
+      Boolean(prevGroup.canFix) === Boolean(g.canFix) &&
+      prevGroup.expanded === g.expanded;
+    if (metaSame && !nodesChanged) {
+      return prevGroup;
+    }
+    listChanged = true;
+    return {
+      ...g,
+      nodes: nodesChanged ? nextNodes : prevGroup.nodes,
+    };
+  });
+  return listChanged ? out : (prev as OutboundGroup[]);
+}
+
 export async function refreshGroups(): Promise<void> {
   if (serviceStatus() !== "running" || !activeAdapter) return;
   try {
-    const prevMap = new Map(groups().map((g) => [g.name, g.expanded]));
+    const prev = groups();
+    const prevMap = new Map(prev.map((g) => [g.name, g.expanded]));
     const next = await activeAdapter.fetchGroups();
     const expandedList = next.map((g, idx) => ({
       ...g,
       expanded: prevMap.has(g.name) ? Boolean(prevMap.get(g.name)) : idx === 0,
     }));
-    groups.set(applyTestingFlagsStructurally(recalculateEffectiveDelays(expandedList)));
+    const reconciled = reconcileGroupsStructurally(prev, expandedList);
+    groups.set(applyTestingFlagsStructurally(recalculateEffectiveDelays(reconciled)));
   } catch {
     // Ignore transient fetch errors
   }
@@ -2051,6 +2153,8 @@ const inFlightNodeTests = new Map<string, Promise<number>>();
 
 function resetGroupTestState(): void {
   groupTestSession++;
+  lastGroupsRevision = 0;
+  groupsRefreshQueued = false;
   testingNodeRefCounts.clear();
   groupTestingRefCounts.clear();
   inFlightNodeTests.clear();
@@ -2228,12 +2332,144 @@ async function runDeduplicatedNodeTests(
   }
 }
 
+async function runStreamGroupUrlTest(
+  groupNames: readonly string[],
+  targetTags: readonly string[],
+  session: number,
+): Promise<void> {
+  const adapter = requireAdapter();
+  const trigger = adapter.triggerGroupUrlTest;
+  if (!trigger || targetTags.length === 0 || serviceStatus() !== "running" || session !== groupTestSession) {
+    return;
+  }
+
+  const baselines = new Map<string, { time: number; delay: number }>();
+  const tagByKey = new Map<string, string>();
+  const remainingAcquire = new Map<string, number>();
+  const pendingTargets = new Set<string>();
+  const currentByKey = new Map<string, OutboundNode>();
+  for (const g of groups()) {
+    for (const n of g.nodes) {
+      const k = n.name.toLowerCase();
+      if (!currentByKey.has(k)) {
+        currentByKey.set(k, n);
+      }
+    }
+  }
+  for (const tag of targetTags) {
+    const key = tag.toLowerCase();
+    const node = currentByKey.get(key);
+    baselines.set(key, { time: node?.urlTestTime ?? 0, delay: node?.delay ?? -1 });
+    tagByKey.set(key, tag);
+    pendingTargets.add(key);
+    remainingAcquire.set(key, (remainingAcquire.get(key) ?? 0) + 1);
+  }
+
+  acquireTestingNodes(targetTags);
+  const batches = Math.max(1, Math.ceil(targetTags.length / 10));
+  const budgetMs = Math.min(90_000, Math.max(15_000, batches * 15_000));
+  const deadline = Date.now() + budgetMs;
+
+  try {
+    await Promise.allSettled(groupNames.map((g) => trigger(g)));
+
+    while (
+      pendingTargets.size > 0 &&
+      session === groupTestSession &&
+      serviceStatus() === "running" &&
+      Date.now() < deadline
+    ) {
+      await refreshGroups();
+      if (session !== groupTestSession || serviceStatus() !== "running") break;
+
+      const latestByKey = new Map<string, OutboundNode>();
+      for (const g of groups()) {
+        for (const n of g.nodes) {
+          const k = n.name.toLowerCase();
+          if (!latestByKey.has(k)) {
+            latestByKey.set(k, n);
+          }
+        }
+      }
+
+      let releasedAny = false;
+      for (const key of Array.from(pendingTargets)) {
+        const latest = latestByKey.get(key);
+        const base = baselines.get(key);
+        if (!latest || !base) continue;
+        const fresh =
+          (latest.urlTestTime ?? 0) > base.time ||
+          (latest.delay !== base.delay && latest.delay >= 0);
+        if (fresh) {
+          pendingTargets.delete(key);
+          const rem = remainingAcquire.get(key) ?? 0;
+          if (rem > 0) {
+            remainingAcquire.delete(key);
+            const next = (testingNodeRefCounts.get(key) ?? 0) - rem;
+            if (next <= 0) testingNodeRefCounts.delete(key);
+            else testingNodeRefCounts.set(key, next);
+            releasedAny = true;
+          }
+        }
+      }
+
+      if (releasedAny) {
+        syncTestingFlagsOnGroups();
+      }
+      if (pendingTargets.size > 0) {
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    }
+  } finally {
+    if (session === groupTestSession) {
+      const timeoutPatch = new Map<string, number>();
+      if (pendingTargets.size > 0) {
+        const latestByKey = new Map<string, OutboundNode>();
+        for (const g of groups()) {
+          for (const n of g.nodes) {
+            const k = n.name.toLowerCase();
+            if (!latestByKey.has(k)) {
+              latestByKey.set(k, n);
+            }
+          }
+        }
+        for (const key of pendingTargets) {
+          const latest = latestByKey.get(key);
+          const base = baselines.get(key);
+          const tag = tagByKey.get(key);
+          if (
+            tag &&
+            (!latest || !base || latest.delay < 0 || (latest.urlTestTime ?? 0) === base.time)
+          ) {
+            timeoutPatch.set(tag, 0);
+          }
+        }
+      }
+      for (const [key, count] of remainingAcquire.entries()) {
+        const next = (testingNodeRefCounts.get(key) ?? 0) - count;
+        if (next <= 0) testingNodeRefCounts.delete(key);
+        else testingNodeRefCounts.set(key, next);
+      }
+      remainingAcquire.clear();
+      groups.update((list) =>
+        applyTestingFlagsStructurally(
+          timeoutPatch.size > 0 ? recalculateEffectiveDelays(list, timeoutPatch) : list,
+        ),
+      );
+    }
+  }
+}
+
 export async function testSingleNodeDelay(_groupName: string, nodeName: string): Promise<void> {
   if (serviceStatus() !== "running") return;
   const session = groupTestSession;
   const allGroups = groups();
   const isSubGroup = allGroups.some((g) => g.name.toLowerCase() === nodeName.toLowerCase());
   const targets = isSubGroup ? collectUniqueLeafTargets(allGroups, [nodeName]) : [nodeName];
+  if (isSubGroup && activeAdapter?.triggerGroupUrlTest) {
+    await runStreamGroupUrlTest([nodeName], targets, session);
+    return;
+  }
   await runDeduplicatedNodeTests(targets, session, 10);
 }
 
@@ -2287,7 +2523,11 @@ export async function testGroupNodes(groupName: string): Promise<void> {
 
   acquireTestingGroups([groupName]);
   try {
-    await runDeduplicatedNodeTests(targets, session, 10);
+    if (activeAdapter?.triggerGroupUrlTest) {
+      await runStreamGroupUrlTest([groupName], targets, session);
+    } else {
+      await runDeduplicatedNodeTests(targets, session, 10);
+    }
     if (
       session === groupTestSession &&
       currentGroup?.fixed &&
@@ -2313,7 +2553,11 @@ export async function testAllGroupNodes(): Promise<void> {
 
   acquireTestingGroups(allGroupNames);
   try {
-    await runDeduplicatedNodeTests(uniqueTargets, session, 10);
+    if (activeAdapter?.triggerGroupUrlTest) {
+      await runStreamGroupUrlTest(allGroupNames, uniqueTargets, session);
+    } else {
+      await runDeduplicatedNodeTests(uniqueTargets, session, 10);
+    }
   } finally {
     releaseTestingGroups(allGroupNames, session);
   }
@@ -2482,6 +2726,7 @@ async function tryReattachExistingCore(dataRoot: string): Promise<boolean> {
     if (modeCfg?.modeList.length) {
       availableModes.set(modeCfg.modeList);
     }
+    lastGroupsRevision = 0;
     await refreshGroups().catch(() => undefined);
     scheduleConnectivityProbe();
     return true;

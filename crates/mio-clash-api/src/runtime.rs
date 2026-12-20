@@ -1305,6 +1305,7 @@ pub fn poll_core_state(after_log_id: u32) -> Result<CoreStatePoll, String> {
         download_total: guard.download_total,
         memory_bytes: guard.memory_bytes,
         goroutines: 0,
+        groups_revision: 0,
         connections_json: guard.connections_json.clone(),
         new_logs,
     })

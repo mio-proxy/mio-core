@@ -126,6 +126,7 @@ export interface OutboundNode {
   type: string;
   udp: boolean;
   delay: number; // -1 untested, 0 timeout/error, >0 ms
+  urlTestTime?: number;
   testing?: boolean;
 }
 
@@ -357,6 +358,7 @@ export interface CoreStatePoll {
   downloadTotal: number;
   memoryBytes: number;
   goroutines: number;
+  groupsRevision?: number;
   connectionsJson: string | null;
   newLogs: Array<{
     id: number;
@@ -497,6 +499,7 @@ export interface ProxyCoreAdapter {
   fetchGroups(): Promise<OutboundGroup[]>;
   selectOutbound(groupName: string, nodeName: string): Promise<void>;
   unfixOutbound?(groupName: string): Promise<void>;
+  triggerGroupUrlTest?(groupName: string): Promise<void>;
   testNodeDelay(tag: string, timeoutMs?: number): Promise<number>;
   fetchModeConfig(): Promise<{ mode: string; modeList: string[] } | null>;
   setOutboundMode(mode: string): Promise<void>;

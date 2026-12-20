@@ -73,6 +73,8 @@ pub struct CoreStatePoll {
     pub download_total: f64,
     pub memory_bytes: f64,
     pub goroutines: i32,
+    #[serde(default)]
+    pub groups_revision: u64,
     pub connections_json: Option<String>,
     pub new_logs: Vec<CoreLogEntry>,
 }

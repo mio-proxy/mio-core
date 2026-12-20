@@ -21,6 +21,7 @@ import {
   groups,
   preferences,
   selectGroupNode,
+  serviceStatus,
   setAllGroupsExpanded,
   t,
   testAllGroupNodes,
@@ -47,6 +48,41 @@ function delayTextClass(delay: number): string {
   if (delay < 180) return "text-[#248A3D] dark:text-[#30D158]";
   if (delay < 450) return "text-[#C96400] dark:text-[#FF9F0A]";
   return "text-[#FF3B30] dark:text-[#FF453A]";
+}
+
+export type DelayDisplayState =
+  | { kind: "testing"; text: string; className: string }
+  | { kind: "latency"; text: string; className: string }
+  | { kind: "timeout"; text: string; className: string }
+  | { kind: "none"; text: string; className: string };
+
+export function resolveDelayDisplay(delay: number, testing: boolean): DelayDisplayState {
+  if (testing) {
+    return {
+      kind: "testing",
+      text: "...",
+      className: "text-[#5C5C62] dark:text-[#8E8E93]",
+    };
+  }
+  if (delay > 0) {
+    return {
+      kind: "latency",
+      text: `${delay} ms`,
+      className: delayTextClass(delay),
+    };
+  }
+  if (delay === 0) {
+    return {
+      kind: "timeout",
+      text: t("timeout"),
+      className: "text-[#FF3B30] dark:text-[#FF453A]",
+    };
+  }
+  return {
+    kind: "none",
+    text: "—",
+    className: "text-[#5C5C62] dark:text-[#8E8E93]",
+  };
 }
 
 export function sortGroupNodesByDelay(nodes: OutboundNode[]): OutboundNode[] {
@@ -271,10 +307,10 @@ export function GroupsPage() {
                 <LayersIcon size={20} color={dark() ? "#98989D" : "#5C5C62"} />
               </View>
               <Text class="text-[14px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] mt-1">
-                {t("groupsEmptyTitle")}
+                {serviceStatus() !== "running" ? t("groupsEmptyStoppedTitle") : t("groupsEmptyTitle")}
               </Text>
               <Text class="text-[12.5px] text-[#5C5C62] dark:text-[#98989D] text-center max-w-[380px]">
-                {t("groupsEmptyDesc")}
+                {serviceStatus() !== "running" ? t("groupsEmptyStoppedDesc") : t("groupsEmptyDesc")}
               </Text>
             </View>
           </AppleCard>
@@ -422,13 +458,7 @@ function GroupNodeCard(props: {
   const delay = computed(() => props.getRow().nodes[props.colIdx]?.delay ?? -1);
   const testing = computed(() => Boolean(props.getRow().nodes[props.colIdx]?.testing));
   const isSelected = computed(() => hasNode() && props.getRow().now === name());
-  const delayText = computed(() => {
-    if (testing()) return "...";
-    const d = delay();
-    if (d < 0) return "—";
-    if (d === 0) return t("timeout");
-    return `${d} ms`;
-  });
+  const delayDisplay = computed(() => resolveDelayDisplay(delay(), testing()));
 
   return hasNode() ? (
     <View
@@ -467,10 +497,10 @@ function GroupNodeCard(props: {
           {nodeType()}
         </Text>
         <Text
-          class={`text-[11px] font-semibold ${delayTextClass(delay())}`}
+          class={`text-[11px] font-semibold ${delayDisplay().className}`}
           style={TABULAR_NUMS_STYLE}
         >
-          {delayText()}
+          {delayDisplay().text}
         </Text>
       </View>
     </View>
