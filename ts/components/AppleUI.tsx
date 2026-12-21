@@ -305,6 +305,7 @@ export interface SegmentedOption<T extends string | number> {
   label: string;
   badgeDot?: boolean;
   badgeLabel?: string;
+  badgeTestId?: string;
 }
 
 export function AppleSegmented<T extends string | number>(props: {
@@ -400,9 +401,10 @@ export function AppleSegmented<T extends string | number>(props: {
               </Text>
               {opt.badgeDot && (
                 <View
+                  testID={opt.badgeTestId}
                   accessible={Boolean(opt.badgeLabel)}
                   accessibilityLabel={opt.badgeLabel}
-                  class="w-[6.5px] h-[6.5px] rounded-full bg-[#FF3B30] shrink-0"
+                  class="w-[6px] h-[6px] rounded-full bg-[#FF3B30] shrink-0"
                 />
               )}
             </View>

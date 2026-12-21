@@ -3,11 +3,14 @@ import { colorScheme, effect, keymap, setColorScheme, type ImageAsset } from "ns
 import { Application, Menu, Tray, isAvailable as desktopAvailable, type MenuItem } from "nsh/desktop";
 import {
   activeTab,
+  availableAppUpdate,
   getAppAssets,
   getAppBrand,
   groups,
+  hasAppUpdateBadge,
   markMacosTrayIconTemplate,
   onWindowVisibilityChanged,
+  openAppUpdateSettings,
   preferences,
   profiles,
   requestTunToggle,
@@ -121,6 +124,8 @@ export function setupDesktopIntegration(): () => void {
     const groupList = groups();
     const lang = prefs.language;
     const isRunning = status === "running";
+    const hasUpdate = hasAppUpdateBadge();
+    const updateVer = availableAppUpdate()?.version ?? "";
 
     const menuItems: (MenuItem | false | null | undefined)[] = [
       {
@@ -194,7 +199,7 @@ export function setupDesktopIntegration(): () => void {
       )
       .join(";");
     const profilesSig = allProfiles.map((p) => `${p.id}:${p.name}`).join("|");
-    const traySig = `${brand.appName}|${isRunning}|${lang}|${prefs.systemProxyEnabled}|${prefs.tunEnabled}|${prefs.outboundMode}|${prof?.id ?? ""}|${profilesSig}|${groupNodesSig}`;
+    const traySig = `${brand.appName}|${isRunning}|${lang}|${prefs.systemProxyEnabled}|${prefs.tunEnabled}|${prefs.outboundMode}|${prof?.id ?? ""}|${profilesSig}|${groupNodesSig}|${hasUpdate}:${updateVer}`;
     if (traySig === lastTraySignature) {
       return;
     }
@@ -257,6 +262,10 @@ export function setupDesktopIntegration(): () => void {
           })),
         },
         { type: "separator" },
+        hasUpdate && {
+          label: updateVer ? t("updateFoundVersion", { version: updateVer }) : t("updateViewAction"),
+          onSelect: () => openAppUpdateSettings(),
+        },
         {
           label: t("trayShowWindow"),
           onSelect: () => {

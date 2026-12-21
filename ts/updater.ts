@@ -10,6 +10,7 @@ import {
   type UpdateProgress,
 } from "nsh/updater";
 import { DOWNLOAD_MIRROR_OPTIONS } from "./config";
+import type { UpdateSourcePriority } from "./types";
 
 export type { AppUpdate, RunningPackage, UpdateProgress };
 
@@ -25,6 +26,7 @@ export type AppUpdateStatus =
   | "error";
 
 export const APP_UPDATE_AUTO_COOLDOWN_MS = 3_600_000;
+export const APP_UPDATE_QUIET_RETRY_COOLDOWN_MS = 300_000;
 
 export function shouldThrottleAutoUpdateCheck(
   lastCheckAtMs: number | null,
@@ -53,8 +55,9 @@ const BUILTIN_APP_MIRRORS: Array<{ label: string; prefix: string }> = DOWNLOAD_M
 
 export function buildAppUpdateManifestCandidates(
   githubUrl: string,
-  preferredMirror: string,
+  priority: UpdateSourcePriority,
   directLabel: string,
+  preferredMirror = "",
 ): UpdateManifestCandidate[] {
   const baseRepo = githubUrl.trim().replace(/\/+$/, "");
   const officialUrl = `${baseRepo}/releases/latest/download/latest.json`;
@@ -71,21 +74,28 @@ export function buildAppUpdateManifestCandidates(
 
   const rawMirror = preferredMirror.trim();
   const normalizedMirror = rawMirror ? `${rawMirror.replace(/\/+$/, "")}/` : "";
+  const customMirrorCandidate = (): UpdateManifestCandidate | null => {
+    if (!normalizedMirror) return null;
+    const preset = BUILTIN_APP_MIRRORS.find(
+      (m) => m.prefix.toLowerCase() === normalizedMirror.toLowerCase(),
+    );
+    const label = preset
+      ? preset.label
+      : normalizedMirror.replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
+    return { label, url: `${normalizedMirror}${officialUrl}` };
+  };
 
-  if (!normalizedMirror) {
+  const custom = customMirrorCandidate();
+  if (priority === "official") {
     pushUnique(direct);
+    if (custom) pushUnique(custom);
     for (const m of BUILTIN_APP_MIRRORS) {
       pushUnique({ label: m.label, url: `${m.prefix}${officialUrl}` });
     }
     return out;
   }
 
-  const preset = BUILTIN_APP_MIRRORS.find(
-    (m) => m.prefix.toLowerCase() === normalizedMirror.toLowerCase(),
-  );
-  const label = preset ? preset.label : normalizedMirror.replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
-  pushUnique({ label, url: `${normalizedMirror}${officialUrl}` });
-
+  if (custom) pushUnique(custom);
   for (const m of BUILTIN_APP_MIRRORS) {
     pushUnique({ label: m.label, url: `${m.prefix}${officialUrl}` });
   }
@@ -136,15 +146,17 @@ function makeAbortError(): Error {
 
 export async function checkAppUpdateWithMirrors(options: {
   githubUrl: string;
-  preferredMirror: string;
+  priority: UpdateSourcePriority;
+  preferredMirror?: string;
   directLabel: string;
   locale: string;
   onSourceAttempt?: (label: string) => void;
 }): Promise<{ update: AppUpdate | null; sourceLabel: string }> {
   const candidates = buildAppUpdateManifestCandidates(
     options.githubUrl,
-    options.preferredMirror,
+    options.priority,
     options.directLabel,
+    options.preferredMirror ?? "",
   );
   let lastErr: unknown = null;
   for (const cand of candidates) {
@@ -164,7 +176,8 @@ export async function checkAppUpdateWithMirrors(options: {
 
 export async function downloadAppUpdateWithMirrors(options: {
   githubUrl: string;
-  preferredMirror: string;
+  priority: UpdateSourcePriority;
+  preferredMirror?: string;
   directLabel: string;
   locale: string;
   expectedVersion: string;
@@ -173,18 +186,13 @@ export async function downloadAppUpdateWithMirrors(options: {
   onProgress?: (progress: UpdateProgress) => void;
   signal?: AbortSignal | null;
 }): Promise<{ sourceLabel: string }> {
-  const baseCandidates = buildAppUpdateManifestCandidates(
+  const candidates = buildAppUpdateManifestCandidates(
     options.githubUrl,
-    options.preferredMirror,
+    options.priority,
     options.directLabel,
+    options.preferredMirror ?? "",
   );
-  const boundIdx = options.boundSourceLabel
-    ? baseCandidates.findIndex((c) => c.label === options.boundSourceLabel)
-    : -1;
-  const candidates =
-    boundIdx > 0
-      ? [baseCandidates[boundIdx]!, ...baseCandidates.slice(0, boundIdx), ...baseCandidates.slice(boundIdx + 1)]
-      : baseCandidates;
+  let boundLabel = options.boundSourceLabel ?? null;
   let lastErr: unknown = null;
 
   for (let i = 0; i < candidates.length; i++) {
@@ -195,13 +203,17 @@ export async function downloadAppUpdateWithMirrors(options: {
     options.onSourceChange?.(cand.label);
     options.onProgress?.({ received: 0, total: null });
 
-    const useBound = i === 0 && boundIdx >= 0;
+    const useBound = boundLabel !== null && cand.label === boundLabel;
+    boundLabel = null;
     if (!useBound) {
       try {
         const rechecked = await checkForUpdate({
           url: cand.url,
           locale: options.locale,
         });
+        if (options.signal?.aborted) {
+          throw makeAbortError();
+        }
         if (!rechecked || !rechecked.canInstall || rechecked.version !== options.expectedVersion) {
           lastErr = `${cand.label}: Release changed`;
           continue;
@@ -223,6 +235,7 @@ export async function downloadAppUpdateWithMirrors(options: {
     try {
       await downloadUpdate(
         (progress) => {
+          if (options.signal?.aborted) return;
           if (typeof progress.total === "number" && progress.total > 0) {
             knownTotal = progress.total;
           }

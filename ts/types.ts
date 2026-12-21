@@ -18,7 +18,8 @@ export type KernelType =
   | "clash-rs"
   | "meow";
 export type KernelCacheCleanupPolicy = "clearOnChange" | "never";
-export type SettingsCategory = "kernel" | "general" | "appearance" | "data";
+export type SettingsCategory = "kernel" | "general" | "appearance" | "data" | "about";
+export type UpdateSourcePriority = "mirror" | "official";
 export type TerminalShell = "cmd" | "powershell";
 export type CopyShellFormat = "cmd" | "powershell" | "bash";
 export type OutboundMode = string;
@@ -66,6 +67,7 @@ export interface PlatformPreferences {
 export interface SyncedPreferences {
   kernelCacheCleanupPolicy: KernelCacheCleanupPolicy;
   downloadMirror: string;
+  updateSourcePriority: UpdateSourcePriority;
   coreLogLevel: LogLevel;
   outboundMode: OutboundMode;
   autoDisconnectOnSwitch: boolean;

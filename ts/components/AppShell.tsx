@@ -314,6 +314,7 @@ export function AppShell() {
                   )}
                   {item.id === "settings" && hasAppUpdateBadge() && (
                     <View
+                      testID="sidebar-update-dot"
                       accessible
                       accessibilityLabel={t("updateBadgeLabel")}
                       class="w-2 h-2 rounded-full bg-[#FF3B30] shrink-0"

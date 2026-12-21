@@ -12,6 +12,7 @@ import type {
   PlatformKey,
   PlatformPreferences,
   SyncedPreferences,
+  UpdateSourcePriority,
   WindowBackdropMode,
 } from "./types";
 
@@ -127,6 +128,7 @@ export function buildDefaultPreferences(brand: AppBrandConfig): AppPreferences {
     kernelCacheCleanupPolicy: "clearOnChange",
     lastInstalledKernelType: null,
     downloadMirror: "",
+    updateSourcePriority: "mirror",
     subscriptionUserAgent: brand.defaultSubscriptionUa,
     autoCheckAppUpdate: true,
     privacyMode: false,
@@ -169,6 +171,7 @@ export const PLATFORM_PREFERENCE_KEYS = [
 export const SYNCED_PREFERENCE_KEYS = [
   "kernelCacheCleanupPolicy",
   "downloadMirror",
+  "updateSourcePriority",
   "coreLogLevel",
   "outboundMode",
   "autoDisconnectOnSwitch",
@@ -297,12 +300,15 @@ export function mergeAppPreferences(
       ? Math.max(10, Math.min(24, Math.round(merged.editorFontSize)))
       : defaults.editorFontSize;
   const cloudSyncProvider: CloudSyncProviderCode = merged.cloudSyncProvider === 1 ? 1 : 0;
+  const updateSourcePriority: UpdateSourcePriority =
+    merged.updateSourcePriority === "official" ? "official" : "mirror";
 
   return {
     ...merged,
     windowBackdrop,
     kernelType,
     downloadMirror,
+    updateSourcePriority,
     editorFontSize,
     cloudSyncProvider,
   };

@@ -30,6 +30,7 @@ import { formatBytes } from "./format";
 import { translate, type TranslationKey } from "./i18n";
 import {
   APP_UPDATE_AUTO_COOLDOWN_MS,
+  APP_UPDATE_QUIET_RETRY_COOLDOWN_MS,
   checkAppUpdateWithMirrors,
   downloadAppUpdateWithMirrors,
   getAppShellMetadata,
@@ -309,7 +310,10 @@ export const appUpdateError = signal<string>("");
 export const appUpdateLastCheckedAt = signal<number | null>(null);
 export const hasAppUpdateBadge = computed<boolean>(() => {
   const s = appUpdateStatus();
-  return s === "available" || s === "downloading" || s === "ready" || s === "installing";
+  if (s === "available" || s === "downloading" || s === "ready" || s === "installing") {
+    return true;
+  }
+  return s === "error" && availableAppUpdate() !== null;
 });
 export const uwpLoopbackStatus = signal<UwpLoopbackStatus>({
   supported: false,
@@ -557,8 +561,11 @@ let pollTimer: ReturnType<typeof setInterval> | null = null;
 let autoUpdateTimer: ReturnType<typeof setInterval> | null = null;
 let appUpdatePeriodicTimer: ReturnType<typeof setInterval> | null = null;
 let appUpdateStartupTimer: ReturnType<typeof setTimeout> | null = null;
+let appUpdateConnectTimer: ReturnType<typeof setTimeout> | null = null;
 let boundAppUpdateSource: string | null = null;
 let appUpdateCheckInFlight = false;
+let appUpdateDownloadInFlight = false;
+let lastQuietUpdateFailureAt: number | null = null;
 let lastNotifiedUpdateVersion: string | null = null;
 let trayTrimTimer: ReturnType<typeof setTimeout> | null = null;
 let connectivityProbeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -787,12 +794,44 @@ function clearAppUpdateStartupTimer(): void {
     clearTimeout(appUpdateStartupTimer);
     appUpdateStartupTimer = null;
   }
+  if (appUpdateConnectTimer !== null) {
+    clearTimeout(appUpdateConnectTimer);
+    appUpdateConnectTimer = null;
+  }
+}
+
+function scheduleQuietUpdateCheckAfterConnect(): void {
+  if (appUpdateConnectTimer !== null) {
+    clearTimeout(appUpdateConnectTimer);
+    appUpdateConnectTimer = null;
+  }
+  if (
+    preferences().autoCheckAppUpdate &&
+    appUpdateLastCheckedAt() === null &&
+    getAppShellMetadata(activeBrand.version).hasPackagedShell
+  ) {
+    lastQuietUpdateFailureAt = null;
+    appUpdateConnectTimer = setTimeout(() => {
+      appUpdateConnectTimer = null;
+      void checkAppUpdate(true);
+    }, 1500);
+  }
 }
 
 export function openAppUpdateSettings(): void {
   activeTab.set("settings");
-  settingsActiveTab.set("data");
+  settingsActiveTab.set("about");
   windowVisible.set(true);
+}
+
+export function onAboutTabOpened(): void {
+  if (
+    preferences().autoCheckAppUpdate &&
+    appUpdateStatus() === "idle" &&
+    getAppShellMetadata(activeBrand.version).hasPackagedShell
+  ) {
+    void checkAppUpdate(true);
+  }
 }
 
 export function onWindowFocusChanged(focused: boolean): void {
@@ -1229,6 +1268,7 @@ export async function startService(): Promise<boolean> {
     uptimeSeconds.set(0);
     ioSummary.set({ inboundCount: prepared.inboundCount, outboundCount: prepared.outboundCount });
     serviceStatus.set("running");
+    scheduleQuietUpdateCheckAfterConnect();
     if (preferences().tunEnabled && !privilegeStatus().isElevated) {
       void refreshPrivilegeStatus();
     }
@@ -1461,6 +1501,7 @@ async function fastRestartCore(options?: {
     ioSummary.set({ inboundCount: prepared.inboundCount, outboundCount: prepared.outboundCount });
     runningCoreElevated = Boolean(privilegeStatus().isElevated) || preferences().tunEnabled;
     serviceStatus.set("running");
+    scheduleQuietUpdateCheckAfterConnect();
     if (preferences().tunEnabled && !privilegeStatus().isElevated) {
       void refreshPrivilegeStatus();
     }
@@ -1688,6 +1729,9 @@ export async function updatePreferences(
       clearAppUpdateStartupTimer();
       stopAppUpdatePeriodicTimer();
     }
+  }
+  if (patch.updateSourcePriority !== undefined || patch.downloadMirror !== undefined) {
+    boundAppUpdateSource = null;
   }
 
   const localKeySet = new Set<string>(LOCAL_PREFERENCE_KEYS);
@@ -2872,6 +2916,7 @@ async function tryReattachExistingCore(dataRoot: string): Promise<boolean> {
     runningCoreElevated = Boolean(privilegeStatus().isElevated) || p.tunEnabled;
     uptimeSeconds.set(0);
     serviceStatus.set("running");
+    scheduleQuietUpdateCheckAfterConnect();
     if (windowVisible()) {
       startCorePolling();
     }
@@ -3269,7 +3314,17 @@ export async function checkAppUpdate(quiet = false): Promise<void> {
     return;
   }
   if (quiet && currentStatus === "ready") return;
-  if (quiet && shouldThrottleAutoUpdateCheck(appUpdateLastCheckedAt())) return;
+  if (
+    quiet &&
+    (shouldThrottleAutoUpdateCheck(appUpdateLastCheckedAt()) ||
+      shouldThrottleAutoUpdateCheck(
+        lastQuietUpdateFailureAt,
+        Date.now(),
+        APP_UPDATE_QUIET_RETRY_COOLDOWN_MS,
+      ))
+  ) {
+    return;
+  }
 
   const prevStatus = currentStatus;
   appUpdateCheckInFlight = true;
@@ -3282,11 +3337,13 @@ export async function checkAppUpdate(quiet = false): Promise<void> {
     }
     const { update, sourceLabel } = await checkAppUpdateWithMirrors({
       githubUrl: activeBrand.githubUrl,
+      priority: preferences().updateSourcePriority,
       preferredMirror: preferences().downloadMirror,
       directLabel: t("kernelMirrorDirect"),
       locale: preferences().language,
       onSourceAttempt: (label) => appUpdateSource.set(label),
     });
+    lastQuietUpdateFailureAt = null;
     appUpdateLastCheckedAt.set(Date.now());
     appUpdateSource.set(sourceLabel);
     if (update) {
@@ -3316,14 +3373,17 @@ export async function checkAppUpdate(quiet = false): Promise<void> {
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    appUpdateLastCheckedAt.set(Date.now());
-    appUpdateError.set(msg);
     if (!quiet) {
+      appUpdateLastCheckedAt.set(Date.now());
+      appUpdateError.set(msg);
       appUpdateStatus.set("error");
       appendAppLog("warn", `Update check failed: ${msg}`);
       addToast("warning", t("settingsSectionUpdate"), msg);
     } else {
-      appUpdateStatus.set(prevStatus === "available" ? "available" : "idle");
+      lastQuietUpdateFailureAt = Date.now();
+      appUpdateStatus.set(
+        prevStatus === "available" ? "available" : prevStatus === "upToDate" ? "upToDate" : "idle",
+      );
     }
   } finally {
     appUpdateCheckInFlight = false;
@@ -3332,13 +3392,16 @@ export async function checkAppUpdate(quiet = false): Promise<void> {
 
 export async function downloadAppUpdateAction(): Promise<void> {
   const upd = availableAppUpdate();
-  if (!upd || appUpdateStatus() !== "available") return;
+  const status = appUpdateStatus();
+  if (appUpdateDownloadInFlight || !upd || (status !== "available" && status !== "error")) return;
   if (!upd.canInstall) {
     await openUrl(upd.url);
     return;
   }
   updateAbortController?.abort();
-  updateAbortController = new AbortController();
+  const controller = new AbortController();
+  updateAbortController = controller;
+  appUpdateDownloadInFlight = true;
   const initialBoundSource = boundAppUpdateSource;
   boundAppUpdateSource = null;
   appUpdateStatus.set("downloading");
@@ -3347,6 +3410,7 @@ export async function downloadAppUpdateAction(): Promise<void> {
   try {
     const { sourceLabel } = await downloadAppUpdateWithMirrors({
       githubUrl: activeBrand.githubUrl,
+      priority: preferences().updateSourcePriority,
       preferredMirror: preferences().downloadMirror,
       directLabel: t("kernelMirrorDirect"),
       locale: preferences().language,
@@ -3354,14 +3418,14 @@ export async function downloadAppUpdateAction(): Promise<void> {
       boundSourceLabel: initialBoundSource,
       onSourceChange: (label) => appUpdateSource.set(label),
       onProgress: (progress) => appUpdateProgress.set(progress),
-      signal: updateAbortController.signal,
+      signal: controller.signal,
     });
     appUpdateSource.set(sourceLabel);
     appUpdateStatus.set("ready");
     addToast("success", t("settingsSectionUpdate"), t("updateReadyToInstall", { version: upd.version }));
   } catch (err) {
     appUpdateProgress.set(null);
-    if (isAppUpdateAbortError(err, updateAbortController?.signal)) {
+    if (isAppUpdateAbortError(err, controller.signal)) {
       appUpdateError.set("");
       appUpdateStatus.set("available");
       return;
@@ -3371,7 +3435,10 @@ export async function downloadAppUpdateAction(): Promise<void> {
     appUpdateStatus.set("available");
     addToast("error", t("settingsSectionUpdate"), msg);
   } finally {
-    updateAbortController = null;
+    if (updateAbortController === controller) {
+      updateAbortController = null;
+    }
+    appUpdateDownloadInFlight = false;
   }
 }
 
