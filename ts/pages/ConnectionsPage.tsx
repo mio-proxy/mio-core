@@ -1,4 +1,4 @@
-import { List, Scroll, Text, View, computed, createMotion, signal } from "nsh";
+import { Image, List, Scroll, Text, View, computed, createMotion, effect, signal } from "nsh";
 import { Input } from "nsh/base";
 import {
   AppleButton,
@@ -11,9 +11,20 @@ import {
   isDark,
   isFrostedGlass,
 } from "../components/AppleUI";
-import { ActivityIcon, CopyIcon, SearchIcon, TrashIcon, XIcon } from "../components/Icons";
+import { ActivityIcon, AppWindowIcon, CopyIcon, SearchIcon, TrashIcon, XIcon } from "../components/Icons";
 import { formatBytes, formatDateTime } from "../format";
-import { closeAllConnectionsAction, closeConnectionById, connections, copyToClipboard, t } from "../store";
+import { extractProcessName, maskAddress, maskChain, maskDomainOrIp, maskProcessPath } from "../privacy";
+import {
+  closeAllConnectionsAction,
+  closeConnectionById,
+  connections,
+  copyToClipboard,
+  groups,
+  privacyMode,
+  processIcons,
+  requestProcessIcons,
+  t,
+} from "../store";
 import type { ConnectionFilter, ConnectionItem } from "../types";
 
 export function ConnectionsPage() {
@@ -57,6 +68,33 @@ export function ConnectionsPage() {
     if (!id) return null;
     return connections().find((c) => c.id === id) ?? null;
   });
+
+  const groupNameSet = computed(() => new Set(groups().map((g) => g.name.toLowerCase())));
+
+  effect(() => {
+    const paths: string[] = [];
+    const sel = selectedConn()?.metadata.processPath;
+    if (sel) paths.push(sel);
+    for (const c of filtered().slice(0, 40)) {
+      if (c.metadata.processPath) paths.push(c.metadata.processPath);
+    }
+    if (paths.length > 0) {
+      requestProcessIcons(paths);
+    }
+  });
+
+  const renderProcessIcon = (rawPath: string, boxSize: string, imgSize: string, fallbackSize: number) => {
+    const iconUri = () => (rawPath ? processIcons()[rawPath.trim()] ?? null : null);
+    return (
+      <View class={`${boxSize} rounded-[8px] bg-black/[0.045] dark:bg-white/[0.08] items-center justify-center shrink-0 overflow-hidden`}>
+        {iconUri() ? (
+          <Image src={iconUri()!} class={`${imgSize} object-contain`} />
+        ) : (
+          <AppWindowIcon size={fallbackSize} color={dark() ? "#98989D" : "#5C5C62"} />
+        )}
+      </View>
+    );
+  };
 
   const detailRow = (label: string, value: string) => (
     <View selectable class="flex-col gap-0.5 py-2 border-b border-black/[0.05] dark:border-white/[0.06]">
@@ -133,14 +171,18 @@ export function ConnectionsPage() {
           {(getItem) => {
             const item = () => getItem();
             const isSelected = () => selectedId() === item().id;
-            const hostTitle = () =>
-              item().metadata.host || `${item().metadata.destinationIP}:${item().metadata.destinationPort}`;
+            const procPath = () => item().metadata.processPath || "";
+            const procName = () => extractProcessName(procPath());
+            const hostTitle = () => {
+              const raw = item().metadata.host || `${item().metadata.destinationIP}:${item().metadata.destinationPort}`;
+              return maskDomainOrIp(raw, privacyMode());
+            };
 
             return (
               <View
                 role="button"
                 onPress={() => openDetail(item().id)}
-                class={`rounded-[12px] px-3.5 py-2.5 ${cardSurfaceClass()} transition-colors duration-150 ${
+                class={`rounded-[12px] px-3.5 py-2.5 ${cardSurfaceClass()} transition-colors duration-150 flex-row items-center gap-3 ${
                   isSelected()
                     ? isFrostedGlass()
                       ? "border-black/[0.24] dark:border-white/[0.32] bg-white/68 dark:bg-white/[0.15]"
@@ -150,44 +192,50 @@ export function ConnectionsPage() {
                       : "hover:bg-white/92 dark:hover:bg-[#323236]/84"
                 }`}
               >
-                <View class="flex-row items-center justify-between gap-2">
-                  <View class="flex-row items-center gap-2 flex-1 min-w-0">
-                    <View class="px-1.5 py-0.5 rounded-[5px] bg-black/[0.06] dark:bg-white/[0.10] shrink-0">
-                      <Text class="text-[10.5px] font-bold uppercase text-[#3A3A3C] dark:text-[#D1D1D6]">
-                        {item().metadata.network || "TCP"}
+                {renderProcessIcon(procPath(), "w-8 h-8", "w-5 h-5", 16)}
+
+                <View class="flex-1 min-w-0">
+                  <View class="flex-row items-center justify-between gap-2">
+                    <View class="flex-row items-center gap-2 flex-1 min-w-0">
+                      <View class="px-1.5 py-0.5 rounded-[5px] bg-black/[0.06] dark:bg-white/[0.10] shrink-0">
+                        <Text class="text-[10.5px] font-bold uppercase text-[#3A3A3C] dark:text-[#D1D1D6]">
+                          {item().metadata.network || "TCP"}
+                        </Text>
+                      </View>
+                      <Text class="text-[13px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] flex-1 truncate">
+                        {hostTitle()}
                       </Text>
                     </View>
-                    <Text class="text-[13px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] flex-1 truncate">
-                      {hostTitle()}
-                    </Text>
-                  </View>
 
-                  <View class="flex-row items-center gap-2 shrink-0">
-                    <View
-                      class={`px-2 py-0.5 rounded-full ${
-                        item().active
-                          ? "bg-[#34C759]/14 dark:bg-[#30D158]/20"
-                          : "bg-black/[0.05] dark:bg-white/[0.08]"
-                      }`}
-                    >
-                      <Text
-                        class={`text-[10.5px] font-semibold ${
-                          item().active ? "text-[#248A3D] dark:text-[#30D158]" : "text-[#5C5C62] dark:text-[#8E8E93]"
+                    <View class="flex-row items-center gap-2 shrink-0">
+                      <View
+                        class={`px-2 py-0.5 rounded-full ${
+                          item().active
+                            ? "bg-[#34C759]/14 dark:bg-[#30D158]/20"
+                            : "bg-black/[0.05] dark:bg-white/[0.08]"
                         }`}
                       >
-                        {item().active ? t("connFilterActive") : t("connFilterClosed")}
-                      </Text>
+                        <Text
+                          class={`text-[10.5px] font-semibold ${
+                            item().active ? "text-[#248A3D] dark:text-[#30D158]" : "text-[#5C5C62] dark:text-[#8E8E93]"
+                          }`}
+                        >
+                          {item().active ? t("connFilterActive") : t("connFilterClosed")}
+                        </Text>
+                      </View>
                     </View>
                   </View>
-                </View>
 
-                <View class="flex-row items-center justify-between gap-2 mt-1.5">
-                  <Text class="text-[11.5px] text-[#515156] dark:text-[#98989D] flex-1 truncate">
-                    {item().metadata.type} · {item().rule || "final"} → {item().chains.join(" / ") || "direct"}
-                  </Text>
-                  <Text class="text-[11.5px] font-medium text-[#515156] dark:text-[#AEAEB2] shrink-0" style={TABULAR_NUMS_STYLE}>
-                    ↑ {formatBytes(item().upload)} · ↓ {formatBytes(item().download)}
-                  </Text>
+                  <View class="flex-row items-center justify-between gap-2 mt-1.5">
+                    <Text class="text-[11.5px] text-[#515156] dark:text-[#98989D] flex-1 truncate">
+                      {procName() ? `${procName()} · ` : ""}
+                      {item().metadata.type} · {item().rule || "final"} →{" "}
+                      {maskChain(item().chains, privacyMode(), groupNameSet()).join(" / ") || "direct"}
+                    </Text>
+                    <Text class="text-[11.5px] font-medium text-[#515156] dark:text-[#AEAEB2] shrink-0" style={TABULAR_NUMS_STYLE}>
+                      ↑ {formatBytes(item().upload)} · ↓ {formatBytes(item().download)}
+                    </Text>
+                  </View>
                 </View>
               </View>
             );
@@ -223,16 +271,25 @@ export function ConnectionsPage() {
                 {(() => {
                   const c = selectedConn();
                   if (!c) return null;
+                  const masked = privacyMode();
                   return (
                     <View class="flex-col">
-                      {detailRow(t("connDetailHost"), c.metadata.host || c.metadata.destinationIP)}
-                      {detailRow(t("connDetailAddress"), `${c.metadata.destinationIP}:${c.metadata.destinationPort}`)}
-                      {detailRow(t("connDetailSource"), `${c.metadata.sourceIP}:${c.metadata.sourcePort}`)}
+                      {detailRow(t("connDetailHost"), maskDomainOrIp(c.metadata.host || c.metadata.destinationIP, masked))}
+                      {detailRow(t("connDetailAddress"), maskAddress(c.metadata.destinationIP, c.metadata.destinationPort, masked))}
+                      {detailRow(t("connDetailSource"), maskAddress(c.metadata.sourceIP, c.metadata.sourcePort, masked))}
                       {detailRow(t("connDetailInbound"), `${c.metadata.type} (${c.metadata.network})`)}
                       {detailRow(t("connDetailProtocol"), c.metadata.protocol || c.metadata.dnsMode || "—")}
-                      {detailRow(t("connDetailRule"), c.rulePayload ? `${c.rule} (${c.rulePayload})` : c.rule)}
-                      {detailRow(t("connDetailChain"), c.chains.join(" → "))}
-                      {detailRow(t("connDetailProcess"), c.metadata.processPath)}
+                      {detailRow(t("connDetailRule"), c.rulePayload ? `${c.rule} (${maskDomainOrIp(c.rulePayload, masked)})` : c.rule)}
+                      {detailRow(t("connDetailChain"), maskChain(c.chains, masked, groupNameSet()).join(" → "))}
+                      <View selectable class="flex-col gap-1 py-2 border-b border-black/[0.05] dark:border-white/[0.06]">
+                        <Text class="text-[11px] font-medium text-[#5C5C62] dark:text-[#8E8E93]">{t("connDetailProcess")}</Text>
+                        <View class="flex-row items-center gap-2 min-w-0">
+                          {renderProcessIcon(c.metadata.processPath || "", "w-6 h-6", "w-4 h-4", 13)}
+                          <Text class="text-[12.5px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7] flex-1">
+                            {maskProcessPath(c.metadata.processPath, masked) || "—"}
+                          </Text>
+                        </View>
+                      </View>
                       {detailRow(t("connDetailTraffic"), `↑ ${formatBytes(c.upload)} / ↓ ${formatBytes(c.download)}`)}
                       {detailRow(t("connDetailStart"), formatDateTime(c.start))}
 
@@ -243,7 +300,12 @@ export function ConnectionsPage() {
                           class="flex-1"
                           label={t("connDetailCopy")}
                           icon={<CopyIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
-                          onPress={() => void copyToClipboard(c.chains.join(" -> ") || c.metadata.host)}
+                          onPress={() =>
+                            void copyToClipboard(
+                              maskChain(c.chains, masked, groupNameSet()).join(" -> ") ||
+                                maskDomainOrIp(c.metadata.host, masked),
+                            )
+                          }
                         />
                         {c.active && (
                           <AppleButton

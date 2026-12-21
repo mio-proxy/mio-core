@@ -9,6 +9,7 @@ pub mod loopback;
 pub mod net;
 pub mod privilege;
 pub mod process;
+pub mod process_icon;
 pub mod secret;
 pub mod startup;
 pub mod storage;

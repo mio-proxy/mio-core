@@ -369,6 +369,12 @@ export const trafficStats = signal<TrafficStats>({
   uploadHistory: emptyHistory(),
   downloadHistory: emptyHistory(),
 });
+export const processIcons = signal<Record<string, string | null>>({});
+export const privacyMode = computed<boolean>(() => Boolean(preferences().privacyMode));
+
+export async function togglePrivacyMode(): Promise<void> {
+  await updatePreferences({ privacyMode: !preferences().privacyMode });
+}
 
 export const ioSummary = signal<InboundOutboundSummary>({ inboundCount: 0, outboundCount: 0 });
 export const connectivityResults = signal<ConnectivityResult[]>(
@@ -492,6 +498,61 @@ let lastConnectionsRaw: string | null = null;
 let activeRuntimeEndpoint: PreparedRuntime | null = null;
 let runningCoreElevated = false;
 let uptimeBaselineSecs: number | null = null;
+const inFlightProcessIcons = new Set<string>();
+const PROCESS_ICON_CACHE_LIMIT = 256;
+const PROCESS_ICON_BATCH_SIZE = 8;
+
+export function requestProcessIcons(rawPaths: readonly string[]): void {
+  const resolver = activeAdapter?.resolveProcessIcons;
+  if (!resolver) return;
+  const current = processIcons();
+  const pending: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of rawPaths) {
+    const key = raw.trim();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    if (key in current || inFlightProcessIcons.has(key)) continue;
+    pending.push(key);
+    if (pending.length >= PROCESS_ICON_BATCH_SIZE) break;
+  }
+  if (pending.length === 0) return;
+  for (const key of pending) {
+    inFlightProcessIcons.add(key);
+  }
+  void resolver(pending)
+    .then((resolved) => {
+      processIcons.update((prev) => {
+        const next: Record<string, string | null> = { ...prev };
+        for (const key of pending) {
+          const val = resolved[key];
+          next[key] = typeof val === "string" && val.length > 0 ? val : null;
+        }
+        const keys = Object.keys(next);
+        if (keys.length > PROCESS_ICON_CACHE_LIMIT) {
+          const dropCount = keys.length - PROCESS_ICON_CACHE_LIMIT;
+          for (let i = 0; i < dropCount; i++) {
+            delete next[keys[i]!];
+          }
+        }
+        return next;
+      });
+    })
+    .catch(() => {
+      processIcons.update((prev) => {
+        const next: Record<string, string | null> = { ...prev };
+        for (const key of pending) {
+          if (!(key in next)) next[key] = null;
+        }
+        return next;
+      });
+    })
+    .finally(() => {
+      for (const key of pending) {
+        inFlightProcessIcons.delete(key);
+      }
+    });
+}
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let autoUpdateTimer: ReturnType<typeof setInterval> | null = null;
 let appUpdatePeriodicTimer: ReturnType<typeof setInterval> | null = null;

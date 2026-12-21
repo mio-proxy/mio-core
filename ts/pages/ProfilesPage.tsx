@@ -39,6 +39,7 @@ import {
   inspectAndFormatDraft,
   openProfileInExternalEditor,
   preferences,
+  privacyMode,
   profiles,
   readProfileContent,
   saveProfile,
@@ -693,6 +694,7 @@ export function ProfilesPage() {
               <View class="flex-col gap-1.5">
                 <Text class="text-[12px] font-medium text-[#515156] dark:text-[#98989D]">{t("profilesUrl")}</Text>
                 <Input
+                  masked={privacyMode()}
                   value={draftUrl()}
                   onChange={({ value }) => draftUrl.set(value)}
                   placeholder={t("profilesUrlPlaceholder")}

@@ -13,7 +13,6 @@ import {
 import type { JSX } from "nsh/jsx-runtime";
 import { Progress, Select, Switch, type SelectItem } from "nsh/base";
 import { isFrostedHudBackdrop, isWindowsAcrylic } from "../config";
-import { formatSpeed } from "../format";
 import { MOTION_DURATION, POPUP_MOTION_PROPS, POPUP_TRANSITION_CLASS } from "../motion";
 import { dismissToast, preferences, privilegeStatus, toasts } from "../store";
 import { isDarkAppearance, useAccentPalette } from "../theme";
@@ -523,7 +522,7 @@ export function TrafficChart(props: {
   lineColor: string;
   fillTopColor: string;
   fillBottomColor: string;
-  peakLabel: string;
+  peakLabel?: string;
   height?: number;
 }) {
   const height = () => props.height ?? 70;
@@ -538,8 +537,8 @@ export function TrafficChart(props: {
         if (w <= 4 || h <= 4) return;
 
         const dark = isDark();
-        const padTop = 10;
-        const padBottom = 6;
+        const padTop = 6;
+        const padBottom = 4;
         const plotH = Math.max(10, h - padTop - padBottom);
         const vals = props.data.length >= 2 ? props.data : [0, 0];
         const peak = Math.max(1024, ...vals);
@@ -594,13 +593,6 @@ export function TrafficChart(props: {
         cx.lineCap = "round";
         cx.lineJoin = "round";
         cx.stroke();
-
-        cx.font = "500 10px Inter";
-        cx.fontVariantNumeric = "tabular-nums";
-        cx.textAlign = "right";
-        cx.textBaseline = "top";
-        cx.fillStyle = dark ? "rgba(255,255,255,0.68)" : "rgba(29,29,31,0.72)";
-        cx.fillText(`${props.peakLabel}: ${formatSpeed(Math.max(...vals))}`, w - 2, 0);
       }}
     />
   );

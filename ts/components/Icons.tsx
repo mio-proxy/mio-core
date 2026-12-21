@@ -618,6 +618,49 @@ export function TrashIcon(props: IconProps) {
   );
 }
 
+// eye
+export function EyeIcon(props: IconProps) {
+  return (
+    <VectorIcon
+      {...props}
+      shapes={[
+        { kind: "path", d: "M2.4 12s3.7-6.2 9.6-6.2S21.6 12 21.6 12s-3.7 6.2-9.6 6.2S2.4 12 2.4 12Z" },
+        { kind: "circle", cx: 12, cy: 12, r: 2.7 },
+      ]}
+    />
+  );
+}
+
+// eye.slash
+export function EyeOffIcon(props: IconProps) {
+  return (
+    <VectorIcon
+      {...props}
+      shapes={[
+        { kind: "path", d: "M4.0 4.0 L20.0 20.0" },
+        { kind: "path", d: "M9.9 6.1A9.8 9.8 0 0 1 12 5.8c5.9 0 9.6 6.2 9.6 6.2a16.8 16.8 0 0 1-3.1 3.7" },
+        { kind: "path", d: "M6.2 8.2A16.5 16.5 0 0 0 2.4 12s3.7 6.2 9.6 6.2a9.8 9.8 0 0 0 4.2-.9" },
+        { kind: "path", d: "M10.2 10.2a2.7 2.7 0 0 0 3.6 3.6" },
+      ]}
+    />
+  );
+}
+
+// macwindow
+export function AppWindowIcon(props: IconProps) {
+  return (
+    <VectorIcon
+      {...props}
+      shapes={[
+        { kind: "rect", x: 3.2, y: 4.6, w: 17.6, h: 14.8, rx: 3.0 },
+        { kind: "path", d: "M3.2 8.8h17.6" },
+        { kind: "circle", cx: 6.4, cy: 6.7, r: 0.75, fill: true },
+        { kind: "circle", cx: 8.8, cy: 6.7, r: 0.75, fill: true },
+      ]}
+    />
+  );
+}
+
 // magnifyingglass
 export function SearchIcon(props: IconProps) {
   return (

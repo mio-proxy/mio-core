@@ -13,7 +13,8 @@ import {
 } from "../components/AppleUI";
 import { CopyIcon, SearchIcon, TerminalSquareIcon, TrashIcon } from "../components/Icons";
 import { computeLogSelection } from "../config";
-import { clearLogsAction, copyToClipboard, logs, t } from "../store";
+import { maskLogMessage } from "../privacy";
+import { clearLogsAction, copyToClipboard, logs, privacyMode, t } from "../store";
 import { useAccentPalette } from "../theme";
 import type { LogEntry, LogSourceFilter } from "../types";
 
@@ -41,9 +42,9 @@ function levelPillClass(level: string): string {
   }
 }
 
-export function formatLogLine(l: LogEntry): string {
+export function formatLogLine(l: LogEntry, masked = false): string {
   const src = l.source === "app" ? "[APP] " : "";
-  return `[${l.timestamp}] ${src}[${l.level.toUpperCase()}] ${l.message}`;
+  return `[${l.timestamp}] ${src}[${l.level.toUpperCase()}] ${maskLogMessage(l.message, masked)}`;
 }
 
 export function LogsPage() {
@@ -114,7 +115,7 @@ export function LogsPage() {
     if (sel.size === 0) return;
     const dump = filteredLogs()
       .filter((l) => sel.has(l.id))
-      .map(formatLogLine)
+      .map((l) => formatLogLine(l, privacyMode()))
       .join("\n");
     if (dump) {
       void copyToClipboard(dump);
@@ -174,7 +175,9 @@ export function LogsPage() {
             accessibilityLabel={t("logsCopyAll")}
             icon={<CopyIcon size={13} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
             onPress={() => {
-              const dump = filteredLogs().map(formatLogLine).join("\n");
+              const dump = filteredLogs()
+                .map((l) => formatLogLine(l, privacyMode()))
+                .join("\n");
               void copyToClipboard(dump);
             }}
           />
@@ -270,13 +273,15 @@ export function LogsPage() {
                             onSelect: copySelectedLogs,
                           }
                         : null,
-                      { label: t("logsCopyLine"), onSelect: () => void copyToClipboard(formatLogLine(item)) },
-                      { label: t("logsCopyMessage"), onSelect: () => void copyToClipboard(item.message) },
+                      { label: t("logsCopyLine"), onSelect: () => void copyToClipboard(formatLogLine(item, privacyMode())) },
+                      { label: t("logsCopyMessage"), onSelect: () => void copyToClipboard(maskLogMessage(item.message, privacyMode())) },
                       { type: "separator" },
                       {
                         label: t("logsCopyAll"),
                         onSelect: () => {
-                          const dump = filteredLogs().map(formatLogLine).join("\n");
+                          const dump = filteredLogs()
+                            .map((l) => formatLogLine(l, privacyMode()))
+                            .join("\n");
                           void copyToClipboard(dump);
                         },
                       },
@@ -306,7 +311,7 @@ export function LogsPage() {
                   <Text class="text-[10px] font-bold uppercase">{entry().level}</Text>
                 </View>
                 <Text class="flex-1 font-mono text-[12px] text-[#1D1D1F] dark:text-[#E5E5EA]">
-                  {entry().message}
+                  {maskLogMessage(entry().message, privacyMode())}
                 </Text>
                 <View
                   role="button"
@@ -319,7 +324,7 @@ export function LogsPage() {
                     } else {
                       selectedIds.set(new Set([item.id]));
                       anchorId.set(item.id);
-                      void copyToClipboard(formatLogLine(item));
+                      void copyToClipboard(formatLogLine(item, privacyMode()));
                     }
                   }}
                   class={`p-1 rounded-[5px] shrink-0 ${

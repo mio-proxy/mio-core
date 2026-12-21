@@ -31,6 +31,7 @@ import {
   hasAppUpdateBadge,
   kernelInfo,
   preferences,
+  privacyMode,
   privilegeStatus,
   profiles,
   reportGuiCrash,
@@ -38,6 +39,7 @@ import {
   selectedProfile,
   serviceStatus,
   t,
+  togglePrivacyMode,
   toggleService,
   uptimeSeconds,
 } from "../store";
@@ -48,11 +50,13 @@ import { GroupsPage } from "../pages/GroupsPage";
 import { LogsPage } from "../pages/LogsPage";
 import { ProfilesPage } from "../pages/ProfilesPage";
 import { SettingsPage } from "../pages/SettingsPage";
-import { PageTransition, StatusDot, TABULAR_NUMS_STYLE, ToastStack, isDark, isFrostedGlass, isWinAcrylic } from "./AppleUI";
+import { AppleIconButton, PageTransition, StatusDot, TABULAR_NUMS_STYLE, ToastStack, isDark, isFrostedGlass, isWinAcrylic } from "./AppleUI";
 import {
   AnimatedNavIcon,
   CheckIcon,
   ChevronDownIcon,
+  EyeIcon,
+  EyeOffIcon,
   FileCodeIcon,
   PauseIcon,
   PlayIcon,
@@ -406,7 +410,23 @@ export function AppShell() {
             </Text>
           </View>
 
-          <View class="flex-1 min-w-0 flex-row items-center justify-end">
+          <View class="flex-1 min-w-0 flex-row items-center justify-end gap-2">
+            <View desktop={{ windowDrag: false }}>
+              <AppleIconButton
+                size="sm"
+                variant="ghost"
+                active={privacyMode()}
+                accessibilityLabel={privacyMode() ? t("privacyModeOn") : t("privacyModeTooltip")}
+                icon={
+                  privacyMode() ? (
+                    <EyeOffIcon size={14} color="#FFFFFF" />
+                  ) : (
+                    <EyeIcon size={14} color={isDark() ? "#AEAEB2" : "#515156"} />
+                  )
+                }
+                onPress={() => void togglePrivacyMode()}
+              />
+            </View>
             <View
               role="button"
               onPress={() => activeTab.set("settings")}

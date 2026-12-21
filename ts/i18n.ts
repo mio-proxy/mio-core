@@ -327,6 +327,12 @@ const zhCN = {
   updateAutoCheck: "自动检查更新",
   updateAutoCheckDesc: "启动时、后台定时及切回窗口时静默检查（每小时最多一次）",
 
+  privacyMode: "隐私模式",
+  privacyModeDesc: "截图或演示时一键遮罩节点名、域名、IP、订阅链接、路径与同步地址（快捷键 Cmd/Ctrl+Shift+P）",
+  privacyModeOn: "隐私模式已开启（点击关闭）",
+  privacyModeOff: "隐私模式已关闭",
+  privacyModeTooltip: "开启隐私模式",
+
   backupLocalTitle: "本地打包备份 (.zip)",
   backupLocalDesc: "备份 synced 设置（其中端口/TUN/内核类型按 windows/macos/linux 各自独立保存，互不覆盖）与配置；local/ 下的机器独占数据与凭据不会导出。",
   backupExportZip: "导出 .zip 备份",
@@ -719,6 +725,12 @@ const en: typeof zhCN = {
   updateCannotInstallHint: "Current install folder is not writable. Open the release page to download manually.",
   updateAutoCheck: "Automatically check for updates",
   updateAutoCheckDesc: "Silently check on launch, periodically, and when returning to the app (at most once per hour)",
+
+  privacyMode: "Privacy Mode",
+  privacyModeDesc: "Mask node names, domains, IPs, subscription URLs, paths, and sync endpoints for screenshots (Cmd/Ctrl+Shift+P)",
+  privacyModeOn: "Privacy Mode is ON (click to show)",
+  privacyModeOff: "Privacy Mode is OFF",
+  privacyModeTooltip: "Enable Privacy Mode",
 
   backupLocalTitle: "Local Archive Backup (.zip)",
   backupLocalDesc: "Includes synced preferences (keeping OS-specific port/TUN/kernel under platforms.windows/macos/linux isolated) and profiles; local/ machine-only data stays excluded.",

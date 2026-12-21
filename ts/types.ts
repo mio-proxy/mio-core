@@ -46,6 +46,7 @@ export interface LocalPreferences {
   minimizeToTray: boolean;
   autoConnect: boolean;
   autoCheckAppUpdate: boolean;
+  privacyMode: boolean;
   selectedProfileId: string | null;
   lastInstalledKernelType: KernelType | null;
   lastApiHost: string;
@@ -451,6 +452,7 @@ export interface ProxyCoreAdapter {
   openDirectory(path: string): Promise<void>;
   trimWorkingSet(): boolean;
   markTrayIconTemplate?(): boolean;
+  resolveProcessIcons?(paths: string[]): Promise<Record<string, string>>;
   setCrashLogDir?(dataDir: string): void;
   recordGuiCrash?(source: string, message: string, stack: string): string;
 

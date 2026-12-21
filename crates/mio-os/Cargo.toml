@@ -19,10 +19,13 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
+  "Win32_Graphics_Gdi",
   "Win32_Networking_WinInet",
   "Win32_Security",
   "Win32_Security_Cryptography",
+  "Win32_Storage_FileSystem",
   "Win32_System_Diagnostics_Debug",
+  "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_JobObjects",
   "Win32_System_Kernel",
   "Win32_System_Registry",
@@ -41,15 +44,27 @@ objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
   "std",
   "NSApplication",
+  "NSBitmapImageRep",
   "NSButton",
   "NSControl",
+  "NSGraphics",
+  "NSGraphicsContext",
   "NSImage",
+  "NSImageRep",
   "NSResponder",
+  "NSRunningApplication",
   "NSStatusBarButton",
   "NSView",
   "NSWindow",
+  "NSWorkspace",
 ] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
   "std",
   "NSArray",
+  "NSData",
+  "NSDictionary",
+  "NSGeometry",
+  "NSString",
+  "NSURL",
+  "objc2-core-foundation",
 ] }

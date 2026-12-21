@@ -23,6 +23,7 @@ import {
 } from "../components/Icons";
 import { DOWNLOAD_MIRROR_OPTIONS, getKernelBinaryPlaceholder, supportsNativeBackdrop } from "../config";
 import { formatBytes, formatCheckTime, formatSpeed } from "../format";
+import { maskPath } from "../privacy";
 import { ACCENT_PRESETS, useAccentPalette } from "../theme";
 import { getAppShellMetadata, getRunningAppPackage } from "../updater";
 import {
@@ -61,6 +62,7 @@ import {
   launchUwpLoopbackToolAction,
   openDataDirectory,
   preferences,
+  privacyMode,
   privilegeStatus,
   relaunchAsAdmin,
   resetAllDataAction,
@@ -325,7 +327,7 @@ export function SettingsPage() {
                   )}
                   {Boolean(kernel().path) && (
                     <Text class="text-[11.5px] font-mono text-[#5C5C62] dark:text-[#8E8E93] truncate">
-                      {kernel().path}
+                      {maskPath(kernel().path, privacyMode())}
                     </Text>
                   )}
                 </View>
@@ -650,6 +652,22 @@ export function SettingsPage() {
                   checked={prefs().useProxyForRemoteUpdates}
                   accessibilityLabel={t("generalProxyRemoteUpdate")}
                   onChange={(useProxyForRemoteUpdates) => void updatePreferences({ useProxyForRemoteUpdates })}
+                />
+              </View>
+
+              <View class="flex-row items-center justify-between gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
+                <View class="flex-1 min-w-0">
+                  <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
+                    {t("privacyMode")}
+                  </Text>
+                  <Text class="text-[11.5px] text-[#5C5C62] dark:text-[#8E8E93]">
+                    {t("privacyModeDesc")}
+                  </Text>
+                </View>
+                <AppleSwitch
+                  checked={privacyMode()}
+                  accessibilityLabel={t("privacyMode")}
+                  onChange={(next) => void updatePreferences({ privacyMode: next })}
                 />
               </View>
 
@@ -1086,7 +1104,7 @@ export function SettingsPage() {
                   <View class="flex-1 min-w-0">
                     <Text class="text-[12px] text-[#515156] dark:text-[#98989D]">{t("dataDirLabel")}</Text>
                     <Text class="text-[12px] font-mono text-[#1D1D1F] dark:text-[#E5E5EA] truncate">
-                      {effectiveRoot}
+                      {maskPath(effectiveRoot, privacyMode())}
                     </Text>
                   </View>
                   <View class="flex-row items-center gap-1.5 shrink-0">

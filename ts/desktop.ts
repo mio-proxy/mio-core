@@ -18,6 +18,7 @@ import {
   setOutboundModeAction,
   shutdownCleanup,
   t,
+  togglePrivacyMode,
   toggleService,
   updatePreferences,
   windowVisible,
@@ -64,6 +65,9 @@ export function setupDesktopIntegration(): () => void {
       const next = current === "dark" || (current === "system" && colorScheme() === "dark") ? "light" : "dark";
       setColorScheme(next);
       void updatePreferences({ theme: next });
+    },
+    "mod+shift+p": () => {
+      void togglePrivacyMode();
     },
   });
 

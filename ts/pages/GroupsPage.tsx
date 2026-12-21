@@ -21,10 +21,12 @@ import {
   ZapIcon,
 } from "../components/Icons";
 import { shouldDisplayGroup } from "../config";
+import { maskNodeName } from "../privacy";
 import {
   availableModes,
   groups,
   preferences,
+  privacyMode,
   selectGroupNode,
   serviceStatus,
   setAllGroupsExpanded,
@@ -239,6 +241,8 @@ export function GroupsPage() {
     return out;
   });
 
+  const groupNameSet = computed(() => new Set(groups().map((g) => g.name.toLowerCase())));
+
   const surfaceCls = () =>
     isFrostedGlass()
       ? "bg-white/46 dark:bg-white/[0.08] border-white/45 dark:border-white/[0.12]"
@@ -344,6 +348,7 @@ export function GroupsPage() {
                   getRow={() => getRow() as Extract<GroupVirtualRow, { kind: "header" }>}
                   surfaceCls={surfaceCls}
                   dark={dark}
+                  groupNameSet={groupNameSet}
                 />
               ) : kind() === "preview" ? (
                 <GroupPreviewRow
@@ -354,6 +359,7 @@ export function GroupsPage() {
                 <GroupNodeRow
                   getRow={() => getRow() as Extract<GroupVirtualRow, { kind: "nodeRow" }>}
                   surfaceCls={surfaceCls}
+                  groupNameSet={groupNameSet}
                 />
               )}
             </View>
@@ -368,11 +374,13 @@ function GroupHeaderRow(props: {
   getRow: () => Extract<GroupVirtualRow, { kind: "header" }>;
   surfaceCls: () => string;
   dark: () => boolean;
+  groupNameSet: () => ReadonlySet<string>;
 }) {
   const isFirst = computed(() => props.getRow().isFirst);
   const name = computed(() => props.getRow().group.name);
   const groupType = computed(() => props.getRow().group.type);
   const now = computed(() => props.getRow().group.now);
+  const nowDisplay = computed(() => maskNodeName(now(), privacyMode(), props.groupNameSet()));
   const hasNow = computed(() => Boolean(now()));
   const expanded = computed(() => props.getRow().group.expanded);
   const hasFixed = computed(() => Boolean(props.getRow().group.fixed));
@@ -406,7 +414,7 @@ function GroupHeaderRow(props: {
         {hasNow() && (
           <View class="px-2 py-0.5 rounded-full bg-black/[0.065] dark:bg-white/[0.11] max-w-[200px]">
             <Text class="text-[11px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
-              {now()}
+              {nowDisplay()}
             </Text>
           </View>
         )}
@@ -470,9 +478,11 @@ function GroupPreviewRow(props: {
 function GroupNodeCard(props: {
   getRow: () => Extract<GroupVirtualRow, { kind: "nodeRow" }>;
   colIdx: number;
+  groupNameSet: () => ReadonlySet<string>;
 }) {
   const hasNode = computed(() => Boolean(props.getRow().nodes[props.colIdx]));
   const name = computed(() => props.getRow().nodes[props.colIdx]?.name ?? "");
+  const displayName = computed(() => maskNodeName(name(), privacyMode(), props.groupNameSet()));
   const nodeType = computed(() => props.getRow().nodes[props.colIdx]?.type ?? "");
   const delay = computed(() => props.getRow().nodes[props.colIdx]?.delay ?? -1);
   const testing = computed(() => Boolean(props.getRow().nodes[props.colIdx]?.testing));
@@ -509,7 +519,7 @@ function GroupNodeCard(props: {
                   : "font-medium text-[#3A3A3C] dark:text-[#D1D1D6]"
               }`}
             >
-              {name()}
+              {displayName()}
             </Text>
             {isSelected() && (
               <View class="shrink-0">
@@ -538,6 +548,7 @@ function GroupNodeCard(props: {
 function GroupNodeRow(props: {
   getRow: () => Extract<GroupVirtualRow, { kind: "nodeRow" }>;
   surfaceCls: () => string;
+  groupNameSet: () => ReadonlySet<string>;
 }) {
   const isFirstRow = computed(() => props.getRow().isFirstRow);
   const isLastRow = computed(() => props.getRow().isLastRow);
@@ -555,9 +566,9 @@ function GroupNodeRow(props: {
       }`}
     >
       <View class="grid grid-cols-3 gap-2 w-full">
-        <GroupNodeCard getRow={props.getRow} colIdx={0} />
-        <GroupNodeCard getRow={props.getRow} colIdx={1} />
-        <GroupNodeCard getRow={props.getRow} colIdx={2} />
+        <GroupNodeCard getRow={props.getRow} colIdx={0} groupNameSet={props.groupNameSet} />
+        <GroupNodeCard getRow={props.getRow} colIdx={1} groupNameSet={props.groupNameSet} />
+        <GroupNodeCard getRow={props.getRow} colIdx={2} groupNameSet={props.groupNameSet} />
       </View>
     </View>
   );

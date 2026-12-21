@@ -11,6 +11,7 @@ import {
   pickAndInspectLocalBackupAction,
   cleanupStagedBackupFile,
   preferences,
+  privacyMode,
   restoreCloudSyncAction,
   restoreLocalBackupAction,
   saveCloudSyncConfigAction,
@@ -187,6 +188,7 @@ export function BackupSyncSection() {
                     {t("cloudWebDavServerUrl")}
                   </Text>
                   <Input
+                    masked={privacyMode()}
                     value={webdavServerUrl()}
                     onChange={({ value }) => webdavServerUrl.set(value)}
                     placeholder="https://dav.example.com/dav"
@@ -211,6 +213,7 @@ export function BackupSyncSection() {
                     {t("cloudWebDavUsername")}
                   </Text>
                   <Input
+                    masked={privacyMode()}
                     value={webdavUsername()}
                     onChange={({ value }) => webdavUsername.set(value)}
                     placeholder="user@example.com"
@@ -239,6 +242,7 @@ export function BackupSyncSection() {
                     {t("cloudS3Endpoint")}
                   </Text>
                   <Input
+                    masked={privacyMode()}
                     value={s3Endpoint()}
                     onChange={({ value }) => s3Endpoint.set(value)}
                     placeholder="https://s3.amazonaws.com"
@@ -263,6 +267,7 @@ export function BackupSyncSection() {
                     {t("cloudS3Bucket")}
                   </Text>
                   <Input
+                    masked={privacyMode()}
                     value={s3Bucket()}
                     onChange={({ value }) => s3Bucket.set(value)}
                     placeholder="my-backups"
@@ -287,6 +292,7 @@ export function BackupSyncSection() {
                     {t("cloudS3AccessKeyId")}
                   </Text>
                   <Input
+                    masked={privacyMode()}
                     value={s3AccessKeyId()}
                     onChange={({ value }) => s3AccessKeyId.set(value)}
                     placeholder="AKIA..."

@@ -251,13 +251,20 @@ export function DashboardPage() {
               lineColor={dark() ? "#FF9F0A" : "#D97706"}
               fillTopColor={dark() ? "rgba(255,159,10,0.26)" : "rgba(217,119,6,0.22)"}
               fillBottomColor="rgba(217,119,6,0.0)"
-              peakLabel={t("peakRate")}
             />
-            <View class="flex-row items-center justify-between">
-              <Text class="text-[11px] text-[#5C5C62] dark:text-[#98989D]">{t("statTotal")}</Text>
-              <Text class="text-[11.5px] font-medium text-[#515156] dark:text-[#AEAEB2]" style={TABULAR_NUMS_STYLE}>
-                {formatBytes(stats().uploadTotal)}
-              </Text>
+            <View class="flex-row items-center justify-between gap-2">
+              <View class="flex-row items-center gap-1 min-w-0">
+                <Text class="text-[11px] text-[#5C5C62] dark:text-[#98989D] shrink-0">{t("peakRate")}</Text>
+                <Text class="text-[11.5px] font-medium text-[#515156] dark:text-[#AEAEB2] truncate" style={TABULAR_NUMS_STYLE}>
+                  {formatSpeed(Math.max(0, ...stats().uploadHistory))}
+                </Text>
+              </View>
+              <View class="flex-row items-center gap-1 shrink-0">
+                <Text class="text-[11px] text-[#5C5C62] dark:text-[#98989D]">{t("statTotal")}</Text>
+                <Text class="text-[11.5px] font-medium text-[#515156] dark:text-[#AEAEB2]" style={TABULAR_NUMS_STYLE}>
+                  {formatBytes(stats().uploadTotal)}
+                </Text>
+              </View>
             </View>
           </View>
         </AppleCard>
@@ -280,13 +287,20 @@ export function DashboardPage() {
               lineColor={dark() ? "#30D158" : "#34C759"}
               fillTopColor={dark() ? "rgba(48,209,88,0.28)" : "rgba(52,199,89,0.22)"}
               fillBottomColor="rgba(52,199,89,0.0)"
-              peakLabel={t("peakRate")}
             />
-            <View class="flex-row items-center justify-between">
-              <Text class="text-[11px] text-[#5C5C62] dark:text-[#98989D]">{t("statTotal")}</Text>
-              <Text class="text-[11.5px] font-medium text-[#515156] dark:text-[#AEAEB2]" style={TABULAR_NUMS_STYLE}>
-                {formatBytes(stats().downloadTotal)}
-              </Text>
+            <View class="flex-row items-center justify-between gap-2">
+              <View class="flex-row items-center gap-1 min-w-0">
+                <Text class="text-[11px] text-[#5C5C62] dark:text-[#98989D] shrink-0">{t("peakRate")}</Text>
+                <Text class="text-[11.5px] font-medium text-[#515156] dark:text-[#AEAEB2] truncate" style={TABULAR_NUMS_STYLE}>
+                  {formatSpeed(Math.max(0, ...stats().downloadHistory))}
+                </Text>
+              </View>
+              <View class="flex-row items-center gap-1 shrink-0">
+                <Text class="text-[11px] text-[#5C5C62] dark:text-[#98989D]">{t("statTotal")}</Text>
+                <Text class="text-[11.5px] font-medium text-[#515156] dark:text-[#AEAEB2]" style={TABULAR_NUMS_STYLE}>
+                  {formatBytes(stats().downloadTotal)}
+                </Text>
+              </View>
             </View>
           </View>
         </AppleCard>
