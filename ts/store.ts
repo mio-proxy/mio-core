@@ -109,6 +109,7 @@ import type {
 
 const HISTORY_LEN = 48;
 const MAX_UI_LOGS = 1000;
+const SKIP_LOG_DRAIN = 0xffffffff;
 const VALID_LOG_LEVELS = new Set<LogLevel>(["trace", "debug", "info", "warn", "error", "fatal", "panic"]);
 
 function emptyHistory(): number[] {
@@ -426,6 +427,9 @@ export const groups = signal<OutboundGroup[]>([]);
 const connectionsStreaming = computed(
   () => serviceStatus() === "running" && activeTab() === "connections" && windowVisible(),
 );
+const logsStreaming = computed(
+  () => serviceStatus() === "running" && activeTab() === "logs" && windowVisible(),
+);
 export const connections = linkedSignal<ConnectionItem[]>(() => {
   connectionsStreaming();
   return [];
@@ -626,20 +630,28 @@ function scheduleConnectivityProbe(delayMs = 450): void {
   }, delayMs);
 }
 let connectionsSyncWired = false;
+let logsSyncWired = false;
 
 export function appendLogsBatch(
-  entries: Array<{ timestamp?: string; level: string; message: string; source: LogSource }>,
+  entries: Array<{ timestamp?: string; tsMs?: number; level: string; message: string; source: LogSource }>,
 ): void {
   if (entries.length === 0) return;
+  const fallbackNow = Date.now();
   const mapped: LogEntry[] = entries.map((e) => ({
     id: uiLogSeq++,
     timestamp: e.timestamp || nowHms(),
+    tsMs: typeof e.tsMs === "number" && e.tsMs > 0 ? e.tsMs : fallbackNow,
     level: normalizeLogLevel(e.level),
     message: e.message,
     source: e.source,
   }));
   logs.update((prev) => {
-    const next = [...prev, ...mapped];
+    let next: LogEntry[];
+    if (prev.length === 0 || mapped[0]!.tsMs! >= (prev[prev.length - 1]!.tsMs ?? 0)) {
+      next = [...prev, ...mapped];
+    } else {
+      next = [...prev, ...mapped].sort((a, b) => (a.tsMs ?? 0) - (b.tsMs ?? 0) || a.id - b.id);
+    }
     return next.length > MAX_UI_LOGS ? next.slice(next.length - MAX_UI_LOGS) : next;
   });
 }
@@ -682,15 +694,17 @@ function stopCorePolling(): void {
   }
 }
 
-function pollOnce(): void {
+function pollOnce(forceDrainLogs = false): void {
   if (serviceStatus() !== "running" || !activeAdapter) return;
   try {
-    const snap = activeAdapter.pollCoreState(lastCoreLogId);
+    const shouldDrainLogs = forceDrainLogs || (activeTab() === "logs" && windowVisible());
+    const snap = activeAdapter.pollCoreState(shouldDrainLogs ? lastCoreLogId : SKIP_LOG_DRAIN);
     if (snap.newLogs.length > 0) {
       lastCoreLogId = snap.newLogs[snap.newLogs.length - 1]!.id;
       appendLogsBatch(
         snap.newLogs.map((l) => ({
           timestamp: l.timestamp,
+          tsMs: l.tsMs,
           level: l.level,
           message: l.message,
           source: "core" as const,
@@ -785,6 +799,27 @@ function pollOnce(): void {
       } catch {
         // Ignore malformed snapshot frame
       }
+    }
+  } catch {
+    // Ignore transient poll error
+  }
+}
+
+function drainCoreLogsOnce(): void {
+  if (serviceStatus() !== "running" || !activeAdapter) return;
+  try {
+    const snap = activeAdapter.pollCoreState(lastCoreLogId);
+    if (snap.newLogs.length > 0) {
+      lastCoreLogId = snap.newLogs[snap.newLogs.length - 1]!.id;
+      appendLogsBatch(
+        snap.newLogs.map((l) => ({
+          timestamp: l.timestamp,
+          tsMs: l.tsMs,
+          level: l.level,
+          message: l.message,
+          source: "core" as const,
+        })),
+      );
     }
   } catch {
     // Ignore transient poll error
@@ -1708,6 +1743,18 @@ export async function initializeApp(): Promise<void> {
       adapter.setConnectionsActive(shouldStream);
       if (!shouldStream) {
         lastConnectionsRaw = null;
+      }
+    });
+  }
+  if (!logsSyncWired) {
+    logsSyncWired = true;
+    effect(() => {
+      if (logsStreaming()) {
+        queueMicrotask(() => {
+          if (logsStreaming()) {
+            drainCoreLogsOnce();
+          }
+        });
       }
     });
   }
@@ -3791,6 +3838,16 @@ export async function closeAllConnectionsAction(): Promise<void> {
 }
 
 export function clearLogsAction(): void {
+  if (serviceStatus() === "running" && activeAdapter) {
+    try {
+      const snap = activeAdapter.pollCoreState(lastCoreLogId);
+      if (snap.newLogs.length > 0) {
+        lastCoreLogId = snap.newLogs[snap.newLogs.length - 1]!.id;
+      }
+    } catch {
+      // Ignore transient drain error while clearing logs
+    }
+  }
   logs.set([]);
 }
 

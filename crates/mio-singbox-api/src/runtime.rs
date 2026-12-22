@@ -10,7 +10,7 @@ use mio_os::crash::{KernelCrashCapture, is_crash_start_line};
 use mio_os::helper::{self, HelperStartRequest};
 use mio_os::privilege::is_elevated;
 use mio_os::process::{
-    ClashModeStatus, CoreLogEntry, CoreStatePoll, GroupItemSnapshot, GroupSnapshot, JobHandle,
+    ClashModeStatus, CoreLogBuffer, CoreStatePoll, GroupItemSnapshot, GroupSnapshot, JobHandle,
     attach_kill_on_close_job, cmd_no_window, now_hms, parse_log_line, strip_ansi,
 };
 use serde::{Deserialize, Serialize};
@@ -96,8 +96,8 @@ struct TelemetryState {
     groups_revision: u64,
     clash_mode: Option<ClashModeStatus>,
     connections_json: Option<String>,
-    logs: VecDeque<CoreLogEntry>,
-    next_log_id: u32,
+    logs: CoreLogBuffer,
+    pre_grpc_raw_tail: VecDeque<String>,
     unexpected_exit: Option<String>,
     crash_capture: KernelCrashCapture,
 }
@@ -115,8 +115,8 @@ impl Default for TelemetryState {
             groups_revision: 0,
             clash_mode: None,
             connections_json: None,
-            logs: VecDeque::with_capacity(MAX_LOG_ENTRIES),
-            next_log_id: 1,
+            logs: CoreLogBuffer::with_capacity(MAX_LOG_ENTRIES),
+            pre_grpc_raw_tail: VecDeque::with_capacity(64),
             unexpected_exit: None,
             crash_capture: KernelCrashCapture::default(),
         }
@@ -125,25 +125,22 @@ impl Default for TelemetryState {
 
 impl TelemetryState {
     fn push_log(&mut self, timestamp: String, level: &str, message: String) {
-        let trimmed = message.trim();
-        if trimmed.is_empty() {
+        self.logs.push_parsed(timestamp, level, message);
+    }
+
+    fn push_raw_log(&mut self, raw: String, fallback_level: &'static str) {
+        self.logs.push_raw(raw, fallback_level);
+    }
+
+    fn push_pre_grpc_raw_log(&mut self, raw: String, fallback_level: &'static str) {
+        if raw.trim().is_empty() {
             return;
         }
-        let id = self.next_log_id;
-        self.next_log_id = self.next_log_id.wrapping_add(1).max(1);
-        if self.logs.len() >= MAX_LOG_ENTRIES {
-            self.logs.pop_front();
+        if self.pre_grpc_raw_tail.len() >= 64 {
+            self.pre_grpc_raw_tail.pop_front();
         }
-        self.logs.push_back(CoreLogEntry {
-            id,
-            timestamp: if timestamp.is_empty() {
-                now_hms()
-            } else {
-                timestamp
-            },
-            level: mio_os::process::normalize_log_level(level).to_string(),
-            message: trimmed.to_string(),
-        });
+        self.pre_grpc_raw_tail.push_back(raw.clone());
+        self.logs.push_raw(raw, fallback_level);
     }
 
     fn push_stderr(&mut self, line: &str) {
@@ -386,12 +383,6 @@ pub fn set_connections_active(active: bool) {
     }
 }
 
-fn drain_logs_after(logs: &mut VecDeque<CoreLogEntry>, after_log_id: u32) -> Vec<CoreLogEntry> {
-    logs.drain(..)
-        .filter(|entry| entry.id > after_log_id)
-        .collect()
-}
-
 pub fn set_ui_active(active: bool) {
     if let Ok(mgr) = global_mgr().lock() {
         let prev = mgr.ui_active.swap(active, Ordering::SeqCst);
@@ -477,8 +468,7 @@ fn ingest_helper_logs(
             }
             if emit_logs {
                 let default_lvl = if line.is_stderr { "warn" } else { "info" };
-                let (ts, lvl, msg) = parse_log_line(&clean, default_lvl, &now_hms());
-                guard.push_log(ts, &lvl, msg);
+                guard.push_pre_grpc_raw_log(line.message.clone(), default_lvl);
             }
         }
         if !status.crash_stderr.is_empty() {
@@ -622,14 +612,15 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
     if let Some(out) = stdout {
         let tel = telemetry.clone();
         let gl = grpc_logs_connected.clone();
+        let ua = ui_active.clone();
         std::thread::spawn(move || {
             let reader = BufReader::new(out);
             for line in reader.lines().map_while(Result::ok) {
                 if !gl.load(Ordering::Relaxed)
+                    && ua.load(Ordering::Relaxed)
                     && let Ok(mut guard) = tel.lock()
                 {
-                    let (ts, lvl, msg) = parse_log_line(&line, "info", &now_hms());
-                    guard.push_log(ts, &lvl, msg);
+                    guard.push_pre_grpc_raw_log(line, "info");
                 }
             }
         });
@@ -638,15 +629,15 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
     if let Some(err) = stderr {
         let tel = telemetry.clone();
         let gl = grpc_logs_connected.clone();
+        let ua = ui_active.clone();
         std::thread::spawn(move || {
             let reader = BufReader::new(err);
             for line in reader.lines().map_while(Result::ok) {
                 if let Ok(mut guard) = tel.lock() {
                     let clean = strip_ansi(&line);
                     guard.push_stderr(&clean);
-                    if !gl.load(Ordering::Relaxed) {
-                        let (ts, lvl, msg) = parse_log_line(&clean, "warn", &now_hms());
-                        guard.push_log(ts, &lvl, msg);
+                    if !gl.load(Ordering::Relaxed) && ua.load(Ordering::Relaxed) {
+                        guard.push_pre_grpc_raw_log(line, "warn");
                     }
                 }
             }
@@ -741,13 +732,18 @@ pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
         let rf = running_flag.clone();
         let tel = telemetry.clone();
         let gl = grpc_logs_connected.clone();
+        let ua = ui_active.clone();
         let crash_data_dir = req.data_dir.clone();
         std::thread::spawn(move || {
             let mut seq = helper_log_seq;
             while !sf.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(350));
                 if use_helper {
-                    let status_opt = ingest_helper_logs(&tel, &mut seq, !gl.load(Ordering::Relaxed));
+                    let status_opt = ingest_helper_logs(
+                        &tel,
+                        &mut seq,
+                        !gl.load(Ordering::Relaxed) && ua.load(Ordering::Relaxed),
+                    );
                     let still_mine = global_mgr()
                         .lock()
                         .map(|m| m.via_helper && m.pid == pid)
@@ -917,6 +913,7 @@ pub fn attach_core(req: AttachSingBoxRequest) -> Result<(), String> {
         let ch = channel.clone();
         let secret = req.api_secret.clone();
         let gl = grpc_logs_connected.clone();
+        let ua = ui_active.clone();
         let crash_data_dir = req.data_dir.clone();
         std::thread::spawn(move || {
             let mut helper_seq = 0_u64;
@@ -927,7 +924,11 @@ pub fn attach_core(req: AttachSingBoxRequest) -> Result<(), String> {
                     break;
                 }
                 if via_helper
-                    && let Some(st) = ingest_helper_logs(&tel, &mut helper_seq, !gl.load(Ordering::Relaxed))
+                    && let Some(st) = ingest_helper_logs(
+                        &tel,
+                        &mut helper_seq,
+                        !gl.load(Ordering::Relaxed) && ua.load(Ordering::Relaxed),
+                    )
                     && !st.is_running
                 {
                     if let Ok(mut mgr) = global_mgr().lock()
@@ -1251,17 +1252,34 @@ fn spawn_singbox_streams(
         });
     }
 
-    // 4. SubscribeLog (always retained in bounded 900-entry ring buffer even while hidden in tray)
+    // 4. SubscribeLog (suspended while hidden in tray; reconnect replay is tail-deduplicated)
     {
+        const LOG_TAIL_DEDUP_LEN: usize = 64;
         let ch = channel.clone();
         let secret = api_secret.clone();
         let threshold = log_threshold(&log_level);
         let sf = stop_flag.clone();
         let rf = running_flag.clone();
+        let ua = ui_active.clone();
+        let mut ui_rx = ui_tx.subscribe();
         let tel = telemetry.clone();
         let gl = grpc_logs_connected;
         rt.spawn(async move {
+            let mut last_emitted_tail: VecDeque<(i32, String)> =
+                VecDeque::with_capacity(LOG_TAIL_DEDUP_LEN);
             'reconnect: while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
+                if !ua.load(Ordering::Relaxed) {
+                    gl.store(false, Ordering::SeqCst);
+                    let _ = ui_rx
+                        .wait_for(|_| {
+                            ua.load(Ordering::Relaxed)
+                                || sf.load(Ordering::Relaxed)
+                                || !rf.load(Ordering::Relaxed)
+                        })
+                        .await;
+                    continue;
+                }
+
                 let mut grpc = tonic::client::Grpc::new(ch.clone());
                 if grpc.ready().await.is_ok() {
                     let path = http::uri::PathAndQuery::from_static(
@@ -1274,20 +1292,85 @@ fn spawn_singbox_streams(
                     {
                         Ok(resp) => {
                             gl.store(true, Ordering::SeqCst);
+                            let mut awaiting_initial_replay = true;
                             let mut stream = resp.into_inner();
-                            while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
-                                match stream.message().await {
+                            while !sf.load(Ordering::Relaxed)
+                                && rf.load(Ordering::Relaxed)
+                                && ua.load(Ordering::Relaxed)
+                            {
+                                let next_msg = tokio::select! {
+                                    m = stream.message() => m,
+                                    _ = ui_rx.wait_for(|_| {
+                                        !ua.load(Ordering::Relaxed)
+                                            || sf.load(Ordering::Relaxed)
+                                            || !rf.load(Ordering::Relaxed)
+                                    }) => break,
+                                };
+                                match next_msg {
                                     Ok(Some(batch)) => {
-                                        if let Ok(mut g) = tel.lock() {
-                                            for msg in batch.messages {
-                                                if msg.level > threshold {
-                                                    continue;
+                                        let filtered: Vec<(i32, String)> = batch
+                                            .messages
+                                            .into_iter()
+                                            .filter(|msg| msg.level <= threshold)
+                                            .map(|msg| (msg.level, msg.message))
+                                            .collect();
+                                        if !filtered.is_empty()
+                                            && let Ok(mut g) = tel.lock()
+                                        {
+                                            let is_replay = batch.reset || awaiting_initial_replay;
+                                            let was_empty = last_emitted_tail.is_empty();
+                                            let skip = if is_replay {
+                                                if !was_empty {
+                                                    overlap_skip_len(&last_emitted_tail, &filtered)
+                                                } else if !g.pre_grpc_raw_tail.is_empty() {
+                                                    let pre_msgs: VecDeque<String> = g
+                                                        .pre_grpc_raw_tail
+                                                        .iter()
+                                                        .map(|raw| {
+                                                            parse_log_line(raw, "info", "")
+                                                                .2
+                                                                .trim()
+                                                                .to_string()
+                                                        })
+                                                        .collect();
+                                                    let inc_msgs: Vec<String> = filtered
+                                                        .iter()
+                                                        .map(|(lvl, msg)| {
+                                                            parse_log_line(
+                                                                msg,
+                                                                log_level_to_str(*lvl),
+                                                                "",
+                                                            )
+                                                            .2
+                                                            .trim()
+                                                            .to_string()
+                                                        })
+                                                        .collect();
+                                                    overlap_skip_len(&pre_msgs, &inc_msgs)
+                                                } else {
+                                                    0
                                                 }
-                                                let lvl = log_level_to_str(msg.level);
-                                                let clean = strip_ansi(&msg.message);
-                                                let (ts, norm_lvl, text) =
-                                                    parse_log_line(&clean, lvl, &now_hms());
-                                                g.push_log(ts, &norm_lvl, text);
+                                            } else {
+                                                0
+                                            };
+                                            let to_emit = &filtered[skip..];
+                                            awaiting_initial_replay = false;
+                                            g.pre_grpc_raw_tail.clear();
+
+                                            for (level, message) in to_emit {
+                                                g.push_raw_log(
+                                                    message.clone(),
+                                                    log_level_to_str(*level),
+                                                );
+                                            }
+                                            let tail_source =
+                                                if was_empty { &filtered[..] } else { to_emit };
+                                            for (level, message) in tail_source {
+                                                if last_emitted_tail.len() >= LOG_TAIL_DEDUP_LEN {
+                                                    last_emitted_tail.pop_front();
+                                                }
+                                                last_emitted_tail
+                                                    .push_back((*level, message.clone()));
                                             }
                                         }
                                     }
@@ -1321,7 +1404,9 @@ fn spawn_singbox_streams(
                         Err(_) => {}
                     }
                 }
-                tokio::time::sleep(Duration::from_millis(350)).await;
+                if ua.load(Ordering::Relaxed) {
+                    tokio::time::sleep(Duration::from_millis(350)).await;
+                }
             }
         });
     }
@@ -1430,6 +1515,43 @@ fn spawn_singbox_streams(
     }
 }
 
+fn overlap_skip_len<T: PartialEq>(tail: &VecDeque<T>, incoming: &[T]) -> usize {
+    if tail.is_empty() || incoming.is_empty() {
+        return 0;
+    }
+    let tail_len = tail.len();
+    if incoming.len() >= tail_len {
+        for start in (0..=incoming.len() - tail_len).rev() {
+            if incoming[start..start + tail_len]
+                .iter()
+                .zip(tail.iter())
+                .all(|(a, b)| a == b)
+            {
+                return start + tail_len;
+            }
+        }
+    }
+    let max_k = tail_len.min(incoming.len());
+    for k in (1..=max_k).rev() {
+        if incoming[..k]
+            .iter()
+            .zip(tail.iter().skip(tail_len - k))
+            .all(|(a, b)| a == b)
+        {
+            return k;
+        }
+    }
+    0
+}
+
+#[cfg(test)]
+fn slice_after_tail_overlap<'a>(
+    tail: &VecDeque<(i32, String)>,
+    incoming: &'a [(i32, String)],
+) -> &'a [(i32, String)] {
+    &incoming[overlap_skip_len(tail, incoming)..]
+}
+
 fn apply_connection_event(
     ev: ConnectionEvent,
     active_map: &mut HashMap<String, Connection>,
@@ -1484,7 +1606,7 @@ pub fn poll_core_state(after_log_id: u32) -> Result<CoreStatePoll, String> {
     let mut guard = telemetry_arc
         .lock()
         .map_err(|_| "Telemetry lock poisoned".to_string())?;
-    let new_logs = drain_logs_after(&mut guard.logs, after_log_id);
+    let new_logs = guard.logs.drain_after(after_log_id);
     let unexpected_exit = guard.unexpected_exit.take();
 
     Ok(CoreStatePoll {
@@ -1928,6 +2050,66 @@ mod tests {
         let poll = poll_core_state(0).expect("poll_core_state");
         assert!(poll.running);
         assert!(poll.pid > 0);
+        let initial_messages: Vec<String> = poll.new_logs.iter().map(|l| l.message.clone()).collect();
+        let mut last_log_id = poll.new_logs.last().map(|l| l.id).unwrap_or(0);
+        eprintln!("Initial logs before tray ({}): {:?}", initial_messages.len(), initial_messages);
+        let initial_set: std::collections::HashSet<&str> =
+            initial_messages.iter().map(String::as_str).collect();
+        assert_eq!(
+            initial_set.len(),
+            initial_messages.len(),
+            "Initial startup logs should not duplicate stdout and SubscribeLog replay: {initial_messages:?}"
+        );
+
+        // Verify tray pause suspends SubscribeLog and resume replays tray-period logs without duplicates
+        set_ui_active(false);
+        std::thread::sleep(Duration::from_millis(150));
+
+        if let Ok(mut stream) =
+            std::net::TcpStream::connect_timeout(
+                &format!("127.0.0.1:{mixed_port}").parse().unwrap(),
+                Duration::from_millis(500),
+            )
+        {
+            use std::io::Write;
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+            let _ = stream.write_all(
+                b"GET http://tray-probe.invalid/ HTTP/1.1\r\nHost: tray-probe.invalid\r\nConnection: close\r\n\r\n",
+            );
+            let _ = stream.flush();
+        }
+        std::thread::sleep(Duration::from_millis(200));
+
+        let skipped = poll_core_state(mio_os::process::SKIP_LOG_DRAIN).expect("skip poll");
+        assert!(skipped.new_logs.is_empty(), "SKIP_LOG_DRAIN must not drain logs");
+
+        set_ui_active(true);
+        let mut resumed_messages: Vec<String> = Vec::new();
+        for _ in 0..30 {
+            let p = poll_core_state(last_log_id).expect("resume poll");
+            if !p.new_logs.is_empty() {
+                last_log_id = p.new_logs.last().unwrap().id;
+                resumed_messages.extend(p.new_logs.into_iter().map(|l| l.message));
+                if resumed_messages.iter().any(|m| m.contains("tray-probe.invalid")) {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        eprintln!("Resumed logs after tray ({}): {:?}", resumed_messages.len(), resumed_messages);
+        let replayed_dups: Vec<&str> = resumed_messages
+            .iter()
+            .map(String::as_str)
+            .filter(|m| initial_set.contains(m))
+            .collect();
+        assert!(
+            resumed_messages.iter().any(|m| m.contains("tray-probe.invalid")),
+            "SubscribeLog should replay tray-period log after set_ui_active(true); got: {resumed_messages:?}"
+        );
+        assert!(
+            replayed_dups.is_empty(),
+            "Resume should not duplicate initial logs; duplicated: {replayed_dups:?}"
+        );
 
         let stopped = stop_core().expect("stop_core");
         assert!(stopped);
@@ -1990,12 +2172,87 @@ mod tests {
         tel.push_log("12:00:03".into(), "warn", "third".into());
         assert_eq!(tel.logs.len(), 3);
 
-        let batch = drain_logs_after(&mut tel.logs, 1);
+        assert!(tel.logs.drain_after(mio_os::process::SKIP_LOG_DRAIN).is_empty());
+        assert_eq!(tel.logs.len(), 3);
+
+        let batch = tel.logs.drain_after(1);
         assert_eq!(batch.len(), 2);
         assert_eq!(batch[0].message, "second");
         assert_eq!(batch[1].message, "third");
         assert!(tel.logs.is_empty());
 
-        assert!(drain_logs_after(&mut tel.logs, 3).is_empty());
+        assert!(tel.logs.drain_after(3).is_empty());
+    }
+
+    #[test]
+    fn slice_after_tail_overlap_deduplicates_reconnect_replays() {
+        let tail: VecDeque<(i32, String)> = vec![
+            (4, "alpha".to_string()),
+            (4, "beta".to_string()),
+            (4, "gamma".to_string()),
+        ]
+        .into();
+
+        // Full match with new lines appended
+        let full_with_new = vec![
+            (4, "old".to_string()),
+            (4, "alpha".to_string()),
+            (4, "beta".to_string()),
+            (4, "gamma".to_string()),
+            (4, "delta".to_string()),
+        ];
+        assert_eq!(
+            slice_after_tail_overlap(&tail, &full_with_new),
+            &[(4, "delta".to_string())]
+        );
+
+        // No new logs since disconnect
+        let exact_same = vec![
+            (4, "alpha".to_string()),
+            (4, "beta".to_string()),
+            (4, "gamma".to_string()),
+        ];
+        assert!(slice_after_tail_overlap(&tail, &exact_same).is_empty());
+
+        // Partial ring rotation: only suffix of tail remains at front of replay
+        let partial_overlap = vec![
+            (4, "beta".to_string()),
+            (4, "gamma".to_string()),
+            (4, "delta".to_string()),
+        ];
+        assert_eq!(
+            slice_after_tail_overlap(&tail, &partial_overlap),
+            &[(4, "delta".to_string())]
+        );
+
+        // Complete ring rotation: no overlap
+        let disjoint = vec![(4, "delta".to_string()), (4, "epsilon".to_string())];
+        assert_eq!(slice_after_tail_overlap(&tail, &disjoint), &disjoint[..]);
+
+        // Repeated lines: matches the latest full tail occurrence
+        let repeated_tail: VecDeque<(i32, String)> =
+            vec![(4, "ping".to_string()), (4, "ping".to_string())].into();
+        let repeated_incoming = vec![
+            (4, "ping".to_string()),
+            (4, "ping".to_string()),
+            (4, "ping".to_string()),
+            (4, "pong".to_string()),
+        ];
+        assert_eq!(
+            slice_after_tail_overlap(&repeated_tail, &repeated_incoming),
+            &[(4, "pong".to_string())]
+        );
+
+        // Startup stdout tail overlapping with SubscribeLog initial replay
+        let pre_grpc: VecDeque<String> =
+            ["l0", "l1", "l2", "l3", "l4"].into_iter().map(String::from).collect();
+        let exact_replay: Vec<String> = ["l2", "l3", "l4"].into_iter().map(String::from).collect();
+        assert_eq!(overlap_skip_len(&pre_grpc, &exact_replay), 3);
+
+        let replay_with_new: Vec<String> =
+            ["l2", "l3", "l4", "l5"].into_iter().map(String::from).collect();
+        let skip = overlap_skip_len(&pre_grpc, &replay_with_new);
+        assert_eq!(skip, 3);
+        assert_eq!(&replay_with_new[skip..], &["l5".to_string()]);
     }
 }

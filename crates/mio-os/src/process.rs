@@ -1,6 +1,17 @@
 use serde::Serialize;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::Child;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const SKIP_LOG_DRAIN: u32 = u32::MAX;
+
+pub fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,8 +36,138 @@ pub struct ConfigCheckResult {
 pub struct CoreLogEntry {
     pub id: u32,
     pub timestamp: String,
+    #[serde(default)]
+    pub ts_ms: u64,
     pub level: String,
     pub message: String,
+}
+
+enum StoredLog {
+    Parsed(CoreLogEntry),
+    Raw {
+        id: u32,
+        ts_ms: u64,
+        fallback_time: String,
+        fallback_level: &'static str,
+        raw: String,
+    },
+}
+
+pub struct CoreLogBuffer {
+    entries: VecDeque<StoredLog>,
+    capacity: usize,
+    next_id: u32,
+}
+
+impl CoreLogBuffer {
+    pub fn with_capacity(capacity: usize) -> Self {
+        let cap = capacity.max(1);
+        Self {
+            entries: VecDeque::with_capacity(cap),
+            capacity: cap,
+            next_id: 1,
+        }
+    }
+
+    fn alloc_id(&mut self) -> u32 {
+        let id = self.next_id;
+        self.next_id = if self.next_id >= u32::MAX - 1 {
+            1
+        } else {
+            self.next_id + 1
+        };
+        id
+    }
+
+    pub fn push_parsed(&mut self, timestamp: String, level: &str, message: String) {
+        let trimmed = message.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let id = self.alloc_id();
+        let ts_ms = now_unix_ms();
+        if self.entries.len() >= self.capacity {
+            self.entries.pop_front();
+        }
+        self.entries.push_back(StoredLog::Parsed(CoreLogEntry {
+            id,
+            timestamp: if timestamp.is_empty() {
+                now_hms()
+            } else {
+                timestamp
+            },
+            ts_ms,
+            level: normalize_log_level(level).to_string(),
+            message: trimmed.to_string(),
+        }));
+    }
+
+    pub fn push_raw(&mut self, raw: String, fallback_level: &'static str) {
+        if raw.trim().is_empty() {
+            return;
+        }
+        let id = self.alloc_id();
+        let ts_ms = now_unix_ms();
+        let fallback_time = now_hms();
+        if self.entries.len() >= self.capacity {
+            self.entries.pop_front();
+        }
+        self.entries.push_back(StoredLog::Raw {
+            id,
+            ts_ms,
+            fallback_time,
+            fallback_level,
+            raw,
+        });
+    }
+
+    pub fn drain_after(&mut self, after_log_id: u32) -> Vec<CoreLogEntry> {
+        if after_log_id == SKIP_LOG_DRAIN {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for item in self.entries.drain(..) {
+            match item {
+                StoredLog::Parsed(entry) => {
+                    if entry.id > after_log_id {
+                        out.push(entry);
+                    }
+                }
+                StoredLog::Raw {
+                    id,
+                    ts_ms,
+                    fallback_time,
+                    fallback_level,
+                    raw,
+                } => {
+                    if id <= after_log_id {
+                        continue;
+                    }
+                    let (ts, lvl, msg) = parse_log_line(&raw, fallback_level, &fallback_time);
+                    let trimmed = msg.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    out.push(CoreLogEntry {
+                        id,
+                        timestamp: if ts.is_empty() { fallback_time } else { ts },
+                        ts_ms,
+                        level: lvl,
+                        message: trimmed.to_string(),
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -390,6 +531,41 @@ mod tests {
         assert_eq!(ts, "20:15:30");
         assert_eq!(lvl, "error");
         assert_eq!(msg, "dial tcp timeout");
+    }
+
+    #[test]
+    fn core_log_buffer_defers_drain_on_sentinel_and_parses_raw_lazily() {
+        let mut buf = CoreLogBuffer::with_capacity(4);
+        buf.push_raw(
+            "\x1b[31m+0800 2026-12-03 20:15:30 ERROR [123 0ms] dial timeout\x1b[0m".to_string(),
+            "info",
+        );
+        buf.push_parsed("20:15:31".into(), "warn", "parsed warn".into());
+        assert_eq!(buf.len(), 2);
+
+        assert!(buf.drain_after(SKIP_LOG_DRAIN).is_empty());
+        assert_eq!(buf.len(), 2);
+
+        let drained = buf.drain_after(0);
+        assert_eq!(drained.len(), 2);
+        assert!(buf.is_empty());
+        assert_eq!(drained[0].id, 1);
+        assert_eq!(drained[0].timestamp, "20:15:30");
+        assert_eq!(drained[0].level, "error");
+        assert_eq!(drained[0].message, "dial timeout");
+        assert!(drained[0].ts_ms > 0);
+        assert_eq!(drained[1].id, 2);
+        assert_eq!(drained[1].level, "warn");
+        assert_eq!(drained[1].message, "parsed warn");
+        assert!(drained[1].ts_ms > 0);
+
+        buf.push_raw("INFO first".into(), "info");
+        buf.push_raw("WARN second".into(), "info");
+        let after_3 = buf.drain_after(3);
+        assert_eq!(after_3.len(), 1);
+        assert_eq!(after_3[0].id, 4);
+        assert_eq!(after_3[0].level, "warn");
+        assert_eq!(after_3[0].message, "second");
     }
 
     #[test]

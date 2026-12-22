@@ -3,8 +3,8 @@ use mio_os::crash::{KernelCrashCapture, is_crash_start_line};
 use mio_os::helper::{self, HelperStartRequest};
 use mio_os::privilege::is_elevated;
 use mio_os::process::{
-    CoreLogEntry, CoreStatePoll, JobHandle, attach_kill_on_close_job, cmd_no_window, now_hms,
-    parse_log_line, strip_ansi,
+    CoreLogBuffer, CoreStatePoll, JobHandle, attach_kill_on_close_job, cmd_no_window, now_hms,
+    strip_ansi,
 };
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -206,8 +206,7 @@ struct TelemetryState {
     download_total: f64,
     memory_bytes: f64,
     connections_json: Option<String>,
-    logs: VecDeque<CoreLogEntry>,
-    next_log_id: u32,
+    logs: CoreLogBuffer,
     unexpected_exit: Option<String>,
     crash_capture: KernelCrashCapture,
 }
@@ -221,8 +220,7 @@ impl Default for TelemetryState {
             download_total: 0.0,
             memory_bytes: 0.0,
             connections_json: None,
-            logs: VecDeque::with_capacity(MAX_LOG_ENTRIES),
-            next_log_id: 1,
+            logs: CoreLogBuffer::with_capacity(MAX_LOG_ENTRIES),
             unexpected_exit: None,
             crash_capture: KernelCrashCapture::default(),
         }
@@ -231,25 +229,11 @@ impl Default for TelemetryState {
 
 impl TelemetryState {
     fn push_log(&mut self, timestamp: String, level: &str, message: String) {
-        let trimmed = message.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        let id = self.next_log_id;
-        self.next_log_id = self.next_log_id.wrapping_add(1).max(1);
-        if self.logs.len() >= MAX_LOG_ENTRIES {
-            self.logs.pop_front();
-        }
-        self.logs.push_back(CoreLogEntry {
-            id,
-            timestamp: if timestamp.is_empty() {
-                now_hms()
-            } else {
-                timestamp
-            },
-            level: mio_os::process::normalize_log_level(level).to_string(),
-            message: trimmed.to_string(),
-        });
+        self.logs.push_parsed(timestamp, level, message);
+    }
+
+    fn push_raw_log(&mut self, raw: String, fallback_level: &'static str) {
+        self.logs.push_raw(raw, fallback_level);
     }
 
     fn push_stderr(&mut self, line: &str) {
@@ -302,6 +286,7 @@ struct MihomoManager {
     stop_flag: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
     connections_active: Arc<AtomicBool>,
+    connections_cond: Arc<(Mutex<()>, Condvar)>,
     ui_active: Arc<AtomicBool>,
     ui_cond: Arc<(Mutex<()>, Condvar)>,
     telemetry: Arc<Mutex<TelemetryState>>,
@@ -322,6 +307,7 @@ impl MihomoManager {
             stop_flag: Arc::new(AtomicBool::new(false)),
             running: Arc::new(AtomicBool::new(false)),
             connections_active: Arc::new(AtomicBool::new(false)),
+            connections_cond: Arc::new((Mutex::new(()), Condvar::new())),
             ui_active: Arc::new(AtomicBool::new(true)),
             ui_cond: Arc::new((Mutex::new(()), Condvar::new())),
             telemetry: Arc::new(Mutex::new(TelemetryState::default())),
@@ -442,18 +428,23 @@ fn spawn_ws_collector<F>(
 
 /// P1-1: Pause/resume heavy `/connections` WebSocket streaming when user leaves/enters Connections page.
 pub fn set_connections_active(active: bool) {
-    if let Ok(mgr) = global_mgr().lock() {
-        mgr.connections_active.store(active, Ordering::SeqCst);
-        if !active && let Ok(mut t) = mgr.telemetry.lock() {
-            t.connections_json = None;
-        }
+    let (conn_active, conn_cond, telemetry) = {
+        let Ok(mgr) = global_mgr().lock() else {
+            return;
+        };
+        (
+            mgr.connections_active.clone(),
+            mgr.connections_cond.clone(),
+            mgr.telemetry.clone(),
+        )
+    };
+    if let Ok(_guard) = conn_cond.0.lock() {
+        conn_active.store(active, Ordering::SeqCst);
+        conn_cond.1.notify_all();
     }
-}
-
-fn drain_logs_after(logs: &mut VecDeque<CoreLogEntry>, after_log_id: u32) -> Vec<CoreLogEntry> {
-    logs.drain(..)
-        .filter(|entry| entry.id > after_log_id)
-        .collect()
+    if !active && let Ok(mut t) = telemetry.lock() {
+        t.connections_json = None;
+    }
 }
 
 /// Suspend `/traffic`, `/memory`, and `/logs` WebSocket streaming when window is hidden in tray.
@@ -472,7 +463,7 @@ pub fn set_ui_active(active: bool) {
 }
 
 pub fn stop_core() -> Result<bool, String> {
-    let (mut child_opt, via_helper, was_attached, running_flag, stop_flag, ui_cond) = {
+    let (mut child_opt, via_helper, was_attached, running_flag, stop_flag, conn_cond, ui_cond) = {
         let mut mgr = global_mgr()
             .lock()
             .map_err(|_| "mihomo lock poisoned".to_string())?;
@@ -500,12 +491,16 @@ pub fn stop_core() -> Result<bool, String> {
             was_attached,
             mgr.running.clone(),
             mgr.stop_flag.clone(),
+            mgr.connections_cond.clone(),
             mgr.ui_cond.clone(),
         )
     };
 
     running_flag.store(false, Ordering::SeqCst);
     stop_flag.store(true, Ordering::SeqCst);
+    if let Ok(_guard) = conn_cond.0.lock() {
+        conn_cond.1.notify_all();
+    }
     if let Ok(_guard) = ui_cond.0.lock() {
         ui_cond.1.notify_all();
     }
@@ -541,8 +536,7 @@ fn ingest_helper_logs(
             }
             if emit_logs {
                 let default_lvl = if line.is_stderr { "warn" } else { "info" };
-                let (ts, lvl, msg) = parse_log_line(&clean, default_lvl, &now_hms());
-                guard.push_log(ts, &lvl, msg);
+                guard.push_raw_log(line.message.clone(), default_lvl);
             }
         }
         if !status.crash_stderr.is_empty() {
@@ -629,7 +623,7 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
     let ws_logs_connected = Arc::new(AtomicBool::new(false));
     let telemetry = Arc::new(Mutex::new(TelemetryState::default()));
 
-    let (connections_active, ui_active, ui_cond) = {
+    let (connections_active, connections_cond, ui_active, ui_cond) = {
         let mut mgr = global_mgr()
             .lock()
             .map_err(|_| "mihomo lock poisoned".to_string())?;
@@ -647,6 +641,7 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
         mgr.telemetry = telemetry.clone();
         (
             mgr.connections_active.clone(),
+            mgr.connections_cond.clone(),
             mgr.ui_active.clone(),
             mgr.ui_cond.clone(),
         )
@@ -661,8 +656,7 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
                 if !ws_conn.load(Ordering::Relaxed)
                     && let Ok(mut guard) = tel.lock()
                 {
-                    let (ts, lvl, msg) = parse_log_line(&line, "info", &now_hms());
-                    guard.push_log(ts, &lvl, msg);
+                    guard.push_raw_log(line, "info");
                 }
             }
         });
@@ -678,8 +672,7 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
                     let clean = strip_ansi(&line);
                     guard.push_stderr(&clean);
                     if !ws_conn.load(Ordering::Relaxed) {
-                        let (ts, lvl, msg) = parse_log_line(&clean, "warn", &now_hms());
-                        guard.push_log(ts, &lvl, msg);
+                        guard.push_raw_log(line, "warn");
                     }
                 }
             }
@@ -893,6 +886,7 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
         stop_flag,
         running_flag,
         connections_active,
+        connections_cond,
         ui_active,
         ui_cond,
         telemetry,
@@ -943,7 +937,7 @@ pub fn attach_core(req: AttachMihomoRequest) -> Result<(), String> {
     let ws_logs_connected = Arc::new(AtomicBool::new(false));
     let telemetry = Arc::new(Mutex::new(TelemetryState::default()));
 
-    let (connections_active, ui_active, ui_cond, kernel_id) = {
+    let (connections_active, connections_cond, ui_active, ui_cond, kernel_id) = {
         let mut mgr = global_mgr()
             .lock()
             .map_err(|_| "mihomo lock poisoned".to_string())?;
@@ -960,6 +954,7 @@ pub fn attach_core(req: AttachMihomoRequest) -> Result<(), String> {
         mgr.telemetry = telemetry.clone();
         (
             mgr.connections_active.clone(),
+            mgr.connections_cond.clone(),
             mgr.ui_active.clone(),
             mgr.ui_cond.clone(),
             mgr.kernel_name.clone(),
@@ -1054,6 +1049,7 @@ pub fn attach_core(req: AttachMihomoRequest) -> Result<(), String> {
         stop_flag,
         running_flag,
         connections_active,
+        connections_cond,
         ui_active,
         ui_cond,
         telemetry,
@@ -1071,6 +1067,7 @@ fn spawn_mihomo_collectors(
     stop_flag: Arc<AtomicBool>,
     running_flag: Arc<AtomicBool>,
     connections_active: Arc<AtomicBool>,
+    connections_cond: Arc<(Mutex<()>, Condvar)>,
     ui_active: Arc<AtomicBool>,
     ui_cond: Arc<(Mutex<()>, Condvar)>,
     telemetry: Arc<Mutex<TelemetryState>>,
@@ -1139,13 +1136,21 @@ fn spawn_mihomo_collectors(
         let sf = stop_flag.clone();
         let rf = running_flag.clone();
         let active_flag = connections_active;
+        let conn_cond = connections_cond;
         std::thread::spawn(move || {
             let mut backoff_ms = 80u64;
             let mut tracker = ClashConnectionTracker::default();
             while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
                 if !active_flag.load(Ordering::Relaxed) {
                     tracker.reset();
-                    std::thread::sleep(Duration::from_millis(250));
+                    let (lock, cvar) = &*conn_cond;
+                    if let Ok(guard) = lock.lock() {
+                        drop(cvar.wait_while(guard, |_| {
+                            !active_flag.load(Ordering::Relaxed)
+                                && !sf.load(Ordering::Relaxed)
+                                && rf.load(Ordering::Relaxed)
+                        }));
+                    }
                     continue;
                 }
                 match connect_clash_ws(&ws_url, &secret) {
@@ -1195,8 +1200,10 @@ fn spawn_mihomo_collectors(
                         let _ = socket.close(None);
                     }
                     Err(_) => {
-                        std::thread::sleep(Duration::from_millis(backoff_ms));
-                        backoff_ms = (backoff_ms * 2).min(1500);
+                        if active_flag.load(Ordering::Relaxed) {
+                            std::thread::sleep(Duration::from_millis(backoff_ms));
+                            backoff_ms = (backoff_ms * 2).min(1500);
+                        }
                     }
                 }
             }
@@ -1238,9 +1245,8 @@ fn spawn_mihomo_collectors(
                                         let lvl = v.get("type").and_then(|x| x.as_str()).unwrap_or("info");
                                         let payload = v.get("payload").and_then(|x| x.as_str()).unwrap_or("");
                                         if !payload.is_empty() {
-                                            let clean = strip_ansi(payload);
-                                            let (_, norm_lvl, msg) = parse_log_line(&clean, lvl, &now_hms());
-                                            guard.push_log(now_hms(), &norm_lvl, msg);
+                                            let norm_lvl = mio_os::process::normalize_log_level(lvl);
+                                            guard.push_raw_log(payload.to_string(), norm_lvl);
                                         }
                                     }
                                 }
@@ -1290,7 +1296,7 @@ pub fn poll_core_state(after_log_id: u32) -> Result<CoreStatePoll, String> {
     let mut guard = telemetry_arc
         .lock()
         .map_err(|_| "Telemetry lock poisoned".to_string())?;
-    let new_logs = drain_logs_after(&mut guard.logs, after_log_id);
+    let new_logs = guard.logs.drain_after(after_log_id);
     let unexpected_exit = guard.unexpected_exit.take();
 
     Ok(CoreStatePoll {
@@ -1467,14 +1473,21 @@ mod tests {
         {
             t.connections_json = Some("{\"connections\":[]}".into());
         }
+        set_connections_active(true);
+        assert!(global_mgr().lock().unwrap().connections_active.load(Ordering::SeqCst));
         set_connections_active(false);
+        assert!(!global_mgr().lock().unwrap().connections_active.load(Ordering::SeqCst));
         assert!(global_mgr().lock().unwrap().telemetry.lock().unwrap().connections_json.is_none());
 
         let mut tel = TelemetryState::default();
         tel.push_log("12:00:01".into(), "info", "alpha".into());
-        tel.push_log("12:00:02".into(), "info", "beta".into());
-        let popped = drain_logs_after(&mut tel.logs, 1);
+        tel.push_raw_log("\x1b[33mWARN\x1b[0m[0002] beta".into(), "info");
+        assert!(tel.logs.drain_after(mio_os::process::SKIP_LOG_DRAIN).is_empty());
+        assert_eq!(tel.logs.len(), 2);
+
+        let popped = tel.logs.drain_after(1);
         assert_eq!(popped.len(), 1);
+        assert_eq!(popped[0].level, "warn");
         assert_eq!(popped[0].message, "beta");
         assert!(tel.logs.is_empty());
     }

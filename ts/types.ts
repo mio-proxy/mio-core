@@ -341,6 +341,7 @@ export interface ConnectionItem {
 export interface LogEntry {
   id: number;
   timestamp: string;
+  tsMs?: number;
   level: LogLevel;
   message: string;
   source: LogSource;
@@ -535,6 +536,7 @@ export interface CoreStatePoll {
   newLogs: Array<{
     id: number;
     timestamp: string;
+    tsMs?: number;
     level: string;
     message: string;
   }>;
