@@ -344,6 +344,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 [[package]]
 name = "easysub-codec"
 version = "0.1.0"
+source = "git+https://github.com/821869798/easysub?branch=main#91b7064625185a2e0562732c37af793b483c12b3"
 dependencies = [
  "base64 0.22.1",
  "serde",
