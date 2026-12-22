@@ -211,33 +211,168 @@ pub fn trim_working_set() -> bool {
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn normalize_path_for_shell_windows(raw: &str) -> std::path::PathBuf {
+    let trimmed = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw.to_string()
+    };
+    std::path::PathBuf::from(trimmed.replace('/', "\\"))
+}
+
+fn normalize_path_for_shell(path: &std::path::Path) -> std::path::PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        normalize_path_for_shell_windows(&path.to_string_lossy())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        path.to_path_buf()
+    }
+}
+
+#[cfg(target_os = "windows")]
+struct ComStaGuard {
+    initialized: bool,
+}
+
+#[cfg(target_os = "windows")]
+impl ComStaGuard {
+    fn enter() -> Self {
+        use windows_sys::Win32::System::Com::{
+            COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx,
+        };
+        let hr = unsafe {
+            CoInitializeEx(
+                std::ptr::null(),
+                (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+            )
+        };
+        Self { initialized: hr >= 0 }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for ComStaGuard {
+    fn drop(&mut self) {
+        if self.initialized {
+            unsafe {
+                windows_sys::Win32::System::Com::CoUninitialize();
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn shell_open_no_ui(target: &std::path::Path) -> bool {
+    use windows_sys::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW, ShellExecuteExW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let verb: Vec<u16> = "open\0".encode_utf16().collect();
+    let file: Vec<u16> = target
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_FLAG_NO_UI;
+    info.lpVerb = verb.as_ptr();
+    info.lpFile = file.as_ptr();
+    info.nShow = SW_SHOWNORMAL;
+    unsafe { ShellExecuteExW(&mut info) != 0 }
+}
+
 pub fn open_directory(path_str: &str) -> Result<(), String> {
     let trimmed = path_str.trim();
     if trimmed.is_empty() {
         return Err("Empty path".to_string());
     }
+    let normalized = normalize_path_for_shell(std::path::Path::new(trimmed));
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("explorer.exe")
-            .arg(trimmed)
-            .spawn()
-            .map_err(|e| format!("Failed opening explorer: {e}"))?;
+        let _ = std::thread::Builder::new()
+            .name("open-file-manager".to_string())
+            .spawn(move || {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if !normalized.exists() {
+                        return;
+                    }
+                    let _com = ComStaGuard::enter();
+                    if !shell_open_no_ui(&normalized) {
+                        if normalized.is_dir() {
+                            let _ = std::process::Command::new("explorer.exe")
+                                .arg(&normalized)
+                                .spawn();
+                        } else if std::process::Command::new("explorer.exe")
+                            .arg("/select,")
+                            .arg(&normalized)
+                            .spawn()
+                            .is_err()
+                            && let Some(parent) = normalized.parent()
+                        {
+                            let _ = shell_open_no_ui(parent);
+                        }
+                    }
+                }));
+            })
+            .map_err(|e| format!("Failed spawning file manager worker: {e}"))?;
         Ok(())
     }
     #[cfg(target_os = "macos")]
     {
+        if !normalized.exists() {
+            return Ok(());
+        }
         std::process::Command::new("open")
-            .arg(trimmed)
+            .arg(&normalized)
             .spawn()
             .map_err(|e| format!("Failed opening Finder: {e}"))?;
         Ok(())
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
+        if !normalized.exists() {
+            return Ok(());
+        }
         std::process::Command::new("xdg-open")
-            .arg(trimmed)
+            .arg(&normalized)
             .spawn()
             .map_err(|e| format!("Failed opening directory: {e}"))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_windows_extended_and_unc_paths_for_shell() {
+        assert_eq!(
+            normalize_path_for_shell_windows(r"\\?\C:\Users\demo/AppData\MioBox"),
+            std::path::PathBuf::from(r"C:\Users\demo\AppData\MioBox")
+        );
+        assert_eq!(
+            normalize_path_for_shell_windows(r"\\?\UNC\server\share/dir"),
+            std::path::PathBuf::from(r"\\server\share\dir")
+        );
+    }
+
+    #[test]
+    fn open_directory_rejects_empty_and_skips_missing_path_without_blocking() {
+        assert!(open_directory("   ").is_err());
+        let missing = std::env::temp_dir().join(format!(
+            "mio-os-nonexistent-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        assert!(open_directory(&missing.to_string_lossy()).is_ok());
     }
 }

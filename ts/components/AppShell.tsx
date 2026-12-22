@@ -41,6 +41,7 @@ import {
   t,
   togglePrivacyMode,
   toggleService,
+  uiRevision,
   uptimeSeconds,
 } from "../store";
 import type { NavTab } from "../types";
@@ -80,7 +81,23 @@ const NAV_ITEM_HEIGHT = 35;
 const NAV_ITEM_GAP = 4;
 const NAV_STRIDE = NAV_ITEM_HEIGHT + NAV_ITEM_GAP;
 
+function AppShellEven() {
+  return <AppShellContent />;
+}
+
+function AppShellOdd() {
+  return <AppShellContent />;
+}
+
 export function AppShell() {
+  return (
+    <View class="flex-1 flex-col min-h-0 min-w-0">
+      {uiRevision() % 2 === 0 ? <AppShellEven /> : <AppShellOdd />}
+    </View>
+  );
+}
+
+function AppShellContent() {
   const brand = getAppBrand();
   const { appIcon } = getAppAssets();
   const tab = () => activeTab();

@@ -5,13 +5,14 @@ import {
   AppleCard,
   AppleIconButton,
   AppleSegmented,
+  AppleSelect,
   TABULAR_NUMS_STYLE,
   cardSurfaceClass,
   inputSurfaceClass,
   isDark,
   isFrostedGlass,
 } from "../components/AppleUI";
-import { ActivityIcon, AppWindowIcon, CopyIcon, SearchIcon, TrashIcon, XIcon } from "../components/Icons";
+import { ActivityIcon, AppWindowIcon, CopyIcon, PlusIcon, SearchIcon, TrashIcon, XIcon } from "../components/Icons";
 import { formatBytes, formatDateTime } from "../format";
 import { extractProcessName, maskAddress, maskChain, maskDomainOrIp, maskProcessPath } from "../privacy";
 import {
@@ -24,14 +25,35 @@ import {
   privacyMode,
   processIcons,
   requestProcessIcons,
+  selectedProfile,
   t,
 } from "../store";
-import type { ConnectionFilter, ConnectionItem } from "../types";
+import type { ConnectionFilter, ConnectionItem, CustomRuleMatchType, CustomRulePosition } from "../types";
+
+function extractSuggestedSuffix(host: string): string {
+  const parts = host.trim().toLowerCase().split(".").filter(Boolean);
+  if (parts.length <= 2) return host.trim().toLowerCase();
+  const last2 = parts.slice(-2).join(".");
+  if (["co.uk", "com.cn", "net.cn", "org.cn", "gov.cn", "co.jp"].includes(last2) && parts.length >= 3) {
+    return parts.slice(-3).join(".");
+  }
+  return last2;
+}
 
 export function ConnectionsPage() {
   const query = signal("");
   const filter = signal<ConnectionFilter>("all");
   const selectedId = signal<string | null>(null);
+  const ruleModalOpen = signal(false);
+  const modalScope = signal<"profile" | "global">("profile");
+  const modalKind = signal<"host" | "process">("host");
+  const modalMatchType = signal<CustomRuleMatchType>("domain");
+  const modalValue = signal("");
+  const modalTarget = signal("PROXY");
+  const modalPosition = signal<CustomRulePosition>("prepend");
+  const modalHostRaw = signal("");
+  const modalIpRaw = signal("");
+  const modalProcRaw = signal("");
   const dark = () => isDark();
   const drawerMotion = createMotion({ initial: { opacity: 0, translateX: 32 } });
 
@@ -46,6 +68,51 @@ export function ConnectionsPage() {
         void drawerMotion.translateX.spring(0, { stiffness: 420, damping: 32, mass: 0.85 });
       }, 0);
     }
+  };
+
+  const openRuleModal = () => {
+    const c = selectedConn();
+    if (!c) return;
+    const host = c.metadata.host.trim();
+    const ip = c.metadata.destinationIP.trim();
+    const proc = extractProcessName(c.metadata.processPath);
+    modalHostRaw.set(host);
+    modalIpRaw.set(ip);
+    modalProcRaw.set(proc);
+    modalScope.set(selectedProfile() ? "profile" : "global");
+    if (host) {
+      modalKind.set("host");
+      modalMatchType.set("domain");
+      modalValue.set(host);
+    } else if (ip) {
+      modalKind.set("host");
+      modalMatchType.set("ip-cidr");
+      modalValue.set(ip);
+    } else {
+      modalKind.set("process");
+      modalMatchType.set("process-name");
+      modalValue.set(proc);
+    }
+    modalTarget.set("PROXY");
+    modalPosition.set("prepend");
+    ruleModalOpen.set(true);
+  };
+
+  const handleConfirmRuleModal = async () => {
+    const val = modalValue().trim();
+    if (!val) return;
+    const activeProf = selectedProfile();
+    const useProfile = modalScope() === "profile" && Boolean(activeProf);
+    await addCustomRule(
+      {
+        matchType: modalKind() === "process" ? "process-name" : modalMatchType(),
+        value: val,
+        target: modalTarget(),
+        position: modalPosition(),
+      },
+      useProfile ? { profileId: activeProf!.id } : undefined,
+    );
+    ruleModalOpen.set(false);
   };
 
   const filtered = computed(() => {
@@ -69,8 +136,14 @@ export function ConnectionsPage() {
     if (!id) return null;
     return connections().find((c) => c.id === id) ?? null;
   });
+  const drawerOpen = computed(() => selectedId() !== null && selectedConn() !== null);
 
   const groupNameSet = computed(() => new Set(groups().map((g) => g.name.toLowerCase())));
+  const liveGroupOptions = computed(() =>
+    groups()
+      .map((g) => g.name.trim())
+      .filter((name, idx, arr) => name && name.toUpperCase() !== "GLOBAL" && arr.indexOf(name) === idx),
+  );
 
   effect(() => {
     const paths: string[] = [];
@@ -97,10 +170,10 @@ export function ConnectionsPage() {
     );
   };
 
-  const detailRow = (label: string, value: string) => (
+  const detailRowReactive = (label: string, getValue: () => string) => (
     <View selectable class="flex-col gap-0.5 py-2 border-b border-black/[0.05] dark:border-white/[0.06]">
       <Text class="text-[11px] font-medium text-[#5C5C62] dark:text-[#8E8E93]">{label}</Text>
-      <Text class="text-[12.5px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">{value || "—"}</Text>
+      <Text class="text-[12.5px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">{getValue() || "—"}</Text>
     </View>
   );
 
@@ -243,12 +316,15 @@ export function ConnectionsPage() {
           }}
         </List>
 
-        {selectedConn() && (
+        {drawerOpen() && (
           <View class="absolute inset-0 flex-row justify-end">
             <View
               accessible
               accessibilityLabel={t("cancel")}
-              onPress={() => selectedId.set(null)}
+              onPress={() => {
+                ruleModalOpen.set(false);
+                selectedId.set(null);
+              }}
               class="absolute inset-0 bg-black/[0.12] dark:bg-black/[0.30]"
             />
             <View
@@ -261,7 +337,10 @@ export function ConnectionsPage() {
                 </Text>
                 <View
                   role="button"
-                  onPress={() => selectedId.set(null)}
+                  onPress={() => {
+                    ruleModalOpen.set(false);
+                    selectedId.set(null);
+                  }}
                   class="p-1.5 rounded-[7px] hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
                 >
                   <XIcon size={13} color={dark() ? "#98989D" : "#5C5C62"} />
@@ -269,142 +348,282 @@ export function ConnectionsPage() {
               </View>
 
               <Scroll class="flex-1 min-h-0" contentClass="px-4 pb-4 flex-col">
-                {(() => {
+                {detailRowReactive(t("connDetailHost"), () => {
                   const c = selectedConn();
-                  if (!c) return null;
-                  const masked = privacyMode();
-                  const hostOrIp = c.metadata.host.trim() || c.metadata.destinationIP.trim();
-                  const hostMatchType = c.metadata.host.trim() ? "domain" : "ip-cidr";
-                  const procName = extractProcessName(c.metadata.processPath);
-                  return (
-                    <View class="flex-col">
-                      {detailRow(t("connDetailHost"), maskDomainOrIp(c.metadata.host || c.metadata.destinationIP, masked))}
-                      {detailRow(t("connDetailAddress"), maskAddress(c.metadata.destinationIP, c.metadata.destinationPort, masked))}
-                      {detailRow(t("connDetailSource"), maskAddress(c.metadata.sourceIP, c.metadata.sourcePort, masked))}
-                      {detailRow(t("connDetailInbound"), `${c.metadata.type} (${c.metadata.network})`)}
-                      {detailRow(t("connDetailProtocol"), c.metadata.protocol || c.metadata.dnsMode || "—")}
-                      {detailRow(t("connDetailRule"), c.rulePayload ? `${c.rule} (${maskDomainOrIp(c.rulePayload, masked)})` : c.rule)}
-                      {detailRow(t("connDetailChain"), maskChain(c.chains, masked, groupNameSet()).join(" → "))}
-                      <View selectable class="flex-col gap-1 py-2 border-b border-black/[0.05] dark:border-white/[0.06]">
-                        <Text class="text-[11px] font-medium text-[#5C5C62] dark:text-[#8E8E93]">{t("connDetailProcess")}</Text>
-                        <View class="flex-row items-center gap-2 min-w-0">
-                          {renderProcessIcon(c.metadata.processPath || "", "w-6 h-6", "w-4 h-4", 13)}
-                          <Text class="text-[12.5px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7] flex-1">
-                            {maskProcessPath(c.metadata.processPath, masked) || "—"}
-                          </Text>
-                        </View>
-                      </View>
-                      {detailRow(t("connDetailTraffic"), `↑ ${formatBytes(c.upload)} / ↓ ${formatBytes(c.download)}`)}
-                      {detailRow(t("connDetailStart"), formatDateTime(c.start))}
-
-                      {(hostOrIp || procName) && (
-                        <View class="flex-col gap-2 py-2.5 border-b border-black/[0.05] dark:border-white/[0.06]">
-                          <Text class="text-[11px] font-medium text-[#5C5C62] dark:text-[#8E8E93]">
-                            {t("connQuickRulesTitle")}
-                          </Text>
-                          {hostOrIp && (
-                            <View class="flex-row items-center gap-1.5 flex-wrap">
-                              <AppleButton
-                                size="sm"
-                                variant="secondary"
-                                label={t("connQuickDirectDomain")}
-                                onPress={() =>
-                                  void addCustomRule({
-                                    matchType: hostMatchType,
-                                    value: hostOrIp,
-                                    target: "DIRECT",
-                                    position: "prepend",
-                                  })
-                                }
-                              />
-                              <AppleButton
-                                size="sm"
-                                variant="secondary"
-                                label={t("connQuickProxyDomain")}
-                                onPress={() =>
-                                  void addCustomRule({
-                                    matchType: hostMatchType,
-                                    value: hostOrIp,
-                                    target: "PROXY",
-                                    position: "prepend",
-                                  })
-                                }
-                              />
-                              <AppleButton
-                                size="sm"
-                                variant="destructive"
-                                label={t("connQuickRejectDomain")}
-                                onPress={() =>
-                                  void addCustomRule({
-                                    matchType: hostMatchType,
-                                    value: hostOrIp,
-                                    target: "REJECT",
-                                    position: "prepend",
-                                  })
-                                }
-                              />
-                            </View>
-                          )}
-                          {procName && (
-                            <View class="flex-row items-center gap-1.5 flex-wrap">
-                              <AppleButton
-                                size="sm"
-                                variant="secondary"
-                                label={t("connQuickDirectProcess")}
-                                onPress={() =>
-                                  void addCustomRule({
-                                    matchType: "process-name",
-                                    value: procName,
-                                    target: "DIRECT",
-                                    position: "prepend",
-                                  })
-                                }
-                              />
-                              <AppleButton
-                                size="sm"
-                                variant="secondary"
-                                label={t("connQuickProxyProcess")}
-                                onPress={() =>
-                                  void addCustomRule({
-                                    matchType: "process-name",
-                                    value: procName,
-                                    target: "PROXY",
-                                    position: "prepend",
-                                  })
-                                }
-                              />
-                            </View>
-                          )}
-                        </View>
-                      )}
-
-                      <View class="flex-row items-center gap-2 pt-3">
-                        <AppleButton
-                          size="sm"
-                          variant="secondary"
-                          class="flex-1"
-                          label={t("connDetailCopy")}
-                          icon={<CopyIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
-                          onPress={() =>
-                            void copyToClipboard(
-                              maskChain(c.chains, masked, groupNameSet()).join(" -> ") ||
-                                maskDomainOrIp(c.metadata.host, masked),
-                            )
-                          }
-                        />
-                        {c.active && (
-                          <AppleButton
-                            size="sm"
-                            variant="destructive"
-                            label={t("connDetailClose")}
-                            onPress={() => void closeConnectionById(c.id)}
-                          />
-                        )}
-                      </View>
+                  return c ? maskDomainOrIp(c.metadata.host || c.metadata.destinationIP, privacyMode()) : "";
+                })}
+                {detailRowReactive(t("connDetailAddress"), () => {
+                  const c = selectedConn();
+                  return c ? maskAddress(c.metadata.destinationIP, c.metadata.destinationPort, privacyMode()) : "";
+                })}
+                {detailRowReactive(t("connDetailSource"), () => {
+                  const c = selectedConn();
+                  return c ? maskAddress(c.metadata.sourceIP, c.metadata.sourcePort, privacyMode()) : "";
+                })}
+                {detailRowReactive(t("connDetailInbound"), () => {
+                  const c = selectedConn();
+                  return c ? `${c.metadata.type} (${c.metadata.network})` : "";
+                })}
+                {detailRowReactive(t("connDetailProtocol"), () => {
+                  const c = selectedConn();
+                  return c ? c.metadata.protocol || c.metadata.dnsMode || "—" : "";
+                })}
+                {detailRowReactive(t("connDetailRule"), () => {
+                  const c = selectedConn();
+                  if (!c) return "";
+                  return c.rulePayload ? `${c.rule} (${maskDomainOrIp(c.rulePayload, privacyMode())})` : c.rule;
+                })}
+                {detailRowReactive(t("connDetailChain"), () => {
+                  const c = selectedConn();
+                  return c ? maskChain(c.chains, privacyMode(), groupNameSet()).join(" → ") : "";
+                })}
+                <View selectable class="flex-col gap-1 py-2 border-b border-black/[0.05] dark:border-white/[0.06]">
+                  <Text class="text-[11px] font-medium text-[#5C5C62] dark:text-[#8E8E93]">{t("connDetailProcess")}</Text>
+                  <View class="flex-row items-center gap-2 min-w-0">
+                    <View class="w-6 h-6 rounded-[6px] bg-black/[0.045] dark:bg-white/[0.08] items-center justify-center shrink-0 overflow-hidden">
+                      {(() => {
+                        const rawPath = () => selectedConn()?.metadata.processPath || "";
+                        const uri = () => (rawPath() ? processIcons()[rawPath().trim()] ?? null : null);
+                        return uri() ? (
+                          <Image src={uri()!} class="w-4 h-4 object-contain" />
+                        ) : (
+                          <AppWindowIcon size={13} color={dark() ? "#98989D" : "#5C5C62"} />
+                        );
+                      })()}
                     </View>
-                  );
-                })()}
+                    <Text class="text-[12.5px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7] flex-1">
+                      {maskProcessPath(selectedConn()?.metadata.processPath || "", privacyMode()) || "—"}
+                    </Text>
+                  </View>
+                </View>
+                {detailRowReactive(t("connDetailTraffic"), () => {
+                  const c = selectedConn();
+                  return c ? `↑ ${formatBytes(c.upload)} / ↓ ${formatBytes(c.download)}` : "";
+                })}
+                {detailRowReactive(t("connDetailStart"), () => {
+                  const c = selectedConn();
+                  return c ? formatDateTime(c.start) : "";
+                })}
               </Scroll>
+
+              <View class="flex-row items-center gap-2 px-4 py-3 border-t border-black/[0.06] dark:border-white/[0.08] shrink-0">
+                <AppleButton
+                  size="sm"
+                  variant="primary"
+                  label={t("connDetailAddRuleBtn")}
+                  icon={<PlusIcon size={12} color="#FFFFFF" />}
+                  onPress={openRuleModal}
+                />
+                <AppleButton
+                  size="sm"
+                  variant="secondary"
+                  class="flex-1"
+                  label={t("connDetailCopy")}
+                  icon={<CopyIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                  onPress={() => {
+                    const c = selectedConn();
+                    if (!c) return;
+                    void copyToClipboard(
+                      maskChain(c.chains, privacyMode(), groupNameSet()).join(" -> ") ||
+                        maskDomainOrIp(c.metadata.host, privacyMode()),
+                    );
+                  }}
+                />
+                {selectedConn()?.active && (
+                  <AppleButton
+                    size="sm"
+                    variant="destructive"
+                    label={t("connDetailClose")}
+                    onPress={() => {
+                      const c = selectedConn();
+                      if (c) void closeConnectionById(c.id);
+                    }}
+                  />
+                )}
+              </View>
+            </View>
+          </View>
+        )}
+
+        {ruleModalOpen() && (
+          <View class="absolute inset-0 items-center justify-center p-4">
+            <View
+              accessible
+              accessibilityLabel={t("cancel")}
+              onPress={() => ruleModalOpen.set(false)}
+              class="absolute inset-0 bg-black/[0.24] dark:bg-black/[0.46]"
+            />
+            <View class="relative w-[420px] max-w-[95%] flex-col rounded-[14px] bg-white/98 dark:bg-[#262629]/98 border border-black/[0.08] dark:border-white/[0.12] shadow-[0_16px_48px_rgba(0,0,0,0.22)] dark:shadow-[0_18px_52px_rgba(0,0,0,0.55)]">
+              <View class="flex-row items-center justify-between gap-2 px-4 pt-3.5 pb-2.5 border-b border-black/[0.06] dark:border-white/[0.08]">
+                <Text class="text-[14px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">
+                  {t("connRuleModalTitle")}
+                </Text>
+                <View
+                  role="button"
+                  onPress={() => ruleModalOpen.set(false)}
+                  class="p-1.5 rounded-[7px] hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
+                >
+                  <XIcon size={13} color={dark() ? "#98989D" : "#5C5C62"} />
+                </View>
+              </View>
+
+              <View class="p-4 flex-col gap-3">
+                <View class="flex-row items-center justify-between gap-2">
+                  <Text class="text-[12px] font-medium text-[#515156] dark:text-[#98989D]">
+                    {t("overridesScope")}
+                  </Text>
+                  <AppleSegmented<"profile" | "global">
+                    size="sm"
+                    class="w-[186px]"
+                    value={modalScope() === "profile" && selectedProfile() ? "profile" : "global"}
+                    options={[
+                      { value: "profile", label: t("connQuickScopeProfile") },
+                      { value: "global", label: t("connQuickScopeGlobal") },
+                    ]}
+                    onChange={(next) => {
+                      if (next === "profile" && !selectedProfile()) return;
+                      modalScope.set(next);
+                      if (next === "global" && !["DIRECT", "PROXY", "REJECT"].includes(modalTarget())) {
+                        modalTarget.set("PROXY");
+                      }
+                    }}
+                  />
+                </View>
+
+                {modalScope() === "profile" && selectedProfile() && (
+                  <Text class="text-[11px] text-[#5C5C62] dark:text-[#8E8E93]">
+                    {selectedProfile()!.name}
+                  </Text>
+                )}
+
+                {Boolean(modalProcRaw()) && (modalHostRaw() || modalIpRaw()) && (
+                  <View class="flex-row items-center justify-between gap-2">
+                    <Text class="text-[12px] font-medium text-[#515156] dark:text-[#98989D]">
+                      {t("connRuleModalMatchObject")}
+                    </Text>
+                    <AppleSegmented<"host" | "process">
+                      size="sm"
+                      class="w-[186px]"
+                      value={modalKind()}
+                      options={[
+                        { value: "host", label: t("connRuleModalDomain") },
+                        { value: "process", label: t("connRuleModalProcess") },
+                      ]}
+                      onChange={(next) => {
+                        modalKind.set(next);
+                        if (next === "process") {
+                          modalMatchType.set("process-name");
+                          modalValue.set(modalProcRaw());
+                        } else if (modalHostRaw()) {
+                          modalMatchType.set("domain");
+                          modalValue.set(modalHostRaw());
+                        } else {
+                          modalMatchType.set("ip-cidr");
+                          modalValue.set(modalIpRaw());
+                        }
+                      }}
+                    />
+                  </View>
+                )}
+
+                {modalKind() === "host" && (
+                  <View class="flex-col gap-1">
+                    <Text class="text-[12px] font-medium text-[#515156] dark:text-[#98989D]">
+                      {t("connRuleModalMatchMode")}
+                    </Text>
+                    <AppleSelect
+                      value={modalMatchType()}
+                      items={[
+                        { value: "domain", title: t("customRuleTypeDomain") },
+                        { value: "domain-suffix", title: t("customRuleTypeSuffix") },
+                        { value: "domain-keyword", title: t("customRuleTypeKeyword") },
+                        { value: "ip-cidr", title: t("customRuleTypeIpCidr") },
+                      ]}
+                      onChange={(next) => {
+                        const mt = next as CustomRuleMatchType;
+                        modalMatchType.set(mt);
+                        if (mt === "domain-suffix" && modalHostRaw()) {
+                          modalValue.set(extractSuggestedSuffix(modalHostRaw()));
+                        } else if (mt === "domain" && modalHostRaw()) {
+                          modalValue.set(modalHostRaw());
+                        } else if (mt === "ip-cidr" && modalIpRaw()) {
+                          modalValue.set(modalIpRaw());
+                        }
+                      }}
+                    />
+                  </View>
+                )}
+
+                <View class="flex-col gap-1">
+                  <Text class="text-[12px] font-medium text-[#515156] dark:text-[#98989D]">
+                    {t("connRuleModalValue")}
+                  </Text>
+                  <Input
+                    value={modalValue()}
+                    onChange={({ value }) => modalValue.set(value)}
+                    class="h-[34px] px-3 rounded-[9px] bg-black/[0.04] dark:bg-white/[0.08] border border-black/[0.06] dark:border-white/[0.09] text-[12.5px] text-[#1D1D1F] dark:text-[#F5F5F7]"
+                  />
+                </View>
+
+                <View class="flex-col gap-1">
+                  <Text class="text-[12px] font-medium text-[#515156] dark:text-[#98989D]">
+                    {t("connRuleModalTarget")}
+                  </Text>
+                  <AppleSelect
+                    value={modalTarget()}
+                    items={
+                      modalScope() === "profile" && selectedProfile()
+                        ? [
+                            { value: "DIRECT", title: t("customRuleTargetDirect") },
+                            { value: "PROXY", title: t("customRuleTargetProxy") },
+                            { value: "REJECT", title: t("customRuleTargetReject") },
+                            ...liveGroupOptions().map((name) => ({ value: name, title: name })),
+                          ]
+                        : [
+                            { value: "DIRECT", title: t("customRuleTargetDirect") },
+                            { value: "PROXY", title: t("customRuleTargetProxy") },
+                            { value: "REJECT", title: t("customRuleTargetReject") },
+                          ]
+                    }
+                    accessibilityLabel={t("connRuleModalTarget")}
+                    onChange={modalTarget.set}
+                  />
+                </View>
+
+                <View class="flex-row items-center justify-between gap-2">
+                  <Text class="text-[12px] font-medium text-[#515156] dark:text-[#98989D]">
+                    {t("customRulePosPrepend")} / {t("customRulePosAppend")}
+                  </Text>
+                  <AppleSegmented<CustomRulePosition>
+                    size="sm"
+                    class="w-[150px]"
+                    value={modalPosition()}
+                    options={[
+                      { value: "prepend", label: t("customRulePosPrepend") },
+                      { value: "append", label: t("customRulePosAppend") },
+                    ]}
+                    onChange={modalPosition.set}
+                  />
+                </View>
+              </View>
+
+              <View class="flex-row items-center gap-2 px-4 py-3 border-t border-black/[0.06] dark:border-white/[0.08]">
+                <AppleButton
+                  size="sm"
+                  variant="secondary"
+                  class="flex-1"
+                  label={t("cancel")}
+                  onPress={() => ruleModalOpen.set(false)}
+                />
+                <AppleButton
+                  size="sm"
+                  variant="primary"
+                  class="flex-1"
+                  disabled={!modalValue().trim()}
+                  label={t("connRuleModalConfirm")}
+                  onPress={() => void handleConfirmRuleModal()}
+                />
+              </View>
             </View>
           </View>
         )}

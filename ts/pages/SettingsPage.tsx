@@ -21,12 +21,20 @@ import {
   ShieldIcon,
   TrashIcon,
 } from "../components/Icons";
-import { DOWNLOAD_MIRROR_OPTIONS, getKernelBinaryPlaceholder, supportsNativeBackdrop } from "../config";
+import {
+  DEFAULT_URL_TEST_TIMEOUT_MS,
+  DEFAULT_URL_TEST_URL,
+  DOWNLOAD_MIRROR_OPTIONS,
+  URL_TEST_PRESETS,
+  getKernelBinaryPlaceholder,
+  supportsNativeBackdrop,
+} from "../config";
 import { formatBytes, formatCheckTime, formatSpeed } from "../format";
 import { maskPath } from "../privacy";
 import { ACCENT_PRESETS, useAccentPalette } from "../theme";
 import { getAppShellMetadata, getRunningAppPackage } from "../updater";
 import {
+  addToast,
   appUpdateError,
   appUpdateLastCheckedAt,
   appUpdateProgress,
@@ -47,6 +55,7 @@ import {
   getAppAssets,
   getAppBrand,
   getAppDataRootPath,
+  getDefaultSystemProxyBypass,
   hasAppUpdateBadge,
   installAppUpdateNowAction,
   installAppUpdateOnQuitAction,
@@ -158,6 +167,44 @@ export function SettingsPage() {
   const showPathInput = signal(false);
   const customPathDraft = signal("");
   const uaDraft = signal(prefs().subscriptionUserAgent || brand.defaultSubscriptionUa);
+  const urlTestUrlDraft = signal(prefs().urlTestUrl || DEFAULT_URL_TEST_URL);
+  const urlTestTimeoutDraft = signal(String(prefs().urlTestTimeoutMs || DEFAULT_URL_TEST_TIMEOUT_MS));
+  const bypassDraft = signal(
+    (prefs().systemProxyBypass ?? []).length > 0
+      ? prefs().systemProxyBypass.join("\n")
+      : getDefaultSystemProxyBypass().join("\n"),
+  );
+
+  const commitUrlTestSettings = () => {
+    const url = /^https?:\/\//i.test(urlTestUrlDraft().trim())
+      ? urlTestUrlDraft().trim()
+      : DEFAULT_URL_TEST_URL;
+    const rawTimeout = Number(urlTestTimeoutDraft().trim());
+    const timeoutMs =
+      Number.isFinite(rawTimeout) && rawTimeout >= 1000
+        ? Math.min(30000, Math.round(rawTimeout))
+        : DEFAULT_URL_TEST_TIMEOUT_MS;
+    urlTestUrlDraft.set(url);
+    urlTestTimeoutDraft.set(String(timeoutMs));
+    void updatePreferences({ urlTestUrl: url, urlTestTimeoutMs: timeoutMs });
+    addToast("success", t("generalUrlTestTitle"), t("generalUrlTestSaved"));
+  };
+
+  const commitBypassSettings = () => {
+    const list = bypassDraft()
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    void updatePreferences({ systemProxyBypass: list });
+    addToast("success", t("generalBypassTitle"), t("generalBypassSaved"));
+  };
+
+  const resetBypassDefaults = () => {
+    const defaults = getDefaultSystemProxyBypass();
+    bypassDraft.set(defaults.join("\n"));
+    void updatePreferences({ systemProxyBypass: [] });
+    addToast("success", t("generalBypassTitle"), t("generalBypassSaved"));
+  };
 
   const kernelTypeItems = () => {
     const labelFor = (kind: KernelType): string => {
@@ -705,6 +752,7 @@ export function SettingsPage() {
                 </Text>
                 <View class="flex-row items-center gap-2 pt-0.5">
                   <Input
+                    testID="settings-ua-input"
                     value={uaDraft()}
                     onChange={({ value }) => uaDraft.set(value)}
                     onSubmit={commitSubscriptionUa}
@@ -713,6 +761,61 @@ export function SettingsPage() {
                   />
                   <AppleButton size="sm" variant="secondary" label={t("confirm")} onPress={commitSubscriptionUa} />
                 </View>
+              </View>
+            </View>
+          </AppleCard>
+
+          <AppleCard title={t("generalUrlTestTitle")}>
+            <View class="flex-col gap-2.5">
+              <View class="flex-row items-center gap-2 flex-wrap">
+                <AppleSelect
+                  class="w-[165px]"
+                  value={
+                    URL_TEST_PRESETS.some((p) => p.value === urlTestUrlDraft().trim())
+                      ? urlTestUrlDraft().trim()
+                      : URL_TEST_PRESETS[0].value
+                  }
+                  items={URL_TEST_PRESETS.map((p) => ({ value: p.value, title: p.label }))}
+                  accessibilityLabel={t("generalUrlTestUrl")}
+                  onChange={(val) => {
+                    urlTestUrlDraft.set(val);
+                    void updatePreferences({ urlTestUrl: val });
+                  }}
+                />
+                <Input
+                  value={urlTestUrlDraft()}
+                  onChange={({ value }) => urlTestUrlDraft.set(value)}
+                  onSubmit={commitUrlTestSettings}
+                  placeholder={DEFAULT_URL_TEST_URL}
+                  class="flex-1 min-w-[180px] h-[32px] px-2.5 rounded-[8px] bg-black/[0.04] dark:bg-white/[0.08] border border-black/[0.08] dark:border-white/[0.1] text-[12.5px] text-[#1D1D1F] dark:text-[#F5F5F7]"
+                />
+                <Input
+                  value={urlTestTimeoutDraft()}
+                  onChange={({ value }) => urlTestTimeoutDraft.set(value)}
+                  onSubmit={commitUrlTestSettings}
+                  placeholder="5000"
+                  class="w-[84px] h-[32px] px-2.5 rounded-[8px] bg-black/[0.04] dark:bg-white/[0.08] border border-black/[0.08] dark:border-white/[0.1] text-[12.5px] text-[#1D1D1F] dark:text-[#F5F5F7]"
+                  style={TABULAR_NUMS_STYLE}
+                />
+                <AppleButton size="sm" variant="secondary" label={t("confirm")} onPress={commitUrlTestSettings} />
+              </View>
+            </View>
+          </AppleCard>
+
+          <AppleCard title={t("generalBypassTitle")}>
+            <View class="flex-col gap-2.5">
+              <Text class="text-[11.5px] text-[#5C5C62] dark:text-[#8E8E93]">
+                {t("generalBypassDesc")}
+              </Text>
+              <Input
+                multiline
+                value={bypassDraft()}
+                onChange={({ value }) => bypassDraft.set(value)}
+                class="w-full min-h-[84px] p-2.5 rounded-[8px] bg-black/[0.04] dark:bg-white/[0.08] border border-black/[0.08] dark:border-white/[0.1] text-[12px] font-mono text-[#1D1D1F] dark:text-[#F5F5F7]"
+              />
+              <View class="flex-row items-center justify-end gap-2">
+                <AppleButton size="sm" variant="ghost" label={t("generalBypassReset")} onPress={resetBypassDefaults} />
+                <AppleButton size="sm" variant="secondary" label={t("confirm")} onPress={commitBypassSettings} />
               </View>
             </View>
           </AppleCard>

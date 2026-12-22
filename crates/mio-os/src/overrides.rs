@@ -647,7 +647,17 @@ fn apply_merge_override(
                 .entry("rules".to_owned())
                 .or_insert_with(|| JsonValue::Array(Vec::new()));
             if let Some(arr) = entry.as_array_mut() {
-                arr.extend(items);
+                let match_idx = arr.iter().position(|item| {
+                    item.as_str()
+                        .is_some_and(|s| s.trim_start().to_ascii_uppercase().starts_with("MATCH,"))
+                });
+                if let Some(pos) = match_idx {
+                    let tail = arr.split_off(pos);
+                    arr.extend(items);
+                    arr.extend(tail);
+                } else {
+                    arr.extend(items);
+                }
             }
         }
     } else {
@@ -849,7 +859,7 @@ fn apply_script_override_with_timeout(
     Ok(())
 }
 
-fn normalize_ip_cidr(raw: &str) -> (String, bool) {
+pub(crate) fn normalize_ip_cidr(raw: &str) -> (String, bool) {
     let trimmed = raw.trim();
     if let Some((ip_part, _prefix)) = trimmed.split_once('/') {
         let is_v6 = ip_part.trim().contains(':');
@@ -862,6 +872,79 @@ fn normalize_ip_cidr(raw: &str) -> (String, bool) {
         };
     }
     (trimmed.to_owned(), trimmed.contains(':'))
+}
+
+pub(crate) fn format_clash_custom_rule(
+    r: &CustomRuleInput,
+    resolve_target: impl Fn(&str) -> String,
+) -> Option<String> {
+    if !r.enabled {
+        return None;
+    }
+    let val = r.value.trim();
+    if val.is_empty() {
+        return None;
+    }
+    let target = resolve_target(r.target.trim());
+    let rule_str = match r.match_type.trim().to_ascii_lowercase().as_str() {
+        "domain" => format!("DOMAIN,{val},{target}"),
+        "domain-suffix" => format!("DOMAIN-SUFFIX,{val},{target}"),
+        "domain-keyword" => format!("DOMAIN-KEYWORD,{val},{target}"),
+        "ip-cidr" => {
+            let (cidr, is_v6) = normalize_ip_cidr(val);
+            let kind = if is_v6 { "IP-CIDR6" } else { "IP-CIDR" };
+            format!("{kind},{cidr},{target},no-resolve")
+        }
+        "process-name" => format!("PROCESS-NAME,{val},{target}"),
+        "raw" => val.to_owned(),
+        _ => return None,
+    };
+    Some(rule_str)
+}
+
+pub(crate) fn format_singbox_custom_rule(
+    r: &CustomRuleInput,
+    resolve_target: impl Fn(&str) -> Option<(&'static str, String)>,
+) -> Option<JsonValue> {
+    if !r.enabled {
+        return None;
+    }
+    let val = r.value.trim();
+    if val.is_empty() {
+        return None;
+    }
+    let mut obj = Map::new();
+    let is_raw = r.match_type.trim().eq_ignore_ascii_case("raw");
+    match r.match_type.trim().to_ascii_lowercase().as_str() {
+        "domain" => {
+            obj.insert("domain".to_owned(), json!([val]));
+        }
+        "domain-suffix" => {
+            obj.insert("domain_suffix".to_owned(), json!([val]));
+        }
+        "domain-keyword" => {
+            obj.insert("domain_keyword".to_owned(), json!([val]));
+        }
+        "ip-cidr" => {
+            let (cidr, _) = normalize_ip_cidr(val);
+            obj.insert("ip_cidr".to_owned(), json!([cidr]));
+        }
+        "process-name" => {
+            obj.insert("process_name".to_owned(), json!([val]));
+        }
+        "raw" => {
+            let Ok(JsonValue::Object(raw_obj)) = serde_json::from_str::<JsonValue>(val) else {
+                return None;
+            };
+            obj = raw_obj;
+        }
+        _ => return None,
+    }
+    if !is_raw {
+        let (key, target_val) = resolve_target(r.target.trim())?;
+        obj.insert(key.to_owned(), JsonValue::String(target_val));
+    }
+    Some(JsonValue::Object(obj))
 }
 
 fn apply_custom_rules(
@@ -884,26 +967,15 @@ fn apply_custom_rules(
         let mut applied = 0usize;
 
         for r in enabled {
-            let val = r.value.trim();
-            let raw_target = r.target.trim();
-            let target = match raw_target.to_ascii_uppercase().as_str() {
-                "DIRECT" => "DIRECT".to_owned(),
-                "REJECT" => "REJECT".to_owned(),
-                "PROXY" | "" => primary_proxy.clone(),
-                _ => raw_target.to_owned(),
-            };
-            let rule_str = match r.match_type.trim().to_ascii_lowercase().as_str() {
-                "domain" => format!("DOMAIN,{val},{target}"),
-                "domain-suffix" => format!("DOMAIN-SUFFIX,{val},{target}"),
-                "domain-keyword" => format!("DOMAIN-KEYWORD,{val},{target}"),
-                "ip-cidr" => {
-                    let (cidr, is_v6) = normalize_ip_cidr(val);
-                    let kind = if is_v6 { "IP-CIDR6" } else { "IP-CIDR" };
-                    format!("{kind},{cidr},{target},no-resolve")
+            let Some(rule_str) = format_clash_custom_rule(r, |raw_target| {
+                match raw_target.to_ascii_uppercase().as_str() {
+                    "DIRECT" => "DIRECT".to_owned(),
+                    "REJECT" => "REJECT".to_owned(),
+                    "PROXY" | "" => primary_proxy.clone(),
+                    _ => raw_target.to_owned(),
                 }
-                "process-name" => format!("PROCESS-NAME,{val},{target}"),
-                "raw" => val.to_owned(),
-                _ => continue,
+            }) else {
+                continue;
             };
             applied += 1;
             if r.position.eq_ignore_ascii_case("append") {
@@ -947,62 +1019,21 @@ fn apply_custom_rules(
     let mut applied = 0usize;
 
     for r in enabled {
-        let val = r.value.trim();
-        let raw_target = r.target.trim();
-        let mut obj = Map::new();
-
-        match r.match_type.trim().to_ascii_lowercase().as_str() {
-            "domain" => {
-                obj.insert("domain".to_owned(), json!([val]));
-            }
-            "domain-suffix" => {
-                obj.insert("domain_suffix".to_owned(), json!([val]));
-            }
-            "domain-keyword" => {
-                obj.insert("domain_keyword".to_owned(), json!([val]));
-            }
-            "ip-cidr" => {
-                let (cidr, _) = normalize_ip_cidr(val);
-                obj.insert("ip_cidr".to_owned(), json!([cidr]));
-            }
-            "process-name" => {
-                obj.insert("process_name".to_owned(), json!([val]));
-            }
-            "raw" => {
-                let Ok(JsonValue::Object(raw_obj)) = serde_json::from_str::<JsonValue>(val) else {
-                    continue;
-                };
-                obj = raw_obj;
-            }
-            _ => continue,
-        }
-
-        if !r.match_type.eq_ignore_ascii_case("raw") {
+        let Some(rule_val) = format_singbox_custom_rule(r, |raw_target| {
             match raw_target.to_ascii_uppercase().as_str() {
-                "DIRECT" => {
-                    obj.insert("outbound".to_owned(), JsonValue::String(direct_tag.clone()));
-                }
-                "REJECT" => {
-                    obj.insert("action".to_owned(), JsonValue::String("reject".to_owned()));
-                }
-                "PROXY" | "" => {
-                    if let Some(tag) = &proxy_tag {
-                        obj.insert("outbound".to_owned(), JsonValue::String(tag.clone()));
-                    } else {
-                        continue;
-                    }
-                }
-                _ => {
-                    obj.insert("outbound".to_owned(), JsonValue::String(raw_target.to_owned()));
-                }
+                "DIRECT" => Some(("outbound", direct_tag.clone())),
+                "REJECT" => Some(("action", "reject".to_owned())),
+                "PROXY" | "" => proxy_tag.clone().map(|tag| ("outbound", tag)),
+                _ => Some(("outbound", raw_target.to_owned())),
             }
-        }
-
+        }) else {
+            continue;
+        };
         applied += 1;
         if r.position.eq_ignore_ascii_case("append") {
-            append.push(JsonValue::Object(obj));
+            append.push(rule_val);
         } else {
-            prepend.push(JsonValue::Object(obj));
+            prepend.push(rule_val);
         }
     }
 
@@ -1236,7 +1267,8 @@ tun:
         let val: YamlValue = yaml_serde::from_str(&res.content).unwrap();
         let rules = val["rules"].as_sequence().unwrap();
         assert_eq!(rules[0].as_str().unwrap(), "DOMAIN-SUFFIX,example.com,DIRECT");
-        assert_eq!(rules.last().unwrap().as_str().unwrap(), "DOMAIN-KEYWORD,internal,DIRECT");
+        assert_eq!(rules[rules.len() - 2].as_str().unwrap(), "DOMAIN-KEYWORD,internal,DIRECT");
+        assert_eq!(rules.last().unwrap().as_str().unwrap(), "MATCH,Proxy");
         assert_eq!(val["tun"]["mtu"].as_u64(), Some(1400));
     }
 
@@ -1355,5 +1387,580 @@ tun:
         assert!(servers.iter().any(|s| s["tag"] == "dns-remote" && s["type"] == "https" && s["detour"] == "proxy"));
         assert!(servers.iter().any(|s| s["tag"] == "dns-fakeip" && s["type"] == "fakeip"));
         assert_eq!(sv["route"]["default_domain_resolver"], "dns-local");
+    }
+
+    #[test]
+    fn perf_override_pipeline_300_nodes_within_budget() {
+        let mut yaml = String::from("mixed-port: 7890\nproxies:\n");
+        let mut members = Vec::with_capacity(300);
+        let mut sb_outbounds = Vec::with_capacity(302);
+        for i in 0..300 {
+            let tag = format!("Node-{i:03}");
+            yaml.push_str(&format!(
+                "  - name: {tag}\n    type: ss\n    server: s{i}.example.com\n    port: 8388\n    cipher: aes-256-gcm\n    password: pw\n"
+            ));
+            sb_outbounds.push(json!({
+                "type": "shadowsocks",
+                "tag": tag,
+                "server": format!("s{i}.example.com"),
+                "server_port": 8388,
+                "method": "aes-256-gcm",
+                "password": "pw"
+            }));
+            members.push(tag);
+        }
+        yaml.push_str(&format!(
+            "proxy-groups:\n  - name: Proxy\n    type: select\n    proxies: [{}]\nrules:\n  - MATCH,Proxy\n",
+            members.join(", ")
+        ));
+        sb_outbounds.push(json!({ "type": "selector", "tag": "proxy", "outbounds": members }));
+        sb_outbounds.push(json!({ "type": "direct", "tag": "direct" }));
+        let sb_raw = serde_json::to_string(&json!({
+            "log": { "level": "info" },
+            "outbounds": sb_outbounds,
+            "route": { "rules": [{ "action": "sniff" }], "final": "proxy" }
+        }))
+        .unwrap();
+
+        let custom_rules: Vec<CustomRuleInput> = (0..20)
+            .map(|i| CustomRuleInput {
+                id: format!("r{i}"),
+                enabled: true,
+                match_type: "domain-suffix".into(),
+                value: format!("site{i}.example.com"),
+                target: if i % 2 == 0 { "PROXY" } else { "DIRECT" }.into(),
+                position: if i < 10 { "prepend" } else { "append" }.into(),
+            })
+            .collect();
+        let dns_cfg = DnsOverrideConfig {
+            mode: "anti-leak".into(),
+            fake_ip: true,
+            ipv6: false,
+            respect_rules: true,
+            ..DnsOverrideConfig::default()
+        };
+
+        let t0 = Instant::now();
+        let yaml_res = apply_override_pipeline(&OverridePipelineRequest {
+            format: "yaml".into(),
+            raw_content: yaml,
+            profile_name: "PerfYaml".into(),
+            dns_preset: dns_cfg.clone(),
+            items: vec![
+                OverrideStepInput {
+                    id: "m1".into(),
+                    name: "PerfMerge".into(),
+                    kind: "merge".into(),
+                    content: "prepend-rules:\n  - DOMAIN-SUFFIX,merge.example,DIRECT\n".into(),
+                },
+                OverrideStepInput {
+                    id: "s1".into(),
+                    name: "PerfScript".into(),
+                    kind: "script".into(),
+                    content: "function main(cfg) { cfg['unified-delay'] = true; return cfg; }".into(),
+                },
+            ],
+            custom_rules: custom_rules.clone(),
+        })
+        .unwrap();
+        let yaml_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let t1 = Instant::now();
+        let sb_res = apply_override_pipeline(&OverridePipelineRequest {
+            format: "json".into(),
+            raw_content: sb_raw,
+            profile_name: "PerfBox".into(),
+            dns_preset: dns_cfg,
+            items: vec![
+                OverrideStepInput {
+                    id: "m2".into(),
+                    name: "PerfMerge".into(),
+                    kind: "merge".into(),
+                    content: r#"{"prepend-rules":[{"domain_suffix":["merge.example"],"outbound":"direct"}]}"#.into(),
+                },
+                OverrideStepInput {
+                    id: "s2".into(),
+                    name: "PerfScript".into(),
+                    kind: "script".into(),
+                    content: "function main(cfg) { cfg.log = { level: 'warn' }; return cfg; }".into(),
+                },
+            ],
+            custom_rules,
+        })
+        .unwrap();
+        let sb_ms = t1.elapsed().as_secs_f64() * 1000.0;
+
+        eprintln!(
+            "[perf] override pipeline (Merge + QuickJS + 20 rules + DNS anti-leak, 300 nodes): yaml={yaml_ms:.1}ms singbox={sb_ms:.1}ms"
+        );
+        assert_eq!(yaml_res.applied_overrides, 2);
+        assert_eq!(yaml_res.applied_rules, 20);
+        assert_eq!(sb_res.applied_overrides, 2);
+        assert_eq!(sb_res.applied_rules, 20);
+        assert!(yaml_ms < 2000.0);
+        assert!(sb_ms < 2000.0);
+    }
+
+    #[test]
+    fn js_script_real_world_clash_verge_rev_suite() {
+        let clash_raw = r#"
+mixed-port: 7890
+allow-lan: false
+mode: rule
+log-level: info
+proxies:
+  - { name: "剩余流量: 99GB", type: ss, server: info.example.com, port: 8388, cipher: aes-128-gcm, password: pw }
+  - { name: "🇺🇸 US-3x", type: ss, server: us3.example.com, port: 8388, cipher: aes-128-gcm, password: pw }
+  - { name: "🇭🇰 HK-01", type: ss, server: hk.example.com, port: 8388, cipher: aes-128-gcm, password: pw }
+  - { name: "🇯🇵 JP-01", type: ss, server: jp.example.com, port: 8388, cipher: aes-128-gcm, password: pw }
+  - { name: "🇺🇸 US-01", type: ss, server: us.example.com, port: 8388, cipher: aes-128-gcm, password: pw }
+proxy-groups:
+  - { name: "🚀 Proxy", type: select, proxies: ["🇭🇰 HK-01", "🇯🇵 JP-01", "🇺🇸 US-01"] }
+rules:
+  - DOMAIN-SUFFIX,orig.example,DIRECT
+  - MATCH,🚀 Proxy
+"#;
+
+        let script1 = r#"
+function main(config, profileName) {
+  console.log("transforming", profileName);
+  const badRe = /(剩余流量|到期|官网|3x)/i;
+  const proxies = (config.proxies || []).filter((p) => !badRe.test(p.name)).map((p) => {
+    return Object.assign({}, p, { udp: true, "client-fingerprint": "chrome" });
+  });
+  const hk = proxies.filter((p) => /HK|香港/i.test(p.name)).map((p) => p.name);
+  const jp = proxies.filter((p) => /JP|日本/i.test(p.name)).map((p) => p.name);
+  const us = proxies.filter((p) => /US|美国/i.test(p.name)).map((p) => p.name);
+  if (hk.length === 0) console.warn("no HK nodes");
+
+  // Chained landing proxy (dialer-proxy)
+  proxies.push({
+    name: "🏠 住宅落地",
+    type: "socks5",
+    server: "198.51.100.10",
+    port: 1080,
+    udp: true,
+    "dialer-proxy": "🇭🇰 香港",
+  });
+  config.proxies = proxies;
+
+  config["proxy-groups"] = [
+    { name: "🚀 Proxy", type: "select", proxies: ["🇭🇰 香港", "🇯🇵 日本", "🇺🇸 美国", "DIRECT"] },
+    { name: "🇭🇰 香港", type: "url-test", url: "https://www.gstatic.com/generate_204", interval: 300, proxies: hk },
+    { name: "🇯🇵 日本", type: "url-test", url: "https://www.gstatic.com/generate_204", interval: 300, proxies: jp },
+    { name: "🇺🇸 美国", type: "url-test", url: "https://www.gstatic.com/generate_204", interval: 300, proxies: us },
+    { name: "🤖 AI", type: "select", proxies: ["🏠 住宅落地", "🇺🇸 美国", "🇯🇵 日本"] },
+  ];
+
+  config.sniffer = {
+    enable: true,
+    sniff: {
+      HTTP: { ports: [80, "8080-8880"] },
+      TLS: { ports: [443, 8443] },
+    },
+  };
+  config["rule-providers"] = {
+    OpenAI: {
+      type: "http",
+      behavior: "classical",
+      url: "https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/Ruleset/OpenAi.yaml",
+      path: "./ruleset/OpenAI.yaml",
+      interval: 86400,
+    },
+  };
+  config.rules = ["RULE-SET,OpenAI,🤖 AI"].concat(config.rules || []);
+  return config;
+}
+"#;
+
+        let script2 = r#"
+module.exports.main = function(config, name) {
+  console.info("chain2", name);
+  config["unified-delay"] = true;
+  const rules = config.rules || [];
+  const idx = rules.findIndex((r) => String(r).startsWith("MATCH,"));
+  const extra = "DOMAIN-SUFFIX,chain-check.example,🤖 AI";
+  if (idx >= 0) rules.splice(idx, 0, extra);
+  else rules.push(extra);
+  config.rules = rules;
+  return config;
+};
+"#;
+
+        let merge_yaml = r#"
+prepend-rules:
+  - DOMAIN-SUFFIX,merge-pre.example,DIRECT
+append-rules:
+  - DOMAIN-SUFFIX,merge-post.example,REJECT
+"#;
+
+        let res = apply_override_pipeline(&OverridePipelineRequest {
+            format: "yaml".into(),
+            raw_content: clash_raw.into(),
+            profile_name: "ClashRealWorld".into(),
+            dns_preset: DnsOverrideConfig {
+                mode: "anti-leak".into(),
+                fake_ip: true,
+                ipv6: false,
+                respect_rules: true,
+                domestic_servers: vec![],
+                overseas_servers: vec![],
+                fake_ip_filter: vec![],
+            },
+            items: vec![
+                OverrideStepInput {
+                    id: "s1".into(),
+                    name: "VergeMain".into(),
+                    kind: "script".into(),
+                    content: script1.into(),
+                },
+                OverrideStepInput {
+                    id: "s2".into(),
+                    name: "VergeChain".into(),
+                    kind: "script".into(),
+                    content: script2.into(),
+                },
+                OverrideStepInput {
+                    id: "m1".into(),
+                    name: "MergeStep".into(),
+                    kind: "merge".into(),
+                    content: merge_yaml.into(),
+                },
+            ],
+            custom_rules: vec![
+                CustomRuleInput {
+                    id: "c1".into(),
+                    enabled: true,
+                    match_type: "domain-suffix".into(),
+                    value: "custom-pre.example".into(),
+                    target: "DIRECT".into(),
+                    position: "prepend".into(),
+                },
+                CustomRuleInput {
+                    id: "c2".into(),
+                    enabled: true,
+                    match_type: "domain-suffix".into(),
+                    value: "custom-post.example".into(),
+                    target: "REJECT".into(),
+                    position: "append".into(),
+                },
+            ],
+        })
+        .unwrap();
+
+        assert_eq!(res.applied_overrides, 3);
+        assert_eq!(res.applied_rules, 2);
+        assert!(res.logs.iter().any(|l| l.message == "transforming ClashRealWorld"));
+        assert!(res.logs.iter().any(|l| l.message == "chain2 ClashRealWorld"));
+
+        let doc: JsonValue = yaml_value_to_json(yaml_serde::from_str(&res.content).unwrap());
+        let proxies = doc["proxies"].as_array().unwrap();
+        assert!(!proxies.iter().any(|p| p["name"].as_str().unwrap_or("").contains("剩余流量")));
+        assert!(!proxies.iter().any(|p| p["name"].as_str().unwrap_or("").contains("3x")));
+        assert!(proxies.iter().any(|p| p["name"] == "🇭🇰 HK-01" && p["udp"] == true && p["client-fingerprint"] == "chrome"));
+        assert!(proxies.iter().any(|p| p["name"] == "🏠 住宅落地" && p["dialer-proxy"] == "🇭🇰 香港"));
+        assert_eq!(doc["unified-delay"], true);
+        assert_eq!(doc["sniffer"]["enable"], true);
+        assert!(doc["rule-providers"]["OpenAI"].is_object());
+
+        let rules: Vec<&str> = doc["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        let i_custom_pre = rules.iter().position(|r| *r == "DOMAIN-SUFFIX,custom-pre.example,DIRECT").unwrap();
+        let i_merge_pre = rules.iter().position(|r| *r == "DOMAIN-SUFFIX,merge-pre.example,DIRECT").unwrap();
+        let i_s1 = rules.iter().position(|r| *r == "RULE-SET,OpenAI,🤖 AI").unwrap();
+        let i_s2 = rules.iter().position(|r| *r == "DOMAIN-SUFFIX,chain-check.example,🤖 AI").unwrap();
+        let i_merge_post = rules.iter().position(|r| *r == "DOMAIN-SUFFIX,merge-post.example,REJECT").unwrap();
+        let i_custom_post = rules.iter().position(|r| *r == "DOMAIN-SUFFIX,custom-post.example,REJECT").unwrap();
+        let i_match = rules.iter().position(|r| *r == "MATCH,🚀 Proxy").unwrap();
+        assert!(i_custom_pre < i_merge_pre);
+        assert!(i_merge_pre < i_s1);
+        assert!(i_s1 < i_s2);
+        assert!(i_s2 < i_merge_post);
+        assert!(i_merge_post < i_custom_post);
+        assert!(i_custom_post < i_match);
+
+        // Validate against real installed concord.exe if available (offline-safe copy without rule-providers download)
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let concord = std::path::PathBuf::from(appdata)
+                .join("com.mioproxy.miocat")
+                .join("local")
+                .join("bin")
+                .join("concord.exe");
+            if concord.is_file() {
+                let mut check_doc = doc.clone();
+                if let Some(m) = check_doc.as_object_mut() {
+                    m.remove("rule-providers");
+                    if let Some(rs) = m.get_mut("rules").and_then(|v| v.as_array_mut()) {
+                        rs.retain(|r| !r.as_str().unwrap_or("").starts_with("RULE-SET,"));
+                    }
+                }
+                let check_path = std::env::temp_dir().join(format!("mio-js-concord-{}.yaml", std::process::id()));
+                let yaml_text = yaml_serde::to_string(&check_doc).unwrap();
+                std::fs::write(&check_path, yaml_text).unwrap();
+                let out = std::process::Command::new(&concord)
+                    .args(["-t", "-c"])
+                    .arg(&check_path)
+                    .output();
+                let _ = std::fs::remove_file(&check_path);
+                if let Ok(o) = out {
+                    eprintln!(
+                        "[kernel-check] concord exit={:?} stdout={} stderr={}",
+                        o.status.code(),
+                        String::from_utf8_lossy(&o.stdout).trim(),
+                        String::from_utf8_lossy(&o.stderr).trim()
+                    );
+                    assert!(o.status.success(), "concord -t failed: {}", String::from_utf8_lossy(&o.stderr));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn js_script_real_world_singbox_1_14_suite() {
+        let sb_raw = r#"{
+  "log": { "level": "info" },
+  "inbounds": [
+    { "type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 7890 }
+  ],
+  "outbounds": [
+    { "type": "selector", "tag": "proxy", "outbounds": ["hk-01", "us-01", "direct"] },
+    { "type": "shadowsocks", "tag": "剩余流量: 50GB", "server": "info.example.com", "server_port": 8388, "method": "aes-128-gcm", "password": "pw" },
+    { "type": "shadowsocks", "tag": "hk-01", "server": "hk.example.com", "server_port": 8388, "method": "aes-128-gcm", "password": "pw" },
+    { "type": "trojan", "tag": "us-01", "server": "us.example.com", "server_port": 443, "password": "tpw", "tls": { "enabled": true, "server_name": "us.example.com" } },
+    { "type": "direct", "tag": "direct" }
+  ],
+  "route": {
+    "default_domain_resolver": "dns-local",
+    "rules": [
+      { "action": "sniff" },
+      { "protocol": "dns", "action": "hijack-dns" }
+    ],
+    "final": "proxy"
+  }
+}"#;
+
+        let script = r#"
+module.exports = function(config, profileName) {
+  console.info("singbox transform", profileName);
+  const infoRe = /剩余流量|到期|官网/i;
+  const outbounds = (config.outbounds || []).filter((o) => !infoRe.test(o.tag || ""));
+  outbounds.push({
+    type: "urltest",
+    tag: "hk-auto",
+    outbounds: ["hk-01"],
+    url: "https://www.gstatic.com/generate_204",
+    interval: "5m",
+  });
+  outbounds.push({
+    type: "socks",
+    tag: "home-us",
+    server: "198.51.100.20",
+    server_port: 1080,
+    detour: "hk-auto",
+  });
+  outbounds.push({
+    type: "selector",
+    tag: "ai-group",
+    outbounds: ["home-us", "us-01", "hk-auto"],
+  });
+  config.outbounds = outbounds;
+  config.route = config.route || {};
+  config.route.default_domain_resolver = "dns-local";
+  config.route.rules = (config.route.rules || []).concat([
+    { domain_suffix: ["openai.com"], outbound: "ai-group" }
+  ]);
+  return config;
+};
+"#;
+
+        let res = apply_override_pipeline(&OverridePipelineRequest {
+            format: "json".into(),
+            raw_content: sb_raw.into(),
+            profile_name: "BoxRealWorld".into(),
+            dns_preset: DnsOverrideConfig {
+                mode: "anti-leak".into(),
+                fake_ip: true,
+                ipv6: false,
+                respect_rules: true,
+                domestic_servers: vec![],
+                overseas_servers: vec![],
+                fake_ip_filter: vec![],
+            },
+            items: vec![
+                OverrideStepInput {
+                    id: "s1".into(),
+                    name: "SingboxReal".into(),
+                    kind: "script".into(),
+                    content: script.into(),
+                },
+                OverrideStepInput {
+                    id: "m1".into(),
+                    name: "SingboxMerge".into(),
+                    kind: "merge".into(),
+                    content: r#"{"prepend-rules":[{"domain_suffix":["sb-merge.example"],"outbound":"direct"}]}"#.into(),
+                },
+            ],
+            custom_rules: vec![
+                CustomRuleInput {
+                    id: "c1".into(),
+                    enabled: true,
+                    match_type: "domain-suffix".into(),
+                    value: "sb-pre.example".into(),
+                    target: "ai-group".into(),
+                    position: "prepend".into(),
+                },
+                CustomRuleInput {
+                    id: "c2".into(),
+                    enabled: true,
+                    match_type: "domain-keyword".into(),
+                    value: "sb-block".into(),
+                    target: "REJECT".into(),
+                    position: "append".into(),
+                },
+            ],
+        })
+        .unwrap();
+
+        assert_eq!(res.applied_overrides, 2);
+        assert_eq!(res.applied_rules, 2);
+        assert!(res.logs.iter().any(|l| l.message == "singbox transform BoxRealWorld"));
+
+        let doc: JsonValue = serde_json::from_str(&res.content).unwrap();
+        let obs = doc["outbounds"].as_array().unwrap();
+        assert!(!obs.iter().any(|o| o["tag"].as_str().unwrap_or("").contains("剩余流量")));
+        assert!(obs.iter().any(|o| o["tag"] == "home-us" && o["detour"] == "hk-auto"));
+        assert!(obs.iter().any(|o| o["tag"] == "ai-group" && o["type"] == "selector"));
+        let rules = doc["route"]["rules"].as_array().unwrap();
+        let i_pre = rules.iter().position(|r| r["domain_suffix"] == json!(["sb-pre.example"]) && r["outbound"] == "ai-group").unwrap();
+        let i_merge = rules.iter().position(|r| r["domain_suffix"] == json!(["sb-merge.example"]) && r["outbound"] == "direct").unwrap();
+        let i_ai = rules.iter().position(|r| r["domain_suffix"] == json!(["openai.com"]) && r["outbound"] == "ai-group").unwrap();
+        let i_post = rules.iter().position(|r| r["domain_keyword"] == json!(["sb-block"]) && r["action"] == "reject").unwrap();
+        assert!(i_pre >= 2);
+        assert!(i_pre < i_merge);
+        assert!(i_merge < i_ai);
+        assert!(i_ai < i_post);
+
+        // Validate against real installed sing-box 1.14+ if available on PATH
+        let check_path = std::env::temp_dir().join(format!("mio-js-singbox-{}.json", std::process::id()));
+        std::fs::write(&check_path, &res.content).unwrap();
+        let out = std::process::Command::new("sing-box")
+            .args(["check", "-c"])
+            .arg(&check_path)
+            .output();
+        let _ = std::fs::remove_file(&check_path);
+        if let Ok(o) = out {
+            eprintln!(
+                "[kernel-check] sing-box exit={:?} stderr={}",
+                o.status.code(),
+                String::from_utf8_lossy(&o.stderr).trim()
+            );
+            assert!(
+                o.status.success(),
+                "sing-box check failed: {}",
+                String::from_utf8_lossy(&o.stderr)
+            );
+        }
+    }
+
+    #[test]
+    fn js_script_handles_runtime_errors_and_invalid_returns_cleanly() {
+        let mk = |script: &str| {
+            apply_override_pipeline(&OverridePipelineRequest {
+                format: "yaml".into(),
+                raw_content: SAMPLE_YAML.into(),
+                profile_name: "ErrTest".into(),
+                dns_preset: DnsOverrideConfig::default(),
+                items: vec![OverrideStepInput {
+                    id: "e1".into(),
+                    name: "BadScript".into(),
+                    kind: "script".into(),
+                    content: script.into(),
+                }],
+                custom_rules: vec![],
+            })
+        };
+
+        let e_runtime = mk("function main(cfg) { cfg.missing.nested = 1; return cfg; }").unwrap_err();
+        assert!(e_runtime.contains("BadScript"), "got: {e_runtime}");
+
+        let e_array = mk("function main() { return [1, 2, 3]; }").unwrap_err();
+        assert!(e_array.contains("configuration object"), "got: {e_array}");
+
+        let e_str = mk("function main() { return 'nope'; }").unwrap_err();
+        assert!(e_str.contains("configuration object"), "got: {e_str}");
+
+        let e_nomain = mk("const x = 1;").unwrap_err();
+        assert!(e_nomain.contains("main(config, profileName)"), "got: {e_nomain}");
+    }
+
+    #[test]
+    fn remote_js_override_fetch_and_apply_from_http_server() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let current_body = Arc::new(Mutex::new(
+            r#"function main(cfg) { cfg["external-ui-name"] = "v1"; return cfg; }"#.to_owned(),
+        ));
+        let body_srv = Arc::clone(&current_body);
+        let handle = std::thread::spawn(move || {
+            for _ in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 512];
+                    let _ = stream.read(&mut buf);
+                    let body = body_srv.lock().unwrap().clone();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            }
+        });
+
+        let url = format!("http://{addr}/override.js");
+        let f1 = crate::connectivity::fetch_subscription(&url, None, 3000, Some("MioTest/1.0")).unwrap();
+        let r1 = apply_override_pipeline(&OverridePipelineRequest {
+            format: "yaml".into(),
+            raw_content: SAMPLE_YAML.into(),
+            profile_name: "RemoteTest".into(),
+            dns_preset: DnsOverrideConfig::default(),
+            items: vec![OverrideStepInput {
+                id: "rm1".into(),
+                name: "RemoteJS".into(),
+                kind: "script".into(),
+                content: f1.content,
+            }],
+            custom_rules: vec![],
+        })
+        .unwrap();
+        assert!(r1.content.contains("external-ui-name: v1"), "got: {}", r1.content);
+
+        *current_body.lock().unwrap() =
+            r#"function main(cfg) { cfg["external-ui-name"] = "v2"; return cfg; }"#.to_owned();
+        let f2 = crate::connectivity::fetch_subscription(&url, None, 3000, Some("MioTest/1.0")).unwrap();
+        let r2 = apply_override_pipeline(&OverridePipelineRequest {
+            format: "yaml".into(),
+            raw_content: SAMPLE_YAML.into(),
+            profile_name: "RemoteTest".into(),
+            dns_preset: DnsOverrideConfig::default(),
+            items: vec![OverrideStepInput {
+                id: "rm1".into(),
+                name: "RemoteJS".into(),
+                kind: "script".into(),
+                content: f2.content,
+            }],
+            custom_rules: vec![],
+        })
+        .unwrap();
+        assert!(r2.content.contains("external-ui-name: v2"), "got: {}", r2.content);
+        let _ = handle.join();
     }
 }

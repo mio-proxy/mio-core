@@ -1,10 +1,12 @@
-import { Picker, Scroll, Text, View, createMotion, signal } from "nsh";
+import { Clipboard, Picker, Scroll, Text, View, createMotion, openUrl, signal } from "nsh";
 import { AlertDialog, Editor, Input, type EditorRef, type EditorSearchResult } from "nsh/base";
 import {
   AppleButton,
   AppleCard,
   AppleIconButton,
+  AppleProgressBar,
   AppleSegmented,
+  AppleSelect,
   AppleSwitch,
   TABULAR_NUMS_STYLE,
   cardSurfaceClass,
@@ -29,34 +31,41 @@ import {
   XIcon,
 } from "../components/Icons";
 import { OverridesPanel } from "../components/OverridesPanel";
+import { RuleTemplatesPanel } from "../components/RuleTemplatesPanel";
 import { DEFAULT_PROFILE_UPDATE_INTERVAL_MINUTES } from "../config";
-import { formatDateTime } from "../format";
+import { formatBytes, formatDateTime } from "../format";
+import { DEFAULT_RULE_TEMPLATE_ID } from "../ruleTemplates";
 import {
   addToast,
+  allRuleTemplates,
   copyProfileAsLocal,
   deleteProfile,
-  fetchRemoteSubscription,
+  fetchAndPrepareSubscription,
   getAppBrand,
   getSampleProfileText,
+  importProfileFromRawInput,
   inspectAndFormatDraft,
   openProfileInExternalEditor,
   overrides,
   preferences,
+  prepareLocalProfileContent,
   previewRuntimeConfig,
   privacyMode,
   profiles,
   readProfileContent,
+  recordProfileSubscriptionMeta,
   saveProfile,
   selectedProfile,
   serviceStatus,
   setProfileOverrides,
+  subscriptionMetaMap,
   syncRemoteProfile,
   t,
   updatePreferences,
   validateProfileContent,
 } from "../store";
 import { useAccentPalette } from "../theme";
-import type { ConfigFormat, OverrideLogLine, ProfileItem, ProfileType } from "../types";
+import type { ConfigFormat, ConvertRuleMode, OverrideLogLine, ProfileConvertConfig, ProfileItem, ProfileType } from "../types";
 
 function ProfileContentEditor(props: {
   initialContent: string;
@@ -340,7 +349,7 @@ export function ProfilesPage() {
   const isYaml = brand.configFormat === "yaml";
   const defaultPlaceholderName = isYaml ? "config.yaml" : "config.json";
 
-  const subTab = signal<"profiles" | "overrides">("profiles");
+  const subTab = signal<"profiles" | "templates" | "overrides">("profiles");
   const previewOpen = signal(false);
   const previewError = signal("");
   const previewMeta = signal<{ overrides: number; rules: number }>({ overrides: 0, rules: 0 });
@@ -372,6 +381,13 @@ export function ProfilesPage() {
   const draftUrl = signal("");
   const draftAutoUpdate = signal(true);
   const draftInterval = signal(String(DEFAULT_PROFILE_UPDATE_INTERVAL_MINUTES));
+  const draftConvertEnabled = signal(false);
+  const draftConvertRuleMode = signal<ConvertRuleMode>("preserve");
+  const draftConvertTemplateId = signal(DEFAULT_RULE_TEMPLATE_ID);
+  const draftConvertAutoRegion = signal(true);
+  const draftConvertFilterInfo = signal(true);
+  const pendingRuleProfileId = signal<string | undefined>(undefined);
+  const fileDragging = signal(false);
   const draftUpdatedAt = signal("");
   // Keep profile text non-reactive so draft updates never unmount or re-mount <Editor>.
   let draftContentText = getSampleProfileText();
@@ -426,6 +442,11 @@ export function ProfilesPage() {
     draftUrl.set("");
     draftAutoUpdate.set(true);
     draftInterval.set(String(DEFAULT_PROFILE_UPDATE_INTERVAL_MINUTES));
+    draftConvertEnabled.set(false);
+    draftConvertRuleMode.set("preserve");
+    draftConvertTemplateId.set(DEFAULT_RULE_TEMPLATE_ID);
+    draftConvertAutoRegion.set(true);
+    draftConvertFilterInfo.set(true);
     draftUpdatedAt.set("");
     draftContentText = getSampleProfileText();
     contentLoaded.set(true);
@@ -444,6 +465,11 @@ export function ProfilesPage() {
     draftUrl.set(item.url ?? "");
     draftAutoUpdate.set(item.autoUpdate ?? true);
     draftInterval.set(String(item.autoUpdateIntervalMinutes ?? DEFAULT_PROFILE_UPDATE_INTERVAL_MINUTES));
+    draftConvertEnabled.set(item.convertConfig?.enabled ?? false);
+    draftConvertRuleMode.set(item.convertConfig?.ruleMode ?? "preserve");
+    draftConvertTemplateId.set(item.convertConfig?.templateId ?? DEFAULT_RULE_TEMPLATE_ID);
+    draftConvertAutoRegion.set(item.convertConfig?.autoRegionGroups ?? true);
+    draftConvertFilterInfo.set(item.convertConfig?.filterInfoNodes ?? true);
     draftUpdatedAt.set(item.updatedAt);
     contentLoaded.set(false);
     contentOpen.set(false);
@@ -474,11 +500,11 @@ export function ProfilesPage() {
     if (!first?.file) return;
     try {
       const text = await first.file.text();
-      draftContentText = await inspectAndFormatDraft(text);
+      draftContentText = text;
       draftPickedFileName.set(first.name);
       contentLoaded.set(true);
       if (!draftName().trim()) {
-        draftName.set(first.name.replace(/\.(json|ya?ml)$/i, ""));
+        draftName.set(first.name.replace(/\.(json|ya?ml|txt)$/i, ""));
       }
     } catch (err) {
       addToast("error", t("profilesInvalidSyntax"), err instanceof Error ? err.message : String(err));
@@ -531,25 +557,61 @@ export function ProfilesPage() {
 
     busyAction.set(true);
     try {
+      const showConvert =
+        type === "remote" || (!isEditingExisting() && type === "local" && draftLocalMode() === "import");
+      const convertConfig: ProfileConvertConfig | undefined = showConvert
+        ? {
+            enabled: draftConvertEnabled(),
+            ruleMode: draftConvertRuleMode(),
+            templateId: draftConvertTemplateId(),
+            autoRegionGroups: draftConvertAutoRegion(),
+            filterInfoNodes: draftConvertFilterInfo(),
+          }
+        : undefined;
+      const prevConvert = editingProfile()?.convertConfig;
+      const convertChanged =
+        isEditingExisting() &&
+        type === "remote" &&
+        JSON.stringify(prevConvert ?? null) !== JSON.stringify(convertConfig ?? null);
       let contentToSave: string | undefined;
+      let fetchedMeta: Awaited<ReturnType<typeof fetchAndPrepareSubscription>>["userinfo"];
+      let convertedSummary: string | undefined;
       if (!isEditingExisting()) {
         if (type === "remote") {
-          contentToSave = await fetchRemoteSubscription(url);
+          const fetched = await fetchAndPrepareSubscription(url, {
+            useProxy: preferences().useProxyForRemoteUpdates,
+            convertConfig,
+          });
+          contentToSave = fetched.content;
+          fetchedMeta = fetched.userinfo;
+          convertedSummary = fetched.convertedSummary;
+        } else if (draftLocalMode() === "import") {
+          const prepared = await prepareLocalProfileContent(draftContentText, convertConfig);
+          contentToSave = prepared.content;
+          convertedSummary = prepared.convertedSummary;
         } else {
           contentToSave = draftContentText;
         }
       }
 
-      await saveProfile({
+      const saved = await saveProfile({
         id: editingId(),
         name,
         type,
         url,
         autoUpdate: draftAutoUpdate(),
         autoUpdateIntervalMinutes: parsedInterval(),
+        convertConfig: type === "remote" ? convertConfig : undefined,
         content: contentToSave,
       });
-      addToast("success", t("profilesSavedOk"));
+      if (fetchedMeta) {
+        await recordProfileSubscriptionMeta(saved.id, fetchedMeta);
+      }
+      if (convertChanged) {
+        await syncRemoteProfile(saved.id);
+      } else {
+        addToast("success", convertedSummary || t("profilesSavedOk"));
+      }
       inspectorOpen.set(false);
     } catch (err) {
       addToast("error", t("profilesSave"), err instanceof Error ? err.message : String(err));
@@ -611,6 +673,73 @@ export function ProfilesPage() {
       await deleteProfile(item.id);
     }
   };
+
+  const renderFormatConversionSection = () => (
+    <View class="flex-col gap-2 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
+      <View class="flex-row items-center justify-between gap-2">
+        <View class="flex-1 min-w-0">
+          <Text class="text-[12.5px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
+            {t("convertEnable")}
+          </Text>
+          <Text class="text-[11px] text-[#5C5C62] dark:text-[#8E8E93]">
+            {t("convertEnableDesc")}
+          </Text>
+        </View>
+        <AppleSwitch
+          checked={draftConvertEnabled()}
+          accessibilityLabel={t("convertEnable")}
+          onChange={draftConvertEnabled.set}
+        />
+      </View>
+      {draftConvertEnabled() && (
+        <View class="flex-col gap-2 pt-1">
+          <AppleSegmented<ConvertRuleMode>
+            size="sm"
+            value={draftConvertRuleMode()}
+            options={[
+              { value: "preserve", label: t("convertRulePreserve") },
+              { value: "overwrite", label: t("convertRuleOverwrite") },
+            ]}
+            onChange={draftConvertRuleMode.set}
+          />
+          <Text class="text-[11px] text-[#5C5C62] dark:text-[#8E8E93]">
+            {draftConvertRuleMode() === "preserve"
+              ? t("convertRuleHintPreserve")
+              : t("convertRuleHintOverwrite")}
+          </Text>
+          {draftConvertRuleMode() === "overwrite" && (
+            <View class="flex-col gap-1">
+              <Text class="text-[12px] text-[#515156] dark:text-[#AEAEB2]">
+                {t("convertSelectTemplate")}
+              </Text>
+              <AppleSelect
+                value={draftConvertTemplateId()}
+                items={allRuleTemplates().map((tpl) => ({ value: tpl.id, title: tpl.name }))}
+                accessibilityLabel={t("convertSelectTemplate")}
+                onChange={draftConvertTemplateId.set}
+              />
+            </View>
+          )}
+          <View class="flex-row items-center justify-between gap-2">
+            <Text class="text-[12px] text-[#515156] dark:text-[#AEAEB2]">{t("convertAutoRegion")}</Text>
+            <AppleSwitch
+              checked={draftConvertAutoRegion()}
+              accessibilityLabel={t("convertAutoRegion")}
+              onChange={draftConvertAutoRegion.set}
+            />
+          </View>
+          <View class="flex-row items-center justify-between gap-2">
+            <Text class="text-[12px] text-[#515156] dark:text-[#AEAEB2]">{t("convertFilterInfo")}</Text>
+            <AppleSwitch
+              checked={draftConvertFilterInfo()}
+              accessibilityLabel={t("convertFilterInfo")}
+              onChange={draftConvertFilterInfo.set}
+            />
+          </View>
+        </View>
+      )}
+    </View>
+  );
 
   const renderInspectorDrawer = () => (
     <View class="absolute inset-0 flex-row justify-end p-3.5">
@@ -681,25 +810,28 @@ export function ProfilesPage() {
               />
 
               {draftLocalMode() === "import" ? (
-                <View class="flex-row items-center gap-2 pt-1 min-w-0">
-                  <View class="flex-1 h-[32px] px-2.5 rounded-[8px] bg-black/[0.03] dark:bg-white/[0.06] border border-black/[0.06] dark:border-white/[0.08] justify-center min-w-0">
-                    <Text
-                      class={`text-[12px] truncate ${
-                        draftPickedFileName()
-                          ? "text-[#1D1D1F] dark:text-[#F5F5F7]"
-                          : "text-[#6E6E73] dark:text-[#8E8E93]"
-                      }`}
-                    >
-                      {draftPickedFileName() || defaultPlaceholderName}
-                    </Text>
+                <View class="flex-col gap-2.5 pt-1">
+                  <View class="flex-row items-center gap-2 min-w-0">
+                    <View class="flex-1 h-[32px] px-2.5 rounded-[8px] bg-black/[0.03] dark:bg-white/[0.06] border border-black/[0.06] dark:border-white/[0.08] justify-center min-w-0">
+                      <Text
+                        class={`text-[12px] truncate ${
+                          draftPickedFileName()
+                            ? "text-[#1D1D1F] dark:text-[#F5F5F7]"
+                            : "text-[#6E6E73] dark:text-[#8E8E93]"
+                        }`}
+                      >
+                        {draftPickedFileName() || defaultPlaceholderName}
+                      </Text>
+                    </View>
+                    <AppleButton
+                      size="sm"
+                      variant="secondary"
+                      label={t("profilesBrowseFile")}
+                      icon={<FolderIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                      onPress={() => void handleBrowseLocalFile()}
+                    />
                   </View>
-                  <AppleButton
-                    size="sm"
-                    variant="secondary"
-                    label={t("profilesBrowseFile")}
-                    icon={<FolderIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
-                    onPress={() => void handleBrowseLocalFile()}
-                  />
+                  {renderFormatConversionSection()}
                 </View>
               ) : (
                 <View class="flex-row items-center pt-1">
@@ -760,6 +892,8 @@ export function ProfilesPage() {
                   </Text>
                 </View>
               )}
+
+              {renderFormatConversionSection()}
             </View>
           )}
 
@@ -806,6 +940,21 @@ export function ProfilesPage() {
           {isEditingExisting() && (
             <View class="flex-col gap-2 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
               <Text class="text-[12px] font-medium text-[#515156] dark:text-[#98989D]">{t("profilesActions")}</Text>
+              <AppleButton
+                size="sm"
+                variant="secondary"
+                class="w-full"
+                label={t("profileManageRules")}
+                icon={<FileCodeIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                onPress={() => {
+                  const id = editingId();
+                  if (id) {
+                    pendingRuleProfileId.set(id);
+                    closeInspector();
+                    subTab.set("overrides");
+                  }
+                }}
+              />
               <AppleButton
                 size="sm"
                 variant="secondary"
@@ -985,12 +1134,64 @@ export function ProfilesPage() {
                     <Text class="text-[11.5px] text-[#5C5C62] dark:text-[#8E8E93] truncate" style={TABULAR_NUMS_STYLE}>
                       {t("profilesUpdatedAt")} {formatDateTime(item.updatedAt)}
                     </Text>
+                    {(() => {
+                      const meta = item.type === "remote" ? subscriptionMetaMap()[item.id] : undefined;
+                      if (!meta) return null;
+                      const used = (meta.upload ?? 0) + (meta.download ?? 0);
+                      const total = meta.total ?? 0;
+                      const pct = total > 0 ? Math.min(100, Math.round((used / total) * 100)) : 0;
+                      const remainText =
+                        meta.expire && meta.expire > 0
+                          ? (() => {
+                              const diffDays = Math.ceil((meta.expire * 1000 - Date.now()) / 86_400_000);
+                              return diffDays < 0
+                                ? t("subInfoExpired")
+                                : t("subInfoRemainDays", { days: String(diffDays) });
+                            })()
+                          : "";
+                      return (
+                        <View class="flex-col gap-1 pt-1">
+                          {total > 0 && <AppleProgressBar value={pct} accessibilityLabel={item.name} />}
+                          <View class="flex-row items-center gap-2 flex-wrap">
+                            {total > 0 && (
+                              <Text class="text-[11px] text-[#515156] dark:text-[#AEAEB2]" style={TABULAR_NUMS_STYLE}>
+                                {t("subInfoUsed", { used: formatBytes(used), total: formatBytes(total) })}
+                              </Text>
+                            )}
+                            {Boolean(remainText) && (
+                              <Text
+                                class={`text-[10.5px] font-medium ${
+                                  remainText === t("subInfoExpired")
+                                    ? "text-[#C92A22] dark:text-[#FF6961]"
+                                    : "text-[#5C5C62] dark:text-[#8E8E93]"
+                                }`}
+                                style={TABULAR_NUMS_STYLE}
+                              >
+                                {remainText}
+                              </Text>
+                            )}
+                          </View>
+                        </View>
+                      );
+                    })()}
                   </View>
 
                   <ChevronRightIcon size={14} color={dark() ? "#636366" : "#AEAEB2"} />
                 </View>
 
                 <View class="flex-row items-center gap-1.5 pr-4 pl-1 py-3.5 shrink-0">
+                  {item.type === "remote" && subscriptionMetaMap()[item.id]?.webPageUrl && (
+                    <AppleIconButton
+                      size="sm"
+                      variant="ghost"
+                      accessibilityLabel={t("subInfoOpenSite")}
+                      icon={<ExternalLinkIcon size={13} color={dark() ? "#AEAEB2" : "#515156"} />}
+                      onPress={() => {
+                        const site = subscriptionMetaMap()[item.id]?.webPageUrl;
+                        if (site) void openUrl(site);
+                      }}
+                    />
+                  )}
                   {item.type === "remote" && (
                     <AppleIconButton
                       size="sm"
@@ -1091,7 +1292,25 @@ export function ProfilesPage() {
   );
 
   return (
-    <View class="flex-1 flex-col min-h-0 min-w-0">
+    <View
+      class="relative flex-1 flex-col min-h-0 min-w-0"
+      onFileDragEnter={() => fileDragging.set(true)}
+      onFileDragLeave={() => fileDragging.set(false)}
+      onFileDrop={(ev) => {
+        fileDragging.set(false);
+        const first = ev.files?.[0];
+        if (first?.file) {
+          void first.file
+            .text()
+            .then((text) =>
+              importProfileFromRawInput(text, {
+                preferredName: first.name?.replace(/\.(ya?ml|json|txt)$/i, ""),
+              }),
+            )
+            .catch(() => undefined);
+        }
+      }}
+    >
       {previewOpen() ? (
         renderRuntimePreview()
       ) : contentOpen() ? (
@@ -1114,26 +1333,58 @@ export function ProfilesPage() {
       ) : (
         <View class="flex-1 flex-col min-h-0 min-w-0">
           <View class="px-3.5 pt-2.5 pb-2 border-b border-black/[0.06] dark:border-white/[0.08] flex-row items-center justify-between gap-3 shrink-0 flex-wrap">
-            <AppleSegmented<"profiles" | "overrides">
+            <AppleSegmented<"profiles" | "templates" | "overrides">
               size="sm"
-              class="w-[260px]"
+              class="w-[340px]"
               value={subTab()}
               options={[
                 { value: "profiles", label: t("profilesSubTabList") },
+                { value: "templates", label: t("profilesSubTabTemplates") },
                 { value: "overrides", label: t("profilesSubTabOverrides") },
               ]}
               onChange={subTab.set}
             />
-            <AppleButton
-              size="sm"
-              variant="secondary"
-              disabled={previewBusy() || !selectedProfile()}
-              label={t("profilesPreviewRuntime")}
-              icon={<EyeIcon size={13} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
-              onPress={() => void openRuntimePreview()}
-            />
+            <View class="flex-row items-center gap-2 shrink-0 flex-wrap">
+              <AppleButton
+                size="sm"
+                variant="secondary"
+                label={t("quickImportClipboard")}
+                icon={<CopyIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                onPress={() => {
+                  void Clipboard.readText()
+                    .then((text) => importProfileFromRawInput(text || ""))
+                    .catch((err) =>
+                      addToast("error", t("quickImportTitle"), err instanceof Error ? err.message : String(err)),
+                    );
+                }}
+              />
+              <AppleButton
+                size="sm"
+                variant="secondary"
+                disabled={previewBusy() || !selectedProfile()}
+                label={t("profilesPreviewRuntime")}
+                icon={<EyeIcon size={13} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                onPress={() => void openRuntimePreview()}
+              />
+            </View>
           </View>
-          {subTab() === "overrides" ? <OverridesPanel /> : renderMasterDetail()}
+          {subTab() === "templates" ? (
+            <RuleTemplatesPanel />
+          ) : subTab() === "overrides" ? (
+            <OverridesPanel
+              initialRuleProfileId={pendingRuleProfileId()}
+              onConsumeInitialRuleProfile={() => pendingRuleProfileId.set(undefined)}
+            />
+          ) : (
+            renderMasterDetail()
+          )}
+        </View>
+      )}
+      {fileDragging() && (
+        <View class="pointer-events-none absolute inset-3 rounded-[14px] border-2 border-dashed border-[#007AFF] bg-[#007AFF]/[0.08] items-center justify-center">
+          <Text class="text-[14px] font-semibold text-[#0066CC] dark:text-[#64D2FF]">
+            {t("quickImportDropHint")}
+          </Text>
         </View>
       )}
     </View>

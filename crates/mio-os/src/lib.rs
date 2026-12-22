@@ -3,6 +3,7 @@
 pub mod archive;
 pub mod backup;
 pub mod connectivity;
+pub mod converter;
 pub mod crash;
 pub mod helper;
 pub mod loopback;

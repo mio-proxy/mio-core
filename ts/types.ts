@@ -99,6 +99,97 @@ export interface OverridePipelineResult {
   appliedRules: number;
 }
 
+export type ConvertRuleMode = "overwrite" | "preserve";
+
+export type RuleSetBehavior = "classical" | "domain" | "ipcidr";
+
+export interface RuleTemplateSetItem {
+  id: string;
+  tag: string;
+  enabled: boolean;
+  behavior: RuleSetBehavior;
+  clashUrl: string;
+  singboxUrl: string;
+  target: string;
+}
+
+export interface RuleTemplateGroupItem {
+  name: string;
+  preferDirect?: boolean;
+}
+
+export interface RuleTemplateItem {
+  id: string;
+  name: string;
+  description: string;
+  builtin?: boolean;
+  primaryGroupName: string;
+  autoGroupName: string;
+  extraGroups: RuleTemplateGroupItem[];
+  ruleSets: RuleTemplateSetItem[];
+  inlineRules?: CustomRuleItem[];
+  finalTarget: string;
+  updatedAt: string;
+}
+
+export interface ConvertRuleTemplateSpec {
+  primaryGroupName: string;
+  autoGroupName: string;
+  extraGroups: Array<{ name: string; preferDirect: boolean }>;
+  ruleSets: Array<{ tag: string; behavior: RuleSetBehavior; url: string; target: string }>;
+  inlineRules?: CustomRuleItem[];
+  finalTarget: string;
+  downloadMirror: string;
+}
+
+export interface ProfileConvertConfig {
+  enabled: boolean;
+  ruleMode: ConvertRuleMode;
+  templateId?: string;
+  autoRegionGroups: boolean;
+  filterInfoNodes: boolean;
+}
+
+export interface ConvertConfigRequest {
+  rawContent: string;
+  targetFormat: ConfigFormat;
+  ruleMode: ConvertRuleMode;
+  autoRegionGroups: boolean;
+  filterInfoNodes: boolean;
+  template?: ConvertRuleTemplateSpec;
+}
+
+export interface ConvertConfigResult {
+  detectedFormat: string;
+  content: string;
+  nodeCount: number;
+  groupCount: number;
+  ruleCount: number;
+  skippedNodes: string[];
+  skippedRules: string[];
+}
+
+export interface FetchedSubscription {
+  content: string;
+  upload?: number | null;
+  download?: number | null;
+  total?: number | null;
+  expire?: number | null;
+  webPageUrl?: string | null;
+  updateIntervalHours?: number | null;
+  suggestedName?: string | null;
+}
+
+export interface SubscriptionUserinfo {
+  upload?: number;
+  download?: number;
+  total?: number;
+  expire?: number;
+  webPageUrl?: string;
+  updateIntervalHours?: number;
+  updatedAt: string;
+}
+
 export const CloudSyncProvider = {
   WebDav: 0,
   S3: 1,
@@ -143,6 +234,9 @@ export interface SyncedPreferences {
   subscriptionUserAgent: string;
   customRules: CustomRuleItem[];
   dnsOverride: DnsOverrideConfig;
+  systemProxyBypass: string[];
+  urlTestUrl: string;
+  urlTestTimeoutMs: number;
 }
 
 export interface PersistedPreferencesFile extends Partial<SyncedPreferences> {
@@ -166,6 +260,8 @@ export interface ProfileItem {
   autoUpdateIntervalMinutes?: number;
   runtimeOverrides?: ProfileRuntimeOverrides;
   overrideIds?: string[];
+  customRules?: CustomRuleItem[];
+  convertConfig?: ProfileConvertConfig;
   selectedNodes?: Record<string, string>;
   createdAt: string;
   updatedAt: string;
@@ -452,6 +548,7 @@ export interface ProfileInspectSummary {
   mixedPort: number;
   allowLan: boolean;
   coreLogLevel: LogLevel;
+  groupNames?: string[];
 }
 
 export interface PreparedRuntime {
@@ -530,7 +627,8 @@ export interface ProxyCoreAdapter {
   recordGuiCrash?(source: string, message: string, stack: string): string;
 
   getSystemProxy(): Promise<{ enabled: boolean; server: string }>;
-  setSystemProxy(enabled: boolean, port: number): Promise<void>;
+  setSystemProxy(enabled: boolean, port: number, bypass?: string[]): Promise<void>;
+  defaultSystemProxyBypass?(): string[];
   cleanupStaleSystemProxy(expectedPort: number): Promise<boolean>;
   openProxyTerminal(port: number, title: string, shell: TerminalShell): Promise<void>;
   isPortAvailable?(port: number): boolean;
@@ -578,7 +676,7 @@ export interface ProxyCoreAdapter {
   selectOutbound(groupName: string, nodeName: string): Promise<void>;
   unfixOutbound?(groupName: string): Promise<void>;
   triggerGroupUrlTest?(groupName: string): Promise<void>;
-  testNodeDelay(tag: string, timeoutMs?: number): Promise<number>;
+  testNodeDelay(tag: string, timeoutMs?: number, testUrl?: string): Promise<number>;
   fetchModeConfig(): Promise<{ mode: string; modeList: string[] } | null>;
   setOutboundMode(mode: string): Promise<void>;
   closeConnection(id: string): Promise<void>;
@@ -598,6 +696,13 @@ export interface ProxyCoreAdapter {
     timeoutMs?: number,
   ): Promise<Array<{ id: string; latencyMs: number | null }>>;
   fetchUrlText(url: string, proxyPort?: number, timeoutMs?: number, userAgent?: string): Promise<string>;
+  fetchSubscription?(
+    url: string,
+    proxyPort?: number,
+    timeoutMs?: number,
+    userAgent?: string,
+  ): Promise<FetchedSubscription>;
+  convertSubscriptionConfig?(request: ConvertConfigRequest): Promise<ConvertConfigResult>;
 
   getUwpLoopbackStatus?(): Promise<UwpLoopbackStatus>;
   exemptAllUwpLoopback?(): Promise<UwpLoopbackActionResult>;

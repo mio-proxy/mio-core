@@ -109,6 +109,15 @@ export function getKernelBinaryPlaceholder(brand: AppBrandConfig, kernelType: Ke
   }
 }
 
+export const URL_TEST_PRESETS = [
+  { value: "https://www.gstatic.com/generate_204", label: "Google (gstatic)" },
+  { value: "https://cp.cloudflare.com/generate_204", label: "Cloudflare" },
+  { value: "http://captive.apple.com/hotspot-detect.html", label: "Apple" },
+] as const;
+
+export const DEFAULT_URL_TEST_URL = "https://www.gstatic.com/generate_204";
+export const DEFAULT_URL_TEST_TIMEOUT_MS = 5000;
+
 export const DEFAULT_DNS_OVERRIDE: DnsOverrideConfig = {
   mode: "follow",
   fakeIp: true,
@@ -227,6 +236,9 @@ export function buildDefaultPreferences(brand: AppBrandConfig): AppPreferences {
     subscriptionUserAgent: brand.defaultSubscriptionUa,
     customRules: [],
     dnsOverride: cloneDnsOverride(DEFAULT_DNS_OVERRIDE),
+    systemProxyBypass: [],
+    urlTestUrl: DEFAULT_URL_TEST_URL,
+    urlTestTimeoutMs: DEFAULT_URL_TEST_TIMEOUT_MS,
     autoCheckAppUpdate: true,
     privacyMode: false,
     editorFontSize: 13,
@@ -276,6 +288,9 @@ export const SYNCED_PREFERENCE_KEYS = [
   "subscriptionUserAgent",
   "customRules",
   "dnsOverride",
+  "systemProxyBypass",
+  "urlTestUrl",
+  "urlTestTimeoutMs",
 ] as const satisfies readonly (keyof SyncedPreferences)[];
 
 function pickFields<T extends object, K extends keyof T>(
@@ -403,6 +418,19 @@ export function mergeAppPreferences(
     merged.updateSourcePriority === "official" ? "official" : "mirror";
   const customRules = sanitizeCustomRules(merged.customRules);
   const dnsOverride = sanitizeDnsOverride(merged.dnsOverride);
+  const systemProxyBypass = Array.isArray(merged.systemProxyBypass)
+    ? merged.systemProxyBypass
+        .map((s) => (typeof s === "string" ? s.trim() : ""))
+        .filter((s) => s.length > 0)
+    : [];
+  const urlTestUrl =
+    typeof merged.urlTestUrl === "string" && /^https?:\/\//i.test(merged.urlTestUrl.trim())
+      ? merged.urlTestUrl.trim()
+      : DEFAULT_URL_TEST_URL;
+  const urlTestTimeoutMs =
+    typeof merged.urlTestTimeoutMs === "number" && Number.isFinite(merged.urlTestTimeoutMs)
+      ? Math.max(1000, Math.min(30000, Math.round(merged.urlTestTimeoutMs)))
+      : DEFAULT_URL_TEST_TIMEOUT_MS;
 
   return {
     ...merged,
@@ -412,6 +440,9 @@ export function mergeAppPreferences(
     updateSourcePriority,
     customRules,
     dnsOverride,
+    systemProxyBypass,
+    urlTestUrl,
+    urlTestTimeoutMs,
     editorFontSize,
     cloudSyncProvider,
   };

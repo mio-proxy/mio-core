@@ -1,4 +1,4 @@
-import { Scroll, Text, View, createMotion, signal } from "nsh";
+import { Scroll, Text, View, createMotion, effect, signal } from "nsh";
 import { AlertDialog, Editor, Input, type EditorRef } from "nsh/base";
 import {
   AppleButton,
@@ -30,6 +30,7 @@ import {
   addToast,
   deleteCustomRule,
   deleteOverrideItem,
+  extractProfileGroupNames,
   fetchRemoteSubscription,
   getAppBrand,
   getDefaultOverrideTemplate,
@@ -37,8 +38,11 @@ import {
   overrides,
   preferences,
   privacyMode,
+  profiles,
   readOverrideContent,
   saveOverrideItem,
+  selectedProfile,
+  setProfileOverrides,
   syncRemoteOverride,
   t,
   toggleCustomRule,
@@ -59,6 +63,28 @@ const FIELD_CLS =
   "h-[32px] px-2.5 rounded-[8px] bg-black/[0.04] dark:bg-white/[0.08] border border-black/[0.08] dark:border-white/[0.1] text-[12.5px] text-[#1D1D1F] dark:text-[#F5F5F7]";
 const MULTILINE_CLS =
   "w-full min-h-[76px] p-2.5 rounded-[8px] bg-black/[0.04] dark:bg-white/[0.08] border border-black/[0.08] dark:border-white/[0.1] text-[12px] font-mono text-[#1D1D1F] dark:text-[#F5F5F7]";
+
+function ScopeBadge(props: { kind: "global" | "profile" }) {
+  return (
+    <View
+      class={`px-2 py-0.5 rounded-full shrink-0 ${
+        props.kind === "profile"
+          ? "bg-[#34C759]/14 dark:bg-[#30D158]/20"
+          : "bg-[#007AFF]/14 dark:bg-[#0A84FF]/22"
+      }`}
+    >
+      <Text
+        class={`text-[10.5px] font-semibold ${
+          props.kind === "profile"
+            ? "text-[#1F7A35] dark:text-[#30D158]"
+            : "text-[#0066CC] dark:text-[#64D2FF]"
+        }`}
+      >
+        {props.kind === "profile" ? t("overridesBadgeProfile") : t("overridesBadgeGlobal")}
+      </Text>
+    </View>
+  );
+}
 
 function OverrideContentEditor(props: {
   title: string;
@@ -128,17 +154,68 @@ function OverrideContentEditor(props: {
   );
 }
 
-export function OverridesPanel() {
+export function OverridesPanel(props?: {
+  initialRuleProfileId?: string;
+  onConsumeInitialRuleProfile?: () => void;
+}) {
   const brand = getAppBrand();
   const dark = () => isDark();
 
-  // Custom rule draft state
+  // Unified scope state across Custom Rules, JS/Merge Overrides, and DNS indicator
+  const scopeTab = signal<"global" | "profile">("global");
+  const ruleProfileId = signal<string>(selectedProfile()?.id ?? profiles()[0]?.id ?? "");
+  const profileGroupNames = signal<string[]>([]);
   const ruleMatchType = signal<CustomRuleMatchType>("domain-suffix");
   const ruleValue = signal("");
   const ruleTarget = signal("DIRECT");
   const rulePosition = signal<CustomRulePosition>("prepend");
 
-  // DNS draft state (loaded once; updated explicitly via segmented/buttons)
+  effect(() => {
+    const incoming = props?.initialRuleProfileId;
+    if (incoming) {
+      scopeTab.set("profile");
+      ruleProfileId.set(incoming);
+      props?.onConsumeInitialRuleProfile?.();
+    }
+  });
+
+  const activeRuleProfile = () => {
+    const list = profiles();
+    const id = ruleProfileId();
+    return list.find((p) => p.id === id) ?? selectedProfile() ?? list[0];
+  };
+
+  effect(() => {
+    if (scopeTab() !== "profile") return;
+    const target = activeRuleProfile();
+    if (!target) {
+      profileGroupNames.set([]);
+      return;
+    }
+    if (ruleProfileId() !== target.id) {
+      ruleProfileId.set(target.id);
+    }
+    let cancelled = false;
+    void extractProfileGroupNames(target).then((names) => {
+      if (!cancelled) profileGroupNames.set(names);
+    });
+    return () => {
+      cancelled = true;
+    };
+  });
+
+  const activeCustomRules = () =>
+    scopeTab() === "profile"
+      ? (activeRuleProfile()?.customRules ?? [])
+      : (preferences().customRules ?? []);
+
+  const scopedOverrides = () =>
+    overrides().filter((item) => item.scope === scopeTab());
+
+  const enabledGlobalOverridesCount = () =>
+    overrides().filter((item) => item.scope === "global" && item.enabled).length;
+
+  // DNS draft state (root UI remounts cleanly after backup restore via uiRevision)
   const initialDns = preferences().dnsOverride;
   const dnsDomesticDraft = signal(initialDns.domesticServers.join("\n"));
   const dnsOverseasDraft = signal(initialDns.overseasServers.join("\n"));
@@ -178,11 +255,20 @@ export function OverridesPanel() {
     { value: "raw", title: t("customRuleTypeRaw") },
   ];
 
-  const targetItems = () => [
-    { value: "DIRECT", title: t("customRuleTargetDirect") },
-    { value: "PROXY", title: t("customRuleTargetProxy") },
-    { value: "REJECT", title: t("customRuleTargetReject") },
-  ];
+  const targetItems = () => {
+    const base = [
+      { value: "DIRECT", title: t("customRuleTargetDirect") },
+      { value: "PROXY", title: t("customRuleTargetProxy") },
+      { value: "REJECT", title: t("customRuleTargetReject") },
+    ];
+    if (scopeTab() !== "profile") return base;
+    for (const g of profileGroupNames()) {
+      if (g !== "DIRECT" && g !== "PROXY" && g !== "REJECT") {
+        base.push({ value: g, title: g });
+      }
+    }
+    return base;
+  };
 
   const positionItems = () => [
     { value: "prepend", title: t("customRulePosPrepend") },
@@ -192,12 +278,16 @@ export function OverridesPanel() {
   const handleAddRule = async () => {
     const val = ruleValue().trim();
     if (!val) return;
-    await addCustomRule({
-      matchType: ruleMatchType(),
-      value: val,
-      target: ruleTarget(),
-      position: rulePosition(),
-    });
+    const pid = scopeTab() === "profile" ? activeRuleProfile()?.id : undefined;
+    await addCustomRule(
+      {
+        matchType: ruleMatchType(),
+        value: val,
+        target: ruleTarget(),
+        position: rulePosition(),
+      },
+      pid ? { profileId: pid } : undefined,
+    );
     ruleValue.set("");
   };
 
@@ -206,7 +296,7 @@ export function OverridesPanel() {
     draftName.set("");
     draftKind.set("script");
     draftSource.set("local");
-    draftScope.set("global");
+    draftScope.set(scopeTab());
     draftUrl.set("");
     draftEnabled.set(true);
     draftBodyText = getDefaultOverrideTemplate("script");
@@ -227,6 +317,19 @@ export function OverridesPanel() {
     slideDrawerIn();
   };
 
+  const openEditOverrideContent = async (item: OverrideItem) => {
+    editingId.set(item.id);
+    draftName.set(item.name);
+    draftKind.set(item.kind);
+    draftSource.set(item.sourceType);
+    draftScope.set(item.scope);
+    draftUrl.set(item.url ?? "");
+    draftEnabled.set(item.enabled);
+    draftBodyText = await readOverrideContent(item);
+    drawerOpen.set(false);
+    editorOpen.set(true);
+  };
+
   const handleSaveOverride = async (overrideBody?: string) => {
     const name = draftName().trim() || (draftKind() === "script" ? "Script" : "Merge");
     const url = draftUrl().trim();
@@ -235,12 +338,13 @@ export function OverridesPanel() {
       return;
     }
     busyAction.set(true);
+    const wasEditing = Boolean(editingId());
     try {
       let body = overrideBody ?? draftBodyText;
       if (draftSource() === "remote" && overrideBody === undefined && !editingId()) {
         body = await fetchRemoteSubscription(url);
       }
-      await saveOverrideItem({
+      const saved = await saveOverrideItem({
         id: editingId(),
         name,
         kind: draftKind(),
@@ -250,6 +354,15 @@ export function OverridesPanel() {
         url,
         content: body,
       });
+      if (!wasEditing && saved.scope === "profile" && scopeTab() === "profile") {
+        const prof = activeRuleProfile();
+        if (prof) {
+          const bound = prof.overrideIds ?? [];
+          if (!bound.includes(saved.id)) {
+            await setProfileOverrides(prof.id, [...bound, saved.id]);
+          }
+        }
+      }
       draftBodyText = body;
       addToast("success", t("overridesSavedOk"), name);
       editorOpen.set(false);
@@ -295,36 +408,90 @@ export function OverridesPanel() {
     addToast("success", t("dnsAppliedToast"));
   };
 
-  if (editorOpen()) {
-    return (
-      <OverrideContentEditor
-        title={draftName().trim() || t("overridesContentTitle")}
-        initialContent={draftBodyText}
-        language={draftKind() === "script" ? "javascript" : brand.configFormat}
-        busy={busyAction}
-        dark={dark}
-        onBack={(latest) => {
-          draftBodyText = latest;
-          editorOpen.set(false);
-        }}
-        onSave={async (content) => {
-          draftBodyText = content;
-          await handleSaveOverride(content);
-        }}
-      />
-    );
-  }
-
   return (
     <View class="relative flex-1 flex-col min-h-0 min-w-0">
+      {editorOpen() ? (
+        <OverrideContentEditor
+          title={draftName().trim() || t("overridesContentTitle")}
+          initialContent={draftBodyText}
+          language={draftKind() === "script" ? "javascript" : brand.configFormat}
+          busy={busyAction}
+          dark={dark}
+          onBack={(latest) => {
+            draftBodyText = latest;
+            editorOpen.set(false);
+          }}
+          onSave={async (content) => {
+            draftBodyText = content;
+            await handleSaveOverride(content);
+          }}
+        />
+      ) : (
+        <>
+          {/* Unified Scope Bar */}
+          <View class="px-3.5 py-2.5 border-b border-black/[0.06] dark:border-white/[0.08] bg-black/[0.015] dark:bg-white/[0.02] flex-row items-center justify-between gap-3 shrink-0 flex-wrap">
+            <View class="flex-row items-center gap-2.5 flex-wrap">
+              <AppleSegmented<"global" | "profile">
+                size="sm"
+                class="w-[210px]"
+                value={scopeTab()}
+                options={[
+                  { value: "global", label: t("overridesScopeTabGlobal") },
+                  { value: "profile", label: t("overridesScopeTabProfile") },
+                ]}
+                onChange={(next) => {
+                  scopeTab.set(next);
+                  if (next === "global" && !["DIRECT", "PROXY", "REJECT"].includes(ruleTarget())) {
+                    ruleTarget.set("PROXY");
+                  }
+                }}
+              />
+              {scopeTab() === "profile" &&
+                (profiles().length > 0 ? (
+                  <AppleSelect
+                    class="w-[210px]"
+                    value={activeRuleProfile()?.id ?? ""}
+                    items={profiles().map((p) => ({ value: p.id, title: p.name }))}
+                    accessibilityLabel={t("customRulesSelectProfile")}
+                    onChange={(id) => {
+                      ruleProfileId.set(id);
+                      if (!["DIRECT", "PROXY", "REJECT"].includes(ruleTarget())) {
+                        ruleTarget.set("PROXY");
+                      }
+                    }}
+                  />
+                ) : (
+                  <Text class="text-[11.5px] text-[#6E6E73] dark:text-[#8E8E93]">
+                    {t("overridesNoProfileHint")}
+                  </Text>
+                ))}
+            </View>
+            <View class="flex-row items-center gap-2 min-w-0">
+              <ScopeBadge kind={scopeTab()} />
+              <Text class="text-[11.5px] text-[#515156] dark:text-[#AEAEB2] truncate">
+                {scopeTab() === "profile"
+                  ? t("overridesScopeBannerProfile", {
+                      name: activeRuleProfile()?.name ?? "-",
+                    })
+                  : t("overridesScopeBannerGlobal")}
+              </Text>
+            </View>
+          </View>
+
       <Scroll class="flex-1 min-h-0" contentClass="p-3.5 flex-col gap-3 pb-8">
         {/* 1. Custom Rules */}
         <AppleCard
           title={t("customRulesTitle")}
-          subtitle={t("customRulesDesc")}
+          subtitle={scopeTab() === "profile" ? t("customRulesProfileHint") : t("customRulesGlobalHint")}
           icon={<SlidersIcon size={15} color={dark() ? "#F5F5F7" : "#1D1D1F"} />}
+          right={<ScopeBadge kind={scopeTab()} />}
         >
           <View class="flex-col gap-3">
+            {scopeTab() === "profile" && !activeRuleProfile() && (
+              <Text class="text-[12px] text-[#6E6E73] dark:text-[#8E8E93]">
+                {t("overridesNoProfileHint")}
+              </Text>
+            )}
             <View class="flex-row items-center gap-2 flex-wrap">
               <AppleSelect
                 class="w-[126px]"
@@ -343,7 +510,7 @@ export function OverridesPanel() {
                 />
               </View>
               <AppleSelect
-                class="w-[124px]"
+                class="w-[150px]"
                 value={ruleTarget()}
                 items={targetItems()}
                 onChange={(v) => ruleTarget.set(v)}
@@ -357,26 +524,32 @@ export function OverridesPanel() {
               <AppleButton
                 size="sm"
                 variant="primary"
-                disabled={!ruleValue().trim()}
+                disabled={!ruleValue().trim() || (scopeTab() === "profile" && !activeRuleProfile())}
                 label={t("customRuleAddBtn")}
                 icon={<PlusIcon size={12} color="#FFFFFF" />}
                 onPress={() => void handleAddRule()}
               />
             </View>
 
-            {(preferences().customRules ?? []).length === 0 ? (
+            {activeCustomRules().length === 0 ? (
               <Text class="text-[12px] text-[#6E6E73] dark:text-[#8E8E93] py-2">
                 {t("customRuleEmpty")}
               </Text>
             ) : (
               <View class="flex-col gap-1.5">
-                {(preferences().customRules ?? []).map((rule) => (
+                {activeCustomRules().map((rule) => (
                   <View class="flex-row items-center justify-between gap-2 px-3 py-2 rounded-[10px] bg-black/[0.025] dark:bg-white/[0.04] border border-black/[0.05] dark:border-white/[0.06]">
                     <View class="flex-row items-center gap-2 flex-1 min-w-0">
                       <AppleSwitch
                         checked={rule.enabled}
                         accessibilityLabel={rule.value}
-                        onChange={(next) => void toggleCustomRule(rule.id, next)}
+                        onChange={(next) =>
+                          void toggleCustomRule(
+                            rule.id,
+                            next,
+                            scopeTab() === "profile" ? activeRuleProfile()?.id : undefined,
+                          )
+                        }
                       />
                       <View class="px-1.5 py-0.5 rounded-[5px] bg-black/[0.06] dark:bg-white/[0.10] shrink-0">
                         <Text class="text-[10.5px] font-semibold uppercase text-[#3A3A3C] dark:text-[#D1D1D6]">
@@ -417,7 +590,12 @@ export function OverridesPanel() {
                       variant="ghost"
                       accessibilityLabel={t("delete")}
                       icon={<TrashIcon size={13} color="#FF3B30" />}
-                      onPress={() => void deleteCustomRule(rule.id)}
+                      onPress={() =>
+                        void deleteCustomRule(
+                          rule.id,
+                          scopeTab() === "profile" ? activeRuleProfile()?.id : undefined,
+                        )
+                      }
                     />
                   </View>
                 ))}
@@ -429,123 +607,183 @@ export function OverridesPanel() {
         {/* 2. JS Override Scripts & Merge */}
         <AppleCard
           title={t("overridesListTitle")}
-          subtitle={t("overridesListDesc")}
+          subtitle={
+            scopeTab() === "profile"
+              ? t("overridesListDescProfile", {
+                  count: String(enabledGlobalOverridesCount()),
+                })
+              : t("overridesListDescGlobal")
+          }
           icon={<FileCodeIcon size={15} color={dark() ? "#F5F5F7" : "#1D1D1F"} />}
           right={
-            <AppleButton
-              size="sm"
-              variant="primary"
-              label={t("overridesAddBtn")}
-              icon={<PlusIcon size={12} color="#FFFFFF" />}
-              onPress={openNewOverride}
-            />
+            <View class="flex-row items-center gap-2">
+              <ScopeBadge kind={scopeTab()} />
+              <AppleButton
+                size="sm"
+                variant="primary"
+                label={t("overridesAddBtn")}
+                icon={<PlusIcon size={12} color="#FFFFFF" />}
+                onPress={openNewOverride}
+              />
+            </View>
           }
         >
-          {overrides().length === 0 ? (
+          {scopedOverrides().length === 0 ? (
             <Text class="text-[12px] text-[#6E6E73] dark:text-[#8E8E93] py-2">
-              {t("overridesEmpty")}
+              {scopeTab() === "profile"
+                ? t("overridesEmptyProfile")
+                : t("overridesEmptyGlobal")}
             </Text>
           ) : (
             <View class="flex-col gap-2">
-              {overrides().map((item, idx) => (
-                <View class="flex-row items-center justify-between gap-2 px-3 py-2.5 rounded-[10px] bg-black/[0.025] dark:bg-white/[0.04] border border-black/[0.05] dark:border-white/[0.06]">
-                  <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
-                    <AppleSwitch
-                      checked={item.enabled}
-                      accessibilityLabel={item.name}
-                      onChange={(next) => void toggleOverrideItem(item.id, next)}
-                    />
-                    <View class="flex-1 min-w-0 gap-0.5">
-                      <View class="flex-row items-center gap-1.5 flex-wrap">
-                        <Text class="text-[13px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
-                          {item.name}
-                        </Text>
-                        <View class="px-1.5 py-0.5 rounded-[5px] bg-[#007AFF]/12 dark:bg-[#0A84FF]/20">
-                          <Text class="text-[10px] font-semibold text-[#0066CC] dark:text-[#64D2FF]">
-                            {item.kind === "script" ? "JS" : "Merge"}
+              {scopedOverrides().map((item) => {
+                const globalIdx = overrides().findIndex((o) => o.id === item.id);
+                const isProfileScope = scopeTab() === "profile";
+                const prof = activeRuleProfile();
+                const isBound = () =>
+                  Boolean(prof && (prof.overrideIds ?? []).includes(item.id));
+                return (
+                  <View class="flex-row items-center justify-between gap-2 px-3 py-2.5 rounded-[10px] bg-black/[0.025] dark:bg-white/[0.04] border border-black/[0.05] dark:border-white/[0.06]">
+                    <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
+                      <AppleSwitch
+                        checked={isProfileScope ? isBound() : item.enabled}
+                        disabled={isProfileScope && !prof}
+                        accessibilityLabel={item.name}
+                        onChange={(next) => {
+                          if (!isProfileScope) {
+                            void toggleOverrideItem(item.id, next);
+                            return;
+                          }
+                          if (!prof) return;
+                          const bound = prof.overrideIds ?? [];
+                          const nextIds = next
+                            ? Array.from(new Set([...bound, item.id]))
+                            : bound.filter((id) => id !== item.id);
+                          void setProfileOverrides(prof.id, nextIds);
+                          if (next && !item.enabled) {
+                            void toggleOverrideItem(item.id, true);
+                          }
+                        }}
+                      />
+                      <View class="flex-1 min-w-0 gap-0.5">
+                        <View class="flex-row items-center gap-1.5 flex-wrap">
+                          <Text class="text-[13px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
+                            {item.name}
                           </Text>
-                        </View>
-                        <View class="px-1.5 py-0.5 rounded-[5px] bg-black/[0.06] dark:bg-white/[0.10]">
-                          <Text class="text-[10px] font-medium text-[#515156] dark:text-[#AEAEB2]">
-                            {item.scope === "global" ? t("overridesScopeGlobal") : t("overridesScopeProfile")}
-                          </Text>
-                        </View>
-                        {item.sourceType === "remote" && (
-                          <View class="px-1.5 py-0.5 rounded-[5px] bg-[#34C759]/12 dark:bg-[#30D158]/20">
-                            <Text class="text-[10px] font-medium text-[#248A3D] dark:text-[#30D158]">
-                              {t("overridesSourceRemote")}
+                          <View class="px-1.5 py-0.5 rounded-[5px] bg-[#007AFF]/12 dark:bg-[#0A84FF]/20">
+                            <Text class="text-[10px] font-semibold text-[#0066CC] dark:text-[#64D2FF]">
+                              {item.kind === "script" ? "JS" : "Merge"}
                             </Text>
                           </View>
-                        )}
+                          {isProfileScope && (
+                            <View
+                              class={`px-1.5 py-0.5 rounded-[5px] ${
+                                isBound()
+                                  ? "bg-[#34C759]/14 dark:bg-[#30D158]/20"
+                                  : "bg-black/[0.06] dark:bg-white/[0.10]"
+                              }`}
+                            >
+                              <Text
+                                class={`text-[10px] font-medium ${
+                                  isBound()
+                                    ? "text-[#1F7A35] dark:text-[#30D158]"
+                                    : "text-[#515156] dark:text-[#AEAEB2]"
+                                }`}
+                              >
+                                {isBound()
+                                  ? t("overridesBoundBadge")
+                                  : t("overridesUnboundBadge")}
+                              </Text>
+                            </View>
+                          )}
+                          {item.sourceType === "remote" && (
+                            <View class="px-1.5 py-0.5 rounded-[5px] bg-[#34C759]/12 dark:bg-[#30D158]/20">
+                              <Text class="text-[10px] font-medium text-[#248A3D] dark:text-[#30D158]">
+                                {t("overridesSourceRemote")}
+                              </Text>
+                            </View>
+                          )}
+                        </View>
                       </View>
                     </View>
-                  </View>
 
-                  <View class="flex-row items-center gap-1 shrink-0">
-                    <AppleIconButton
-                      size="xs"
-                      variant="ghost"
-                      disabled={idx === 0}
-                      accessibilityLabel={t("overridesMoveUp")}
-                      icon={<ChevronUpIcon size={13} color={dark() ? "#AEAEB2" : "#515156"} />}
-                      onPress={() => void moveOverrideItem(item.id, "up")}
-                    />
-                    <AppleIconButton
-                      size="xs"
-                      variant="ghost"
-                      disabled={idx === overrides().length - 1}
-                      accessibilityLabel={t("overridesMoveDown")}
-                      icon={<ChevronDownIcon size={13} color={dark() ? "#AEAEB2" : "#515156"} />}
-                      onPress={() => void moveOverrideItem(item.id, "down")}
-                    />
-                    {item.sourceType === "remote" && (
+                    <View class="flex-row items-center gap-1 shrink-0">
                       <AppleIconButton
                         size="xs"
                         variant="ghost"
-                        accessibilityLabel={t("profilesSync")}
-                        icon={
-                          <View class={syncingId() === item.id ? "animate-spin motion-reduce:animate-none" : ""}>
-                            <RefreshCwIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />
-                          </View>
-                        }
-                        onPress={() => {
-                          syncingId.set(item.id);
-                          void syncRemoteOverride(item.id)
-                            .catch((err) =>
-                              addToast("error", t("overridesEditTitle"), err instanceof Error ? err.message : String(err)),
-                            )
-                            .finally(() => {
-                              if (syncingId() === item.id) syncingId.set(null);
-                            });
-                        }}
+                        disabled={globalIdx <= 0}
+                        accessibilityLabel={t("overridesMoveUp")}
+                        icon={<ChevronUpIcon size={13} color={dark() ? "#AEAEB2" : "#515156"} />}
+                        onPress={() => void moveOverrideItem(item.id, "up")}
                       />
-                    )}
-                    <AppleIconButton
-                      size="xs"
-                      variant="ghost"
-                      accessibilityLabel={t("overridesEditTitle")}
-                      icon={<EditIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
-                      onPress={() => void openEditOverride(item)}
-                    />
-                    <AppleIconButton
-                      size="xs"
-                      variant="ghost"
-                      accessibilityLabel={t("delete")}
-                      icon={<TrashIcon size={13} color="#FF3B30" />}
-                      onPress={() => void confirmDeleteOverride(item)}
-                    />
+                      <AppleIconButton
+                        size="xs"
+                        variant="ghost"
+                        disabled={globalIdx < 0 || globalIdx === overrides().length - 1}
+                        accessibilityLabel={t("overridesMoveDown")}
+                        icon={<ChevronDownIcon size={13} color={dark() ? "#AEAEB2" : "#515156"} />}
+                        onPress={() => void moveOverrideItem(item.id, "down")}
+                      />
+                      {item.sourceType === "remote" && (
+                        <AppleIconButton
+                          size="xs"
+                          variant="ghost"
+                          accessibilityLabel={t("profilesSync")}
+                          icon={
+                            <View class={syncingId() === item.id ? "animate-spin motion-reduce:animate-none" : ""}>
+                              <RefreshCwIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />
+                            </View>
+                          }
+                          onPress={() => {
+                            syncingId.set(item.id);
+                            void syncRemoteOverride(item.id)
+                              .catch((err) =>
+                                addToast("error", t("overridesEditTitle"), err instanceof Error ? err.message : String(err)),
+                              )
+                              .finally(() => {
+                                if (syncingId() === item.id) syncingId.set(null);
+                              });
+                          }}
+                        />
+                      )}
+                      <AppleIconButton
+                        size="xs"
+                        variant="ghost"
+                        accessibilityLabel={t("overridesEditContent")}
+                        tooltip={t("overridesEditContent")}
+                        icon={<FileCodeIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                        onPress={() => void openEditOverrideContent(item)}
+                      />
+                      <AppleIconButton
+                        size="xs"
+                        variant="ghost"
+                        accessibilityLabel={t("overridesEditTitle")}
+                        tooltip={t("overridesEditTitle")}
+                        icon={<EditIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                        onPress={() => void openEditOverride(item)}
+                      />
+                      <AppleIconButton
+                        size="xs"
+                        variant="ghost"
+                        accessibilityLabel={t("delete")}
+                        icon={<TrashIcon size={13} color="#FF3B30" />}
+                        onPress={() => void confirmDeleteOverride(item)}
+                      />
+                    </View>
                   </View>
-                </View>
-              ))}
+                );
+              })}
             </View>
           )}
         </AppleCard>
 
-        {/* 3. DNS Optimization & Anti-Leak */}
+        {/* 3. DNS Optimization & Anti-Leak (Global only) */}
+        {scopeTab() === "global" && (
         <AppleCard
           title={t("dnsOverrideTitle")}
           subtitle={t("dnsOverrideDesc")}
           icon={<ShieldIcon size={15} color={dark() ? "#F5F5F7" : "#1D1D1F"} />}
+          right={<ScopeBadge kind="global" />}
         >
           <View class="flex-col gap-3">
             <AppleSegmented<DnsOverrideMode>
@@ -652,6 +890,7 @@ export function OverridesPanel() {
             )}
           </View>
         </AppleCard>
+        )}
       </Scroll>
 
       {drawerOpen() && (
@@ -786,6 +1025,8 @@ export function OverridesPanel() {
             </View>
           </View>
         </View>
+      )}
+        </>
       )}
     </View>
   );

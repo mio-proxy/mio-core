@@ -28,6 +28,13 @@ import {
 import { DEFAULT_CONNECTIVITY_TARGETS, probeAllTargets } from "./connectivity";
 import { formatBytes } from "./format";
 import { translate, type TranslationKey } from "./i18n";
+import { parseExternalImportInput } from "./importLink";
+import {
+  BUILTIN_RULE_TEMPLATES,
+  DEFAULT_RULE_TEMPLATE_ID,
+  buildConvertTemplateSpec,
+  resolveRuleTemplate,
+} from "./ruleTemplates";
 import {
   APP_UPDATE_AUTO_COOLDOWN_MS,
   APP_UPDATE_QUIET_RETRY_COOLDOWN_MS,
@@ -84,13 +91,16 @@ import type {
   PlatformPreferences,
   PreparedRuntime,
   PrivilegeStatus,
+  ProfileConvertConfig,
   ProfileItem,
   ProfileRuntimeOverrides,
   ProfileType,
   ProxyCoreAdapter,
+  RuleTemplateItem,
   SaveCloudSyncInput,
   ServiceStatus,
   SettingsCategory,
+  SubscriptionUserinfo,
   TerminalShell,
   ToastItem,
   TrafficStats,
@@ -198,8 +208,10 @@ export interface AppPaths {
   preferencesFile: string;
   localsFile: string;
   cloudSyncFile: string;
+  subscriptionMetaFile: string;
   profilesIndexFile: string;
   overridesIndexFile: string;
+  ruleTemplatesFile: string;
 }
 
 function resolveDefaultDataRoot(): string {
@@ -248,8 +260,10 @@ export function getAppPaths(): AppPaths {
     preferencesFile: path.join(root, "preferences.json"),
     localsFile: path.join(localDir, "locals.json"),
     cloudSyncFile: path.join(localDir, "cloud_sync.json"),
+    subscriptionMetaFile: path.join(localDir, "subscription_meta.json"),
     profilesIndexFile: path.join(root, "profiles.json"),
     overridesIndexFile: path.join(root, "overrides.json"),
+    ruleTemplatesFile: path.join(root, "rule_templates.json"),
   };
 }
 
@@ -338,10 +352,17 @@ export const uwpLoopbackStatus = signal<UwpLoopbackStatus>({
 export const uwpLoopbackBusy = signal<boolean>(false);
 export const cloudSyncConfig = signal<CloudSyncPublicConfig | null>(null);
 export const backupBusy = signal<boolean>(false);
+export const uiRevision = signal<number>(0);
 
 export const preferences = signal<AppPreferences>(buildDefaultPreferences(DEFAULT_BRAND));
 export const profiles = signal<ProfileItem[]>([]);
 export const overrides = signal<OverrideItem[]>([]);
+export const customRuleTemplates = signal<RuleTemplateItem[]>([]);
+export const allRuleTemplates = computed<RuleTemplateItem[]>(() => [
+  ...BUILTIN_RULE_TEMPLATES,
+  ...customRuleTemplates(),
+]);
+export const subscriptionMetaMap = signal<Record<string, SubscriptionUserinfo>>({});
 export const kernelInfo = signal<KernelInfo>({
   installed: false,
   version: "",
@@ -993,6 +1014,184 @@ async function loadOverridesIndex(paths: AppPaths): Promise<void> {
   }
 }
 
+async function loadCustomRuleTemplates(paths: AppPaths): Promise<void> {
+  try {
+    const raw = await readTextFile(paths.ruleTemplatesFile);
+    if (raw !== null) {
+      const parsed = JSON.parse(raw) as RuleTemplateItem[];
+      customRuleTemplates.set(Array.isArray(parsed) ? parsed.filter((t) => !t.builtin) : []);
+    } else {
+      customRuleTemplates.set([]);
+    }
+  } catch {
+    customRuleTemplates.set([]);
+  }
+}
+
+async function persistCustomRuleTemplates(): Promise<void> {
+  const paths = await ensureAppDirs();
+  await writeTextFile(
+    paths.ruleTemplatesFile,
+    JSON.stringify(customRuleTemplates(), null, 2),
+  ).catch(() => undefined);
+}
+
+export async function saveCustomRuleTemplate(
+  input: Omit<RuleTemplateItem, "id" | "builtin" | "updatedAt"> & { id?: string },
+): Promise<RuleTemplateItem> {
+  const now = new Date().toISOString();
+  const id =
+    input.id && !BUILTIN_RULE_TEMPLATES.some((b) => b.id === input.id)
+      ? input.id
+      : `tpl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const item: RuleTemplateItem = {
+    id,
+    name: input.name.trim() || "Custom Template",
+    description: input.description.trim(),
+    builtin: false,
+    primaryGroupName: input.primaryGroupName.trim() || (activeBrand.configFormat === "yaml" ? "Proxy" : "proxy"),
+    autoGroupName: input.autoGroupName.trim() || (activeBrand.configFormat === "yaml" ? "Auto" : "auto"),
+    extraGroups: input.extraGroups.filter((g) => g.name.trim().length > 0),
+    ruleSets: input.ruleSets.map((r, idx) => ({
+      ...r,
+      id: r.id || `rs-${Date.now().toString(36)}-${idx}`,
+      tag: r.tag.trim(),
+      clashUrl: r.clashUrl.trim(),
+      singboxUrl: r.singboxUrl.trim(),
+      target: r.target.trim() || "PROXY",
+    })),
+    inlineRules: (input.inlineRules ?? [])
+      .map((r, idx) => ({
+        ...r,
+        id: r.id || `ir-${Date.now().toString(36)}-${idx}`,
+        value: r.value.trim(),
+        target: r.target.trim() || "PROXY",
+        position: r.position === "append" ? ("append" as const) : ("prepend" as const),
+      }))
+      .filter((r) => r.value.length > 0),
+    finalTarget: input.finalTarget.trim() || "PROXY",
+    updatedAt: now,
+  };
+  const exists = customRuleTemplates().some((t) => t.id === id);
+  customRuleTemplates.update((list) =>
+    exists ? list.map((t) => (t.id === id ? item : t)) : [...list, item],
+  );
+  await persistCustomRuleTemplates();
+  return item;
+}
+
+export async function duplicateRuleTemplate(sourceId: string): Promise<RuleTemplateItem | null> {
+  const src = allRuleTemplates().find((t) => t.id === sourceId);
+  if (!src) return null;
+  const suffix = preferences().language === "en" ? "Copy" : "副本";
+  return await saveCustomRuleTemplate({
+    name: `${src.name} (${suffix})`,
+    description: src.description,
+    primaryGroupName: src.primaryGroupName,
+    autoGroupName: src.autoGroupName,
+    extraGroups: src.extraGroups.map((g) => ({ ...g })),
+    ruleSets: src.ruleSets.map((r, idx) => ({
+      ...r,
+      id: `rs-${Date.now().toString(36)}-${idx}`,
+    })),
+    inlineRules: (src.inlineRules ?? []).map((r, idx) => ({
+      ...r,
+      id: `ir-${Date.now().toString(36)}-${idx}`,
+    })),
+    finalTarget: src.finalTarget,
+  });
+}
+
+export async function deleteCustomRuleTemplate(id: string): Promise<void> {
+  if (BUILTIN_RULE_TEMPLATES.some((b) => b.id === id)) return;
+  customRuleTemplates.update((list) => list.filter((t) => t.id !== id));
+  await persistCustomRuleTemplates();
+  await pruneOrphanProfileTemplateIds();
+}
+
+async function pruneOrphanProfileTemplateIds(): Promise<void> {
+  const validIds = new Set(allRuleTemplates().map((t) => t.id));
+  let changed = false;
+  profiles.update((list) =>
+    list.map((p) => {
+      const tid = p.convertConfig?.templateId;
+      if (!tid || validIds.has(tid)) return p;
+      changed = true;
+      return {
+        ...p,
+        convertConfig: {
+          ...p.convertConfig!,
+          templateId: DEFAULT_RULE_TEMPLATE_ID,
+        },
+      };
+    }),
+  );
+  if (changed) {
+    await persistProfilesIndex();
+  }
+}
+
+async function pruneOrphanProfileOverrideIds(): Promise<void> {
+  const validIds = new Set(overrides().map((o) => o.id));
+  let changed = false;
+  profiles.update((list) =>
+    list.map((p) => {
+      if (!p.overrideIds?.length) return p;
+      const filtered = p.overrideIds.filter((oid) => validIds.has(oid));
+      if (filtered.length === p.overrideIds.length) return p;
+      changed = true;
+      return { ...p, overrideIds: filtered };
+    }),
+  );
+  if (changed) {
+    await persistProfilesIndex();
+  }
+}
+
+async function loadSubscriptionMeta(paths: AppPaths): Promise<void> {
+  try {
+    const raw = await readTextFile(paths.subscriptionMetaFile);
+    if (raw !== null) {
+      const parsed = JSON.parse(raw) as Record<string, SubscriptionUserinfo>;
+      subscriptionMetaMap.set(parsed && typeof parsed === "object" ? parsed : {});
+    } else {
+      subscriptionMetaMap.set({});
+    }
+  } catch {
+    subscriptionMetaMap.set({});
+  }
+}
+
+async function persistSubscriptionMeta(): Promise<void> {
+  const paths = await ensureAppDirs();
+  await writeTextFile(
+    paths.subscriptionMetaFile,
+    JSON.stringify(subscriptionMetaMap(), null, 2),
+  ).catch(() => undefined);
+}
+
+async function pruneOrphanSubscriptionMeta(): Promise<void> {
+  const validIds = new Set(profiles().map((p) => p.id));
+  const current = subscriptionMetaMap();
+  const next: Record<string, SubscriptionUserinfo> = {};
+  let changed = false;
+  for (const [key, val] of Object.entries(current)) {
+    if (validIds.has(key)) {
+      next[key] = val;
+    } else {
+      changed = true;
+    }
+  }
+  if (changed) {
+    subscriptionMetaMap.set(next);
+    await persistSubscriptionMeta();
+  }
+}
+
+export function getDefaultSystemProxyBypass(): string[] {
+  return activeAdapter?.defaultSystemProxyBypass?.() ?? [];
+}
+
 function collectActiveOverridesForProfile(profile: ProfileItem | null): OverrideItem[] {
   const all = overrides();
   if (all.length === 0) return [];
@@ -1016,7 +1215,9 @@ async function buildEffectiveProfileContent(
   emitLogs = true,
 ): Promise<OverridePipelineResult> {
   const activeItems = collectActiveOverridesForProfile(profile);
-  const enabledRules = (prefs.customRules ?? []).filter((r) => r.enabled && r.value.trim().length > 0);
+  const profileRules = (profile?.customRules ?? []).filter((r) => r.enabled && r.value.trim().length > 0);
+  const globalRules = (prefs.customRules ?? []).filter((r) => r.enabled && r.value.trim().length > 0);
+  const enabledRules = [...profileRules, ...globalRules];
   const needsDns = prefs.dnsOverride?.mode === "anti-leak" || prefs.dnsOverride?.mode === "custom";
   if (!needsDns && activeItems.length === 0 && enabledRules.length === 0) {
     return {
@@ -1150,6 +1351,19 @@ export async function saveOverrideItem(input: {
     overrides.update((list) => [...list, item]);
   }
   await persistOverridesIndex();
+  if (item.scope === "global") {
+    let profilesChanged = false;
+    profiles.update((list) =>
+      list.map((p) => {
+        if (!p.overrideIds?.includes(id)) return p;
+        profilesChanged = true;
+        return { ...p, overrideIds: p.overrideIds.filter((oid) => oid !== id) };
+      }),
+    );
+    if (profilesChanged) {
+      await persistProfilesIndex();
+    }
+  }
   if (serviceStatus() === "running" && item.enabled) {
     void applyLiveConfigReload();
   }
@@ -1225,6 +1439,33 @@ export async function setProfileOverrides(profileId: string, overrideIds: string
   }
 }
 
+export async function extractProfileGroupNames(
+  profile: ProfileItem | null | undefined,
+): Promise<string[]> {
+  if (!profile) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (name: string) => {
+    const clean = name.trim();
+    if (!clean || clean.toUpperCase() === "GLOBAL" || seen.has(clean)) return;
+    seen.add(clean);
+    out.push(clean);
+  };
+  try {
+    if (activeAdapter) {
+      const raw = await readProfileContent(profile);
+      const inspected = await activeAdapter.inspectProfile(raw);
+      for (const g of inspected.groupNames ?? []) push(g);
+    }
+  } catch {
+    // Ignore read/parse errors when populating group dropdown
+  }
+  if (selectedProfile()?.id === profile.id && groups().length > 0) {
+    for (const g of groups()) push(g.name);
+  }
+  return out;
+}
+
 export async function addCustomRule(
   input: {
     matchType: CustomRuleMatchType;
@@ -1232,13 +1473,17 @@ export async function addCustomRule(
     target: string;
     position?: CustomRulePosition;
   },
-  options?: { notify?: boolean; reload?: boolean },
+  options?: { profileId?: string; notify?: boolean; reload?: boolean },
 ): Promise<CustomRuleItem | null> {
   const value = input.value.trim();
   if (!value) return null;
   const target = input.target.trim() || "DIRECT";
   const position: CustomRulePosition = input.position === "append" ? "append" : "prepend";
-  const current = [...(preferences().customRules ?? [])];
+  const targetProfile = options?.profileId
+    ? profiles().find((p) => p.id === options.profileId)
+    : undefined;
+
+  const current = [...((targetProfile ? targetProfile.customRules : preferences().customRules) ?? [])];
   const existingIdx = current.findIndex(
     (r) => r.matchType === input.matchType && r.value.toLowerCase() === value.toLowerCase(),
   );
@@ -1261,17 +1506,48 @@ export async function addCustomRule(
       current.push(rule);
     }
   }
-  await updatePreferences({ customRules: current });
-  if (options?.notify !== false) {
-    addToast("success", t("customRuleAddedToast"), `${input.matchType}, ${value} → ${target}`);
-  }
-  if (options?.reload !== false && serviceStatus() === "running") {
-    void applyLiveConfigReload();
+
+  if (targetProfile) {
+    profiles.update((list) =>
+      list.map((p) => (p.id === targetProfile.id ? { ...p, customRules: current } : p)),
+    );
+    await persistProfilesIndex();
+    if (options?.notify !== false) {
+      addToast(
+        "success",
+        `${t("customRuleAddedToast")} (${targetProfile.name})`,
+        `${input.matchType}, ${value} → ${target}`,
+      );
+    }
+    if (options?.reload !== false && serviceStatus() === "running" && selectedProfile()?.id === targetProfile.id) {
+      void applyLiveConfigReload();
+    }
+  } else {
+    await updatePreferences({ customRules: current });
+    if (options?.notify !== false) {
+      addToast("success", t("customRuleAddedToast"), `${input.matchType}, ${value} → ${target}`);
+    }
+    if (options?.reload !== false && serviceStatus() === "running") {
+      void applyLiveConfigReload();
+    }
   }
   return rule;
 }
 
-export async function toggleCustomRule(id: string, enabled: boolean): Promise<void> {
+export async function toggleCustomRule(id: string, enabled: boolean, profileId?: string): Promise<void> {
+  if (profileId) {
+    const prof = profiles().find((p) => p.id === profileId);
+    if (!prof) return;
+    const next = (prof.customRules ?? []).map((r) => (r.id === id ? { ...r, enabled } : r));
+    profiles.update((list) =>
+      list.map((p) => (p.id === profileId ? { ...p, customRules: next } : p)),
+    );
+    await persistProfilesIndex();
+    if (serviceStatus() === "running" && selectedProfile()?.id === profileId) {
+      void applyLiveConfigReload();
+    }
+    return;
+  }
   const next = (preferences().customRules ?? []).map((r) => (r.id === id ? { ...r, enabled } : r));
   await updatePreferences({ customRules: next });
   if (serviceStatus() === "running") {
@@ -1279,7 +1555,20 @@ export async function toggleCustomRule(id: string, enabled: boolean): Promise<vo
   }
 }
 
-export async function deleteCustomRule(id: string): Promise<void> {
+export async function deleteCustomRule(id: string, profileId?: string): Promise<void> {
+  if (profileId) {
+    const prof = profiles().find((p) => p.id === profileId);
+    if (!prof) return;
+    const next = (prof.customRules ?? []).filter((r) => r.id !== id);
+    profiles.update((list) =>
+      list.map((p) => (p.id === profileId ? { ...p, customRules: next } : p)),
+    );
+    await persistProfilesIndex();
+    if (serviceStatus() === "running" && selectedProfile()?.id === profileId) {
+      void applyLiveConfigReload();
+    }
+    return;
+  }
   const next = (preferences().customRules ?? []).filter((r) => r.id !== id);
   await updatePreferences({ customRules: next });
   if (serviceStatus() === "running") {
@@ -1326,6 +1615,75 @@ async function refreshSummaryFromSelectedProfile(): Promise<void> {
   }
 }
 
+async function loadSyncedWorkspaceState(
+  paths: AppPaths,
+  options?: {
+    persistMissingPreferences?: boolean;
+    logUnsupportedKernel?: boolean;
+  },
+): Promise<void> {
+  const defaults = buildDefaultPreferences(activeBrand);
+  const { syncedMissing, localMissing } = await readPersistedPreferenceFiles(paths, defaults);
+  if (options?.persistMissingPreferences && (syncedMissing || localMissing)) {
+    await persistPreferences(
+      syncedMissing && localMissing
+        ? "all"
+        : syncedMissing
+          ? "synced"
+          : "local",
+    );
+  }
+  setColorScheme(preferences().theme);
+
+  try {
+    const raw = await readTextFile(paths.profilesIndexFile);
+    if (raw !== null) {
+      const parsed = JSON.parse(raw) as ProfileItem[];
+      profiles.set(Array.isArray(parsed) ? parsed : []);
+    } else {
+      profiles.set([]);
+    }
+  } catch {
+    profiles.set([]);
+  }
+  await loadOverridesIndex(paths);
+  await loadCustomRuleTemplates(paths);
+  await loadSubscriptionMeta(paths);
+  await pruneOrphanProfileOverrideIds();
+  await pruneOrphanProfileTemplateIds();
+  await pruneOrphanSubscriptionMeta();
+
+  if (profiles().length === 0) {
+    if (preferences().selectedProfileId !== null) {
+      preferences.update((p) => ({ ...p, selectedProfileId: null }));
+      await persistPreferences("local");
+    }
+  } else if (!selectedProfile()) {
+    preferences.update((p) => ({ ...p, selectedProfileId: profiles()[0]?.id ?? null }));
+    await persistPreferences("local");
+  }
+
+  const activeProf = selectedProfile();
+  if (activeProf) {
+    const profileOv = await loadOrInitProfileOverrides(activeProf);
+    preferences.update((p) => ({
+      ...p,
+      mixedPort: profileOv.mixedPort,
+      allowLan: profileOv.allowLan,
+      coreLogLevel: profileOv.coreLogLevel,
+    }));
+  }
+
+  if (activeAdapter) {
+    const info = await activeAdapter.detectKernel(paths.root, preferences().kernelType);
+    kernelInfo.set(info);
+    if (options?.logUnsupportedKernel && info.installed && info.supported === false && info.versionError) {
+      appendAppLog("warn", info.versionError);
+    }
+  }
+  await refreshSummaryFromSelectedProfile();
+}
+
 export async function initializeApp(): Promise<void> {
   if (initialized) return;
   initialized = true;
@@ -1341,7 +1699,6 @@ export async function initializeApp(): Promise<void> {
   }
   const paths = await ensureAppDirs();
   adapter.setCrashLogDir?.(paths.root);
-  const defaults = buildDefaultPreferences(activeBrand);
 
   // Wire P1-1 connection tracking pause/resume reactively without writing signals inside effect()
   if (!connectionsSyncWired) {
@@ -1355,81 +1712,17 @@ export async function initializeApp(): Promise<void> {
     });
   }
 
-  // Load synced preferences (preferences.json, including per-OS bucket) and device-local settings (local/locals.json)
-  const { syncedMissing, localMissing } = await readPersistedPreferenceFiles(paths, defaults);
-  if (syncedMissing || localMissing) {
-    await persistPreferences(
-      syncedMissing && localMissing
-        ? "all"
-        : syncedMissing
-          ? "synced"
-          : "local",
-    );
-  }
   privilegeStatus.set(adapter.getPrivilegeStatus());
-  setColorScheme(preferences().theme);
-
-  // Load profiles list first so re-attach / auto-connect sees selected profile overrides
-  try {
-    const raw = await readTextFile(paths.profilesIndexFile);
-    if (raw !== null) {
-      const parsed = JSON.parse(raw) as ProfileItem[];
-      if (Array.isArray(parsed)) {
-        profiles.set(parsed);
-      }
-    }
-  } catch {
-    profiles.set([]);
-  }
-  await loadOverridesIndex(paths);
-
-  // Create default sample profile when empty
-  const ext = activeBrand.configFormat === "yaml" ? "yaml" : "json";
-  if (profiles().length === 0) {
-    const now = new Date().toISOString();
-    const sampleId = "default-profile";
-    const sampleFile = `default-profile.${ext}`;
-    const sampleBody = adapter.sampleProfileContent();
-    await writeTextFile(path.join(paths.profilesDir, sampleFile), sampleBody).catch(() => undefined);
-    const item: ProfileItem = {
-      id: sampleId,
-      name: preferences().language === "en" ? "Default Sample" : "默认示例配置",
-      type: "local",
-      createdAt: now,
-      updatedAt: now,
-      fileName: sampleFile,
-    };
-    profiles.set([item]);
-    preferences.update((p) => ({ ...p, selectedProfileId: sampleId }));
-    await persistProfilesIndex();
-    await persistPreferences();
-  } else if (!selectedProfile()) {
-    preferences.update((p) => ({ ...p, selectedProfileId: profiles()[0]?.id ?? null }));
-    await persistPreferences();
-  }
-
-  const activeProf = selectedProfile();
-  if (activeProf) {
-    const overrides = await loadOrInitProfileOverrides(activeProf);
-    preferences.update((p) => ({
-      ...p,
-      mixedPort: overrides.mixedPort,
-      allowLan: overrides.allowLan,
-      coreLogLevel: overrides.coreLogLevel,
-    }));
-  }
+  await loadSyncedWorkspaceState(paths, {
+    persistMissingPreferences: true,
+    logUnsupportedKernel: true,
+  });
 
   if (adapter.wasLaunchedHidden?.()) {
     windowVisible.set(false);
   }
   adapter.setUiActive?.(windowVisible());
 
-  const info = await adapter.detectKernel(paths.root, preferences().kernelType);
-  kernelInfo.set(info);
-  if (info.installed && info.supported === false && info.versionError) {
-    appendAppLog("warn", info.versionError);
-  }
-  await refreshSummaryFromSelectedProfile();
   void refreshPrivilegeStatus();
   void refreshUwpLoopbackStatus();
   void loadCloudSyncConfigAction();
@@ -1447,7 +1740,8 @@ export async function initializeApp(): Promise<void> {
       // Ignore probe errors
     }
 
-    if (preferences().autoConnect && info.installed && info.supported !== false && selectedProfile()) {
+    const kInfo = kernelInfo();
+    if (preferences().autoConnect && kInfo.installed && kInfo.supported !== false && selectedProfile()) {
       void startService();
     }
   }
@@ -1656,7 +1950,7 @@ export async function startService(): Promise<boolean> {
 
     if (preferences().systemProxyEnabled) {
       try {
-        await adapter.setSystemProxy(true, preferences().mixedPort);
+        await adapter.setSystemProxy(true, preferences().mixedPort, preferences().systemProxyBypass);
       } catch (proxyErr) {
         const msg = proxyErr instanceof Error ? proxyErr.message : String(proxyErr);
         preferences.update((p) => ({ ...p, systemProxyEnabled: false }));
@@ -1840,7 +2134,7 @@ async function fastRestartCore(options?: {
         );
         await persistProfilesIndex();
         if (prev.systemProxyEnabled) {
-          await adapter.setSystemProxy(true, prev.mixedPort).catch(() => undefined);
+          await adapter.setSystemProxy(true, prev.mixedPort, prev.systemProxyBypass).catch(() => undefined);
         }
       }
       return false;
@@ -1885,7 +2179,7 @@ async function fastRestartCore(options?: {
     }
 
     if (preferences().systemProxyEnabled) {
-      await adapter.setSystemProxy(true, preferences().mixedPort).catch(() => undefined);
+      await adapter.setSystemProxy(true, preferences().mixedPort, preferences().systemProxyBypass).catch(() => undefined);
     }
 
     const modeCfg = await adapter.fetchModeConfig();
@@ -1932,7 +2226,7 @@ async function fastRestartCore(options?: {
           startCorePolling();
         }
         if (prev.systemProxyEnabled) {
-          await adapter.setSystemProxy(true, prev.mixedPort).catch(() => undefined);
+          await adapter.setSystemProxy(true, prev.mixedPort, prev.systemProxyBypass).catch(() => undefined);
         }
         await refreshGroups();
         if (msg.startsWith("UAC_CANCELLED")) {
@@ -2045,7 +2339,7 @@ async function applyLiveConfigReload(options?: { rollbackPrefs?: AppPreferences 
       await persistLastApiEndpoint(prepared);
       ioSummary.set({ inboundCount: prepared.inboundCount, outboundCount: prepared.outboundCount });
       if (preferences().systemProxyEnabled) {
-        await adapter.setSystemProxy(true, preferences().mixedPort).catch(() => undefined);
+        await adapter.setSystemProxy(true, preferences().mixedPort, preferences().systemProxyBypass).catch(() => undefined);
       }
       const modeCfg = await adapter.fetchModeConfig();
       if (modeCfg?.modeList.length) {
@@ -2139,10 +2433,18 @@ export async function updatePreferences(
     }
   }
 
-  if (typeof patch.systemProxyEnabled === "boolean" || typeof patch.mixedPort === "number") {
+  if (
+    typeof patch.systemProxyEnabled === "boolean" ||
+    typeof patch.mixedPort === "number" ||
+    patch.systemProxyBypass !== undefined
+  ) {
     if (serviceStatus() === "running") {
       try {
-        await adapter.setSystemProxy(next.systemProxyEnabled, next.mixedPort);
+        await adapter.setSystemProxy(
+          next.systemProxyEnabled,
+          next.mixedPort,
+          next.systemProxyBypass,
+        );
       } catch (proxyErr) {
         const msg = proxyErr instanceof Error ? proxyErr.message : String(proxyErr);
         preferences.set(prev);
@@ -2436,6 +2738,7 @@ export async function saveProfile(input: {
   url?: string;
   autoUpdate?: boolean;
   autoUpdateIntervalMinutes?: number;
+  convertConfig?: ProfileConvertConfig;
   content?: string;
 }): Promise<ProfileItem> {
   const adapter = requireAdapter();
@@ -2458,6 +2761,8 @@ export async function saveProfile(input: {
               existing.autoUpdateIntervalMinutes ??
               DEFAULT_PROFILE_UPDATE_INTERVAL_MINUTES)
           : undefined,
+      convertConfig:
+        input.type === "remote" ? (input.convertConfig ?? existing.convertConfig) : undefined,
       updatedAt: formatted !== undefined ? now : existing.updatedAt,
     };
     if (formatted !== undefined) {
@@ -2487,6 +2792,7 @@ export async function saveProfile(input: {
       input.type === "remote"
         ? (input.autoUpdateIntervalMinutes ?? DEFAULT_PROFILE_UPDATE_INTERVAL_MINUTES)
         : undefined,
+    convertConfig: input.type === "remote" ? input.convertConfig : undefined,
     runtimeOverrides: inspected.valid
       ? {
           mixedPort: inspected.mixedPort,
@@ -2523,8 +2829,23 @@ export async function copyProfileAsLocal(profile: ProfileItem): Promise<ProfileI
     type: "local",
     content,
   });
-  addToast("success", created.name, t("profilesCopiedAsLocalOk"));
-  return created;
+  const clonedRules = (profile.customRules ?? []).map((r, idx) => ({
+    ...r,
+    id: `cr-${Date.now().toString(36)}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+  }));
+  const clonedOverrideIds = profile.overrideIds?.length ? [...profile.overrideIds] : undefined;
+  let finalProfile = created;
+  if (clonedRules.length > 0 || clonedOverrideIds) {
+    finalProfile = {
+      ...created,
+      ...(clonedRules.length > 0 ? { customRules: clonedRules } : {}),
+      ...(clonedOverrideIds ? { overrideIds: clonedOverrideIds } : {}),
+    };
+    profiles.update((list) => list.map((p) => (p.id === finalProfile.id ? finalProfile : p)));
+    await persistProfilesIndex();
+  }
+  addToast("success", finalProfile.name, t("profilesCopiedAsLocalOk"));
+  return finalProfile;
 }
 
 export async function deleteProfile(id: string): Promise<void> {
@@ -2535,6 +2856,12 @@ export async function deleteProfile(id: string): Promise<void> {
   const remaining = profiles().filter((p) => p.id !== id);
   profiles.set(remaining);
   await persistProfilesIndex();
+  if (id in subscriptionMetaMap()) {
+    const nextMeta = { ...subscriptionMetaMap() };
+    delete nextMeta[id];
+    subscriptionMetaMap.set(nextMeta);
+    await persistSubscriptionMeta();
+  }
   if (preferences().selectedProfileId === id) {
     const nextId = remaining[0]?.id ?? null;
     preferences.update((p) => ({ ...p, selectedProfileId: nextId }));
@@ -2547,12 +2874,176 @@ export async function deleteProfile(id: string): Promise<void> {
   }
 }
 
-export async function fetchRemoteSubscription(url: string, useProxy = false): Promise<string> {
+export async function prepareLocalProfileContent(
+  rawText: string,
+  convertConfig?: ProfileConvertConfig,
+): Promise<{ content: string; convertedSummary?: string }> {
   const adapter = requireAdapter();
-  const proxyPort = useProxy && serviceStatus() === "running" ? preferences().mixedPort : undefined;
+  if (convertConfig?.enabled && adapter.convertSubscriptionConfig) {
+    const ruleMode = convertConfig.ruleMode ?? "preserve";
+    const templateSpec =
+      ruleMode === "overwrite"
+        ? buildConvertTemplateSpec(
+            resolveRuleTemplate(convertConfig.templateId ?? DEFAULT_RULE_TEMPLATE_ID, customRuleTemplates()),
+            activeBrand.configFormat,
+            preferences().downloadMirror,
+          )
+        : undefined;
+    const converted = await adapter.convertSubscriptionConfig({
+      rawContent: rawText,
+      targetFormat: activeBrand.configFormat,
+      ruleMode,
+      autoRegionGroups: convertConfig.autoRegionGroups ?? true,
+      filterInfoNodes: convertConfig.filterInfoNodes ?? true,
+      ...(templateSpec ? { template: templateSpec } : {}),
+    });
+    const skippedCount = converted.skippedRules.length;
+    const convertedSummary =
+      skippedCount > 0
+        ? t("convertSummaryWithSkipped", {
+            nodes: String(converted.nodeCount),
+            skipped: String(skippedCount),
+          })
+        : t("convertSummaryOk", { nodes: String(converted.nodeCount) });
+    if (skippedCount > 0) {
+      appendAppLog(
+        "warn",
+        `[converter] Skipped ${skippedCount} incompatible rule(s): ${converted.skippedRules.slice(0, 5).join(" | ")}`,
+      );
+    }
+    return {
+      content: adapter.formatProfileContent(converted.content),
+      convertedSummary,
+    };
+  }
+  const inspected = await adapter.inspectProfile(rawText);
+  if (!inspected.valid) {
+    throw new Error(
+      t("convertFormatMismatchError", { format: activeBrand.configFormat.toUpperCase() }),
+    );
+  }
+  return { content: adapter.formatProfileContent(rawText) };
+}
+
+export async function fetchRemoteSubscription(url: string, useProxy = false): Promise<string> {
+  const res = await fetchAndPrepareSubscription(url, { useProxy });
+  return res.content;
+}
+
+export async function fetchAndPrepareSubscription(
+  url: string,
+  opts?: {
+    useProxy?: boolean;
+    convertConfig?: ProfileConvertConfig;
+    silent?: boolean;
+  },
+): Promise<{
+  content: string;
+  userinfo?: SubscriptionUserinfo;
+  suggestedName?: string;
+  convertedSummary?: string;
+}> {
+  const adapter = requireAdapter();
+  const proxyPort = opts?.useProxy && serviceStatus() === "running" ? preferences().mixedPort : undefined;
   const ua = preferences().subscriptionUserAgent.trim() || activeBrand.defaultSubscriptionUa;
-  const text = await adapter.fetchUrlText(url.trim(), proxyPort, 15000, ua);
-  return adapter.formatProfileContent(text);
+
+  let rawText = "";
+  let userinfo: SubscriptionUserinfo | undefined;
+  let suggestedName: string | undefined;
+
+  if (adapter.fetchSubscription) {
+    const fetched = await adapter.fetchSubscription(url.trim(), proxyPort, 15000, ua);
+    rawText = fetched.content;
+    const now = new Date().toISOString();
+    if (
+      fetched.upload != null ||
+      fetched.download != null ||
+      fetched.total != null ||
+      fetched.expire != null ||
+      fetched.webPageUrl ||
+      fetched.updateIntervalHours != null
+    ) {
+      userinfo = {
+        ...(fetched.upload != null ? { upload: fetched.upload } : {}),
+        ...(fetched.download != null ? { download: fetched.download } : {}),
+        ...(fetched.total != null ? { total: fetched.total } : {}),
+        ...(fetched.expire != null ? { expire: fetched.expire } : {}),
+        ...(fetched.webPageUrl ? { webPageUrl: fetched.webPageUrl } : {}),
+        ...(fetched.updateIntervalHours != null
+          ? { updateIntervalHours: fetched.updateIntervalHours }
+          : {}),
+        updatedAt: now,
+      };
+    }
+    if (fetched.suggestedName) {
+      suggestedName = fetched.suggestedName.replace(/\.(ya?ml|json|txt)$/i, "").trim() || undefined;
+    }
+  } else {
+    rawText = await adapter.fetchUrlText(url.trim(), proxyPort, 15000, ua);
+  }
+
+  let finalContent = rawText;
+  let convertedSummary: string | undefined;
+  const cfg = opts?.convertConfig;
+  const shouldConvert = Boolean(cfg?.enabled);
+
+  if (shouldConvert && adapter.convertSubscriptionConfig) {
+    const ruleMode = cfg?.ruleMode ?? "preserve";
+    const templateSpec =
+      ruleMode === "overwrite"
+        ? buildConvertTemplateSpec(
+            resolveRuleTemplate(cfg?.templateId ?? DEFAULT_RULE_TEMPLATE_ID, customRuleTemplates()),
+            activeBrand.configFormat,
+            preferences().downloadMirror,
+          )
+        : undefined;
+    const converted = await adapter.convertSubscriptionConfig({
+      rawContent: rawText,
+      targetFormat: activeBrand.configFormat,
+      ruleMode,
+      autoRegionGroups: cfg?.autoRegionGroups ?? true,
+      filterInfoNodes: cfg?.filterInfoNodes ?? true,
+      ...(templateSpec ? { template: templateSpec } : {}),
+    });
+    finalContent = converted.content;
+    const skippedCount = converted.skippedRules.length;
+    convertedSummary =
+      skippedCount > 0
+        ? t("convertSummaryWithSkipped", {
+            nodes: String(converted.nodeCount),
+            skipped: String(skippedCount),
+          })
+        : t("convertSummaryOk", { nodes: String(converted.nodeCount) });
+    if (!opts?.silent && skippedCount > 0) {
+      appendAppLog(
+        "warn",
+        `[converter] Skipped ${skippedCount} incompatible rule(s): ${converted.skippedRules.slice(0, 5).join(" | ")}`,
+      );
+    }
+  } else {
+    const inspected = await adapter.inspectProfile(rawText);
+    if (!inspected.valid) {
+      throw new Error(
+        t("convertFormatMismatchError", { format: activeBrand.configFormat.toUpperCase() }),
+      );
+    }
+  }
+
+  return {
+    content: adapter.formatProfileContent(finalContent),
+    userinfo,
+    suggestedName,
+    convertedSummary,
+  };
+}
+
+export async function recordProfileSubscriptionMeta(
+  profileId: string,
+  userinfo?: SubscriptionUserinfo,
+): Promise<void> {
+  if (!userinfo) return;
+  subscriptionMetaMap.update((prev) => ({ ...prev, [profileId]: userinfo }));
+  await persistSubscriptionMeta();
 }
 
 export async function syncRemoteProfile(
@@ -2564,7 +3055,12 @@ export async function syncRemoteProfile(
 
   const prevContent = await readProfileContent(existing);
   const useProxy = opts?.forceProxy ?? preferences().useProxyForRemoteUpdates;
-  const content = await fetchRemoteSubscription(existing.url, useProxy);
+  const fetched = await fetchAndPrepareSubscription(existing.url, {
+    useProxy,
+    convertConfig: existing.convertConfig,
+    silent: opts?.silent,
+  });
+  const content = fetched.content;
   const changed = content !== prevContent;
   const now = new Date().toISOString();
 
@@ -2573,8 +3069,21 @@ export async function syncRemoteProfile(
     await writeTextFile(path.join(paths.profilesDir, existing.fileName), content).catch(() => undefined);
   }
 
+  if (fetched.userinfo) {
+    await recordProfileSubscriptionMeta(existing.id, fetched.userinfo);
+  }
+
+  const nextInterval =
+    !existing.autoUpdateIntervalMinutes && fetched.userinfo?.updateIntervalHours
+      ? Math.max(15, fetched.userinfo.updateIntervalHours * 60)
+      : existing.autoUpdateIntervalMinutes;
+
   profiles.update((list) =>
-    list.map((p) => (p.id === existing.id ? { ...p, updatedAt: now } : p)),
+    list.map((p) =>
+      p.id === existing.id
+        ? { ...p, updatedAt: now, autoUpdateIntervalMinutes: nextInterval }
+        : p,
+    ),
   );
   await persistProfilesIndex();
 
@@ -2584,13 +3093,103 @@ export async function syncRemoteProfile(
 
   appendAppLog("info", `Synced remote profile "${existing.name}" (${changed ? "updated" : "unchanged"})`);
   if (!opts?.silent) {
-    addToast("success", existing.name, t("profilesSyncedOk"));
+    addToast("success", existing.name, fetched.convertedSummary || t("profilesSyncedOk"));
   }
 
   if (changed && !opts?.skipRestart && selectedProfile()?.id === existing.id && serviceStatus() === "running") {
     await applyLiveConfigReload();
   }
   return changed;
+}
+
+export async function importProfileFromRawInput(
+  raw: string,
+  opts?: { preferredName?: string; switchTab?: boolean },
+): Promise<ProfileItem | null> {
+  const parsed = parseExternalImportInput(raw);
+  if (!parsed) {
+    addToast("warning", t("quickImportTitle"), t("quickImportEmpty"));
+    return null;
+  }
+  const adapter = requireAdapter();
+  try {
+    if (parsed.kind === "remoteUrl") {
+      const fetched = await fetchAndPrepareSubscription(parsed.url, {
+        useProxy: preferences().useProxyForRemoteUpdates,
+        convertConfig: {
+          enabled: false,
+          ruleMode: "preserve",
+          autoRegionGroups: true,
+          filterInfoNodes: true,
+        },
+      });
+      const fallbackName = (() => {
+        try {
+          return new URL(parsed.url).hostname;
+        } catch {
+          return "Remote Profile";
+        }
+      })();
+      const name = opts?.preferredName?.trim() || parsed.name || fetched.suggestedName || fallbackName;
+      const created = await saveProfile({
+        name,
+        type: "remote",
+        url: parsed.url,
+        autoUpdate: true,
+        autoUpdateIntervalMinutes: fetched.userinfo?.updateIntervalHours
+          ? Math.max(15, fetched.userinfo.updateIntervalHours * 60)
+          : DEFAULT_PROFILE_UPDATE_INTERVAL_MINUTES,
+        content: fetched.content,
+      });
+      if (fetched.userinfo) {
+        await recordProfileSubscriptionMeta(created.id, fetched.userinfo);
+      }
+      if (opts?.switchTab !== false) activeTab.set("profiles");
+      addToast("success", created.name, fetched.convertedSummary || t("profilesSavedOk"));
+      return created;
+    }
+
+    const content = parsed.content;
+    const inspected = await adapter.inspectProfile(content);
+    if (!inspected.valid) {
+      addToast(
+        "error",
+        t("quickImportTitle"),
+        t("convertFormatMismatchError", { format: activeBrand.configFormat.toUpperCase() }),
+      );
+      return null;
+    }
+    const name =
+      opts?.preferredName?.trim() ||
+      parsed.suggestedName ||
+      `Imported ${new Date().toLocaleTimeString()}`;
+    const created = await saveProfile({
+      name,
+      type: "local",
+      content: adapter.formatProfileContent(content),
+    });
+    if (opts?.switchTab !== false) activeTab.set("profiles");
+    addToast("success", created.name, t("profilesSavedOk"));
+    return created;
+  } catch (err) {
+    addToast("error", t("quickImportTitle"), err instanceof Error ? err.message : String(err));
+    return null;
+  }
+}
+
+export async function importProfileFromFilePath(filePath: string): Promise<ProfileItem | null> {
+  const cleanPath = filePath.trim();
+  if (!cleanPath) return null;
+  let text: string | null = null;
+  if (activeAdapter?.readDataFile) {
+    text = await activeAdapter.readDataFile(cleanPath).catch(() => null);
+  }
+  if (text === null) {
+    text = await fs.readFile(cleanPath, "utf8").catch(() => null);
+  }
+  if (!text || !text.trim()) return null;
+  const preferredName = path.basename(cleanPath).replace(/\.(ya?ml|json|txt)$/i, "");
+  return await importProfileFromRawInput(text, { preferredName });
 }
 
 let remoteRefreshBusy = false;
@@ -2867,7 +3466,9 @@ async function runDeduplicatedNodeTests(
     const key = tag.toLowerCase();
     let probe = inFlightNodeTests.get(key);
     if (!probe) {
-      probe = adapter.testNodeDelay(tag, 5000).finally(() => {
+      const timeoutMs = Math.max(1000, Math.min(30000, preferences().urlTestTimeoutMs || 5000));
+      const testUrl = preferences().urlTestUrl || "https://www.gstatic.com/generate_204";
+      probe = adapter.testNodeDelay(tag, timeoutMs, testUrl).finally(() => {
         inFlightNodeTests.delete(key);
       });
       inFlightNodeTests.set(key, probe);
@@ -3886,28 +4487,11 @@ export async function clearKernelCacheAction(): Promise<void> {
 
 async function reloadAfterBackupRestore(): Promise<void> {
   const paths = await ensureAppDirs();
-  const defaults = buildDefaultPreferences(activeBrand);
-  await readPersistedPreferenceFiles(paths, defaults);
-  setColorScheme(preferences().theme);
-
-  try {
-    const raw = await readTextFile(paths.profilesIndexFile);
-    if (raw !== null) {
-      const parsed = JSON.parse(raw) as ProfileItem[];
-      profiles.set(Array.isArray(parsed) ? parsed : []);
-    } else {
-      profiles.set([]);
-    }
-  } catch {
-    profiles.set([]);
-  }
-  await loadOverridesIndex(paths);
-
-  if (!selectedProfile() && profiles().length > 0) {
-    preferences.update((p) => ({ ...p, selectedProfileId: profiles()[0]?.id ?? null }));
-    await persistPreferences("local");
-  }
-  await refreshSummaryFromSelectedProfile();
+  await loadSyncedWorkspaceState(paths, {
+    persistMissingPreferences: false,
+    logUnsupportedKernel: false,
+  });
+  uiRevision.update((v) => v + 1);
 }
 
 export async function loadCloudSyncConfigAction(): Promise<CloudSyncPublicConfig | null> {
@@ -4172,13 +4756,17 @@ export async function resetAllDataAction(): Promise<void> {
   await removeFile(paths.preferencesFile).catch(() => undefined);
   await removeFile(paths.localsFile).catch(() => undefined);
   await removeFile(paths.cloudSyncFile).catch(() => undefined);
+  await removeFile(paths.subscriptionMetaFile).catch(() => undefined);
   await removeFile(paths.profilesIndexFile).catch(() => undefined);
   await removeFile(paths.overridesIndexFile).catch(() => undefined);
+  await removeFile(paths.ruleTemplatesFile).catch(() => undefined);
   otherPlatformPreferences = {};
   cloudSyncConfig.set(null);
   preferences.set(buildDefaultPreferences(activeBrand));
   profiles.set([]);
   overrides.set([]);
+  customRuleTemplates.set([]);
+  subscriptionMetaMap.set({});
   setColorScheme("system");
   initialized = false;
   await initializeApp();

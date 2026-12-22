@@ -698,7 +698,7 @@ function ToastItemCard(props: { item: ToastItem }) {
 
 export function ToastStack() {
   return (
-    <View class="absolute right-4 bottom-4 flex-col gap-2 max-w-[320px] pointer-events-none">
+    <View class="absolute left-4 bottom-4 flex-col gap-2 max-w-[320px] pointer-events-none">
       {toasts().map((item) => (
         <ToastItemCard item={item} />
       ))}

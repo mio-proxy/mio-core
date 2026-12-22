@@ -328,7 +328,46 @@ pub fn cleanup_stale_system_proxy(expected_port: u16) -> Result<bool, String> {
     Ok(false)
 }
 
+/// Returns the current platform's default system proxy bypass entries.
+pub fn default_system_proxy_bypass() -> Vec<String> {
+    #[cfg(target_os = "windows")]
+    {
+        WIN_BYPASS.split(';').map(str::to_owned).collect()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        MACOS_BYPASS.iter().map(|s| (*s).to_owned()).collect()
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        LINUX_GNOME_BYPASS.iter().map(|s| (*s).to_owned()).collect()
+    }
+}
+
+fn resolve_bypass_entries(custom_bypass: Option<&[String]>, defaults: &[&str]) -> Vec<String> {
+    if let Some(list) = custom_bypass {
+        let cleaned: Vec<String> = list
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if !cleaned.is_empty() {
+            return cleaned;
+        }
+    }
+    defaults.iter().map(|s| (*s).to_owned()).collect()
+}
+
 pub fn set_system_proxy(enabled: bool, port: u16) -> Result<(), String> {
+    set_system_proxy_with_bypass(enabled, port, None)
+}
+
+pub fn set_system_proxy_with_bypass(
+    enabled: bool,
+    port: u16,
+    custom_bypass: Option<&[String]>,
+) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         use windows_sys::Win32::Networking::WinInet::{
@@ -389,7 +428,9 @@ pub fn set_system_proxy(enabled: bool, port: u16) -> Result<(), String> {
                 )
             };
 
-            let override_w = wide_null(WIN_BYPASS);
+            let win_defaults: Vec<&str> = WIN_BYPASS.split(';').collect();
+            let bypass_joined = resolve_bypass_entries(custom_bypass, &win_defaults).join(";");
+            let override_w = wide_null(&bypass_joined);
             let name_override = wide_null("ProxyOverride");
             let rc2 = unsafe {
                 RegSetValueExW(
@@ -447,8 +488,9 @@ pub fn set_system_proxy(enabled: bool, port: u16) -> Result<(), String> {
                 let _ = std::process::Command::new(NETWORKSETUP)
                     .args(["-setsocksfirewallproxy", &svc, "127.0.0.1", &port_s])
                     .output();
-                let mut bypass_args = vec!["-setproxybypassdomains", &svc];
-                bypass_args.extend(MACOS_BYPASS.iter().copied());
+                let bypass_list = resolve_bypass_entries(custom_bypass, MACOS_BYPASS);
+                let mut bypass_args: Vec<&str> = vec!["-setproxybypassdomains", &svc];
+                bypass_args.extend(bypass_list.iter().map(String::as_str));
                 let _ = std::process::Command::new(NETWORKSETUP)
                     .args(&bypass_args)
                     .output();
@@ -486,7 +528,9 @@ pub fn set_system_proxy(enabled: bool, port: u16) -> Result<(), String> {
     {
         if enabled {
             let port_s = port.to_string();
-            let ignore_hosts = format_gsettings_string_list(LINUX_GNOME_BYPASS);
+            let gnome_bypass = resolve_bypass_entries(custom_bypass, LINUX_GNOME_BYPASS);
+            let gnome_refs: Vec<&str> = gnome_bypass.iter().map(String::as_str).collect();
+            let ignore_hosts = format_gsettings_string_list(&gnome_refs);
             let _ = std::process::Command::new("gsettings")
                 .args(["set", "org.gnome.system.proxy", "ignore-hosts", &ignore_hosts])
                 .output();
@@ -528,8 +572,13 @@ pub fn set_system_proxy(enabled: bool, port: u16) -> Result<(), String> {
                     let _ = std::process::Command::new(&kwrite)
                         .args(["--file", "kioslaverc", "--group", group, "--key", "socksProxy", &socks_val])
                         .output();
+                    let kde_bypass = resolve_bypass_entries(
+                        custom_bypass,
+                        &LINUX_KDE_BYPASS.split(',').collect::<Vec<_>>(),
+                    )
+                    .join(",");
                     let _ = std::process::Command::new(&kwrite)
-                        .args(["--file", "kioslaverc", "--group", group, "--key", "NoProxyFor", LINUX_KDE_BYPASS])
+                        .args(["--file", "kioslaverc", "--group", group, "--key", "NoProxyFor", &kde_bypass])
                         .output();
                     let _ = std::process::Command::new(&kwrite)
                         .args(["--file", "kioslaverc", "--group", group, "--key", "UseSameProxy", "true"])
@@ -697,5 +746,16 @@ mod tests {
         .expect("kde proxy should parse");
         assert!(kde.enabled);
         assert_eq!(kde.server, "127.0.0.1:7890");
+
+        let custom = vec!["  internal.corp  ".to_owned(), "".to_owned(), "*.lan".to_owned()];
+        assert_eq!(
+            resolve_bypass_entries(Some(&custom), MACOS_BYPASS),
+            vec!["internal.corp", "*.lan"]
+        );
+        assert_eq!(
+            resolve_bypass_entries(Some(&[]), MACOS_BYPASS).len(),
+            MACOS_BYPASS.len()
+        );
+        assert!(!default_system_proxy_bypass().is_empty());
     }
 }

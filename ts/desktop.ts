@@ -1,6 +1,7 @@
 import process from "process";
-import { colorScheme, effect, keymap, setColorScheme, type ImageAsset } from "nsh";
+import { UrlScheme, colorScheme, effect, keymap, setColorScheme, type ImageAsset } from "nsh";
 import { Application, Menu, Tray, isAvailable as desktopAvailable, type MenuItem } from "nsh/desktop";
+import { isSupportedImportUrlScheme, isSupportedSchemeOrConfigPath } from "./importLink";
 import {
   activeTab,
   availableAppUpdate,
@@ -8,6 +9,8 @@ import {
   getAppBrand,
   groups,
   hasAppUpdateBadge,
+  importProfileFromFilePath,
+  importProfileFromRawInput,
   markMacosTrayIconTemplate,
   onWindowVisibilityChanged,
   openAppUpdateSettings,
@@ -43,12 +46,45 @@ export function setupDesktopIntegration(): () => void {
   }
   desktopWired = true;
 
+  const handleExternalArgs = (args: string[] | undefined) => {
+    if (!args || args.length === 0) return;
+    for (const arg of args) {
+      if (isSupportedSchemeOrConfigPath(arg)) {
+        if (isSupportedImportUrlScheme(arg)) {
+          void importProfileFromRawInput(arg);
+          break;
+        }
+        void importProfileFromFilePath(arg);
+        break;
+      }
+    }
+  };
+
   const stopReopen = Application.on("reopen", () => {
     windowVisible.set(true);
   });
-  const stopSecond = Application.on("secondInstance", () => {
+  const stopSecond = Application.on("secondInstance", (launch) => {
     windowVisible.set(true);
+    handleExternalArgs(launch?.args);
   });
+  const stopOpenFiles = Application.on("openFiles", (ev) => {
+    windowVisible.set(true);
+    const firstPath = ev?.paths?.[0];
+    if (firstPath) {
+      void importProfileFromFilePath(firstPath);
+    }
+  });
+  const stopUrlScheme = UrlScheme.on("open", (ev) => {
+    if (ev?.url && isSupportedSchemeOrConfigPath(ev.url)) {
+      windowVisible.set(true);
+      void importProfileFromRawInput(ev.url);
+    }
+  });
+  try {
+    handleExternalArgs(Application.launch?.()?.args);
+  } catch {
+    // Headless or unsupported launch info
+  }
   const stopQuit = Application.on("quit", () => {
     return shutdownCleanup();
   });
@@ -324,6 +360,8 @@ export function setupDesktopIntegration(): () => void {
     }
     stopReopen();
     stopSecond();
+    stopOpenFiles();
+    stopUrlScheme();
     stopQuit();
     stopKeys();
   };

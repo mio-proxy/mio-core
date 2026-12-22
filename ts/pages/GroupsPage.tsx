@@ -18,6 +18,7 @@ import {
   LayersIcon,
   SearchIcon,
   UnlinkIcon,
+  XIcon,
   ZapIcon,
 } from "../components/Icons";
 import { shouldDisplayGroup } from "../config";
@@ -259,6 +260,17 @@ export function GroupsPage() {
             placeholder={t("groupsSearchPlaceholder")}
             class="flex-1 text-[13px] text-[#1D1D1F] dark:text-[#F5F5F7]"
           />
+          {query().length > 0 && (
+            <View
+              role="button"
+              accessible
+              accessibilityLabel={t("cancel")}
+              onPress={() => query.set("")}
+              class="p-1 rounded-[5px] hover:bg-black/[0.06] dark:hover:bg-white/[0.10]"
+            >
+              <XIcon size={12} color={dark() ? "#98989D" : "#515156"} />
+            </View>
+          )}
         </View>
 
         <View class="flex-row items-center gap-1.5 shrink-0">

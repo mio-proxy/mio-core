@@ -42,6 +42,8 @@ pub struct MihomoSummary {
     pub mixed_port: u16,
     pub allow_lan: bool,
     pub core_log_level: String,
+    #[serde(default)]
+    pub group_names: Vec<String>,
 }
 
 fn s_key(k: &str) -> Value {
@@ -135,6 +137,7 @@ pub fn inspect_mihomo_config(raw: &str) -> MihomoSummary {
                 mixed_port: 7890,
                 allow_lan: false,
                 core_log_level: "info".to_string(),
+                group_names: Vec::new(),
             };
         }
     };
@@ -147,10 +150,29 @@ pub fn inspect_mihomo_config(raw: &str) -> MihomoSummary {
             mixed_port: 7890,
             allow_lan: false,
             core_log_level: "info".to_string(),
+            group_names: Vec::new(),
         };
     };
 
+    if map.contains_key(s_key("outbounds"))
+        && !map.contains_key(s_key("proxies"))
+        && !map.contains_key(s_key("proxy-groups"))
+        && !map.contains_key(s_key("proxy-providers"))
+    {
+        return MihomoSummary {
+            valid: false,
+            error: Some("Detected sing-box JSON config; expected Clash/Mihomo YAML".to_string()),
+            inbound_count: 0,
+            outbound_count: 0,
+            mixed_port: 7890,
+            allow_lan: false,
+            core_log_level: "info".to_string(),
+            group_names: Vec::new(),
+        };
+    }
+
     let (inbound_count, outbound_count) = count_outbound_nodes_and_groups(map);
+    let group_names = extract_group_names(map);
     let mixed_port = map_get_u16(map, "mixed-port")
         .or_else(|| map_get_u16(map, "port"))
         .unwrap_or(7890);
@@ -178,6 +200,7 @@ pub fn inspect_mihomo_config(raw: &str) -> MihomoSummary {
         mixed_port,
         allow_lan,
         core_log_level,
+        group_names,
     }
 }
 
@@ -532,5 +555,26 @@ rules:
         let prepared = apply_mihomo_overrides(&yaml, &ov).unwrap();
         assert_ne!(prepared.api_port, busy_port);
         assert!(prepared.api_port > 0);
+    }
+
+    #[test]
+    fn inspect_extracts_group_names_and_rejects_singbox_json() {
+        let clash = r#"
+mixed-port: 7890
+proxies:
+  - { name: HK-01, type: ss, server: hk.example.com, port: 8388, cipher: aes-128-gcm, password: pw }
+proxy-groups:
+  - { name: Proxy, type: select, proxies: [HK-01, DIRECT] }
+  - { name: "🇭🇰 香港", type: url-test, proxies: [HK-01] }
+"#;
+        let ok = inspect_mihomo_config(clash);
+        assert!(ok.valid);
+        assert_eq!(ok.group_names, vec!["Proxy", "🇭🇰 香港"]);
+
+        let sb = r#"{ "inbounds": [], "outbounds": [{ "type": "direct", "tag": "direct" }] }"#;
+        let bad = inspect_mihomo_config(sb);
+        assert!(!bad.valid);
+        assert!(bad.group_names.is_empty());
+        assert!(bad.error.unwrap_or_default().contains("sing-box"));
     }
 }
