@@ -26,8 +26,19 @@ use serde_json::{Map, Value as JsonValue, json};
 use yaml_serde::Value as YamlValue;
 
 use crate::overrides::{
-    CustomRuleInput, format_clash_custom_rule, format_singbox_custom_rule, yaml_value_to_json,
+    CustomRuleInput, DnsOverrideConfig, apply_dns_preset, format_clash_custom_rule,
+    format_singbox_custom_rule, yaml_value_to_json,
 };
+
+fn default_converter_anti_leak_dns() -> DnsOverrideConfig {
+    DnsOverrideConfig {
+        mode: "anti-leak".to_owned(),
+        fake_ip: true,
+        ipv6: false,
+        respect_rules: true,
+        ..DnsOverrideConfig::default()
+    }
+}
 
 const INFO_NODE_KEYWORDS: &[&str] = &[
     "剩余流量",
@@ -660,6 +671,7 @@ fn emit_clash_yaml(
         "rules".into(),
         JsonValue::Array(rule_lines.into_iter().map(JsonValue::String).collect()),
     );
+    apply_dns_preset("yaml", &mut root, &default_converter_anti_leak_dns());
 
     let yaml = yaml_serde::to_string(&JsonValue::Object(root))
         .map_err(|e| format!("Failed serializing converted YAML: {e}"))?;
@@ -1068,18 +1080,6 @@ fn emit_singbox_json(
 
     let mut doc_map = Map::new();
     doc_map.insert("log".into(), json!({ "level": "info", "timestamp": true }));
-    doc_map.insert(
-        "dns".into(),
-        json!({
-            "servers": [
-                { "type": "udp", "tag": "dns-bootstrap", "server": "223.5.5.5" },
-                { "type": "https", "tag": "dns-local", "server": "dns.alidns.com", "domain_resolver": "dns-bootstrap" },
-                { "type": "https", "tag": "dns-remote", "server": "1.1.1.1", "detour": primary_selector }
-            ],
-            "final": "dns-remote",
-            "strategy": "ipv4_only"
-        }),
-    );
     if has_remote_rule_sets {
         doc_map.insert(
             "http_clients".into(),
@@ -1097,6 +1097,7 @@ fn emit_singbox_json(
     }
     doc_map.insert("outbounds".into(), JsonValue::Array(outbounds));
     doc_map.insert("route".into(), JsonValue::Object(route_obj));
+    apply_dns_preset("json", &mut doc_map, &default_converter_anti_leak_dns());
     doc_map.insert(
         "experimental".into(),
         json!({
@@ -1144,7 +1145,7 @@ pub fn convert_subscription_config(req: &ConvertConfigRequest) -> Result<Convert
         None
     };
 
-    if let Some(root) = parsed_json_root
+    if let Some(mut root) = parsed_json_root
         && (root.contains_key("outbounds")
             || root.contains_key("endpoints")
             || root.contains_key("servers"))
@@ -1201,6 +1202,9 @@ pub fn convert_subscription_config(req: &ConvertConfigRequest) -> Result<Convert
                 .unwrap_or_default();
             if !target_yaml && !overwrite_mode && !req.filter_info_nodes && !req.auto_region_groups {
                 let node_count = outbounds.len() + endpoints.len();
+                if !root.contains_key("dns") {
+                    apply_dns_preset("json", &mut root, &default_converter_anti_leak_dns());
+                }
                 return Ok(ConvertConfigResult {
                     detected_format,
                     content: serde_json::to_string_pretty(&JsonValue::Object(root))
@@ -1359,9 +1363,17 @@ pub fn convert_subscription_config(req: &ConvertConfigRequest) -> Result<Convert
         // 3. Detect Clash/Mihomo YAML
         detected_format = "clash-yaml".to_owned();
         if target_yaml && !overwrite_mode && !req.filter_info_nodes && !req.auto_region_groups {
+            let content = if !root.contains_key("dns") {
+                let mut next_root = root.clone();
+                apply_dns_preset("yaml", &mut next_root, &default_converter_anti_leak_dns());
+                yaml_serde::to_string(&JsonValue::Object(next_root))
+                    .map_err(|e| format!("Failed serializing converted YAML: {e}"))?
+            } else {
+                raw.to_owned()
+            };
             return Ok(ConvertConfigResult {
                 detected_format,
-                content: raw.to_owned(),
+                content,
                 node_count: root.get("proxies").and_then(JsonValue::as_array).map(|a| a.len()).unwrap_or(0),
                 group_count: root.get("proxy-groups").and_then(JsonValue::as_array).map(|a| a.len()).unwrap_or(0),
                 rule_count: root.get("rules").and_then(JsonValue::as_array).map(|a| a.len()).unwrap_or(0),
@@ -2718,5 +2730,92 @@ proxies:
         assert_eq!(keep_ep.node_count, 2);
         let keep_doc: JsonValue = serde_json::from_str(&keep_ep.content).unwrap();
         assert_eq!(keep_doc["endpoints"][0]["tag"], "WG-EP");
+    }
+
+    #[test]
+    fn converter_injects_anti_leak_dns_for_clash_and_singbox_outputs() {
+        let uri_sub = "vless://11111111-1111-1111-1111-111111111111@hk.example.com:443?encryption=none&security=tls&sni=hk.example.com#HK-01";
+        let yaml_res = convert_subscription_config(&ConvertConfigRequest {
+            raw_content: uri_sub.into(),
+            target_format: "yaml".into(),
+            rule_mode: "overwrite".into(),
+            auto_region_groups: false,
+            filter_info_nodes: false,
+            template: None,
+        })
+        .unwrap();
+        let ydoc: YamlValue = yaml_serde::from_str(&yaml_res.content).unwrap();
+        assert_eq!(ydoc["dns"]["enable"], true);
+        assert_eq!(ydoc["dns"]["enhanced-mode"], "fake-ip");
+        assert_eq!(ydoc["dns"]["respect-rules"], true);
+        assert!(!ydoc["dns"]["fallback"].as_sequence().unwrap().is_empty());
+        assert_eq!(ydoc["sniffer"]["enable"], true);
+
+        let clash_no_dns = r#"
+proxies:
+  - name: JP-01
+    type: ss
+    server: jp.example.com
+    port: 8388
+    cipher: aes-128-gcm
+    password: secret
+proxy-groups:
+  - name: Proxy
+    type: select
+    proxies: [JP-01, DIRECT]
+rules:
+  - MATCH,Proxy
+"#;
+        let sb_res = convert_subscription_config(&ConvertConfigRequest {
+            raw_content: clash_no_dns.into(),
+            target_format: "json".into(),
+            rule_mode: "preserve".into(),
+            auto_region_groups: false,
+            filter_info_nodes: false,
+            template: None,
+        })
+        .unwrap();
+        let sdoc: JsonValue = serde_json::from_str(&sb_res.content).unwrap();
+        assert_eq!(sdoc["dns"]["final"], "dns-remote");
+        assert!(sdoc["dns"].get("independent_cache").is_none());
+        assert_eq!(sdoc["route"]["default_domain_resolver"], "dns-local");
+        let servers = sdoc["dns"]["servers"].as_array().unwrap();
+        let tags: Vec<&str> = servers.iter().filter_map(|s| s["tag"].as_str()).collect();
+        for expected in ["dns-bootstrap", "dns-local", "dns-remote", "dns-fakeip"] {
+            assert!(tags.contains(&expected), "missing dns tag {expected}: {tags:?}");
+        }
+        let remote = servers.iter().find(|s| s["tag"] == "dns-remote").unwrap();
+        assert_eq!(remote["detour"], "Proxy");
+        assert!(!sdoc["dns"]["rules"].as_array().unwrap().is_empty());
+
+        // Same-format passthrough: missing dns gets anti-leak dns
+        let clash_pass_injected = convert_subscription_config(&ConvertConfigRequest {
+            raw_content: clash_no_dns.into(),
+            target_format: "yaml".into(),
+            rule_mode: "preserve".into(),
+            auto_region_groups: false,
+            filter_info_nodes: false,
+            template: None,
+        })
+        .unwrap();
+        let y_pass: YamlValue = yaml_serde::from_str(&clash_pass_injected.content).unwrap();
+        assert_eq!(y_pass["dns"]["enable"], true);
+        assert_eq!(y_pass["dns"]["enhanced-mode"], "fake-ip");
+        assert_eq!(y_pass["dns"]["respect-rules"], true);
+
+        // Same-format passthrough: explicit custom dns is preserved untouched
+        let clash_with_dns = format!(
+            "dns:\n  enable: true\n  nameserver:\n    - 9.9.9.9\n{clash_no_dns}"
+        );
+        let clash_pass_keep = convert_subscription_config(&ConvertConfigRequest {
+            raw_content: clash_with_dns.clone(),
+            target_format: "yaml".into(),
+            rule_mode: "preserve".into(),
+            auto_region_groups: false,
+            filter_info_nodes: false,
+            template: None,
+        })
+        .unwrap();
+        assert_eq!(clash_pass_keep.content, clash_with_dns.trim());
     }
 }

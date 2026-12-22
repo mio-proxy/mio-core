@@ -371,7 +371,7 @@ fn parse_singbox_dns_server(
     JsonValue::Object(obj)
 }
 
-fn apply_dns_preset(format: &str, root: &mut Map<String, JsonValue>, dns_cfg: &DnsOverrideConfig) {
+pub(crate) fn apply_dns_preset(format: &str, root: &mut Map<String, JsonValue>, dns_cfg: &DnsOverrideConfig) {
     let mode = dns_cfg.mode.trim().to_ascii_lowercase();
     if mode != "anti-leak" && mode != "custom" {
         return;
@@ -495,7 +495,22 @@ fn apply_dns_preset(format: &str, root: &mut Map<String, JsonValue>, dns_cfg: &D
     let mut rules = Vec::new();
     if dns_cfg.fake_ip {
         let mut suffixes = Vec::new();
-        let mut keywords = Vec::new();
+        let mut regexes = Vec::new();
+        let to_domain_regex = |pattern: &str| -> String {
+            let mut out = String::with_capacity(pattern.len() + 6);
+            out.push('^');
+            for ch in pattern.chars() {
+                match ch {
+                    '*' => out.push_str(".*"),
+                    '.' => out.push_str("\\."),
+                    '+' => out.push_str("\\+"),
+                    '?' => out.push_str("\\?"),
+                    _ => out.push(ch),
+                }
+            }
+            out.push('$');
+            out
+        };
         for pat in &fake_ip_filter {
             let p = pat.trim();
             if p.is_empty() {
@@ -507,24 +522,21 @@ fn apply_dns_preset(format: &str, root: &mut Map<String, JsonValue>, dns_cfg: &D
                 if !suf.contains('*') {
                     suffixes.push(JsonValue::String(suf.to_owned()));
                 } else {
-                    keywords.push(JsonValue::String(suf.replace('*', "")));
+                    regexes.push(JsonValue::String(to_domain_regex(p)));
                 }
             } else if p.contains('*') {
-                let cleaned = p.replace('*', "");
-                if !cleaned.is_empty() {
-                    keywords.push(JsonValue::String(cleaned));
-                }
+                regexes.push(JsonValue::String(to_domain_regex(p)));
             } else {
                 suffixes.push(JsonValue::String(p.to_owned()));
             }
         }
-        if !suffixes.is_empty() || !keywords.is_empty() {
+        if !suffixes.is_empty() || !regexes.is_empty() {
             let mut bypass_rule = Map::new();
             if !suffixes.is_empty() {
                 bypass_rule.insert("domain_suffix".to_owned(), JsonValue::Array(suffixes));
             }
-            if !keywords.is_empty() {
-                bypass_rule.insert("domain_keyword".to_owned(), JsonValue::Array(keywords));
+            if !regexes.is_empty() {
+                bypass_rule.insert("domain_regex".to_owned(), JsonValue::Array(regexes));
             }
             bypass_rule.insert("server".to_owned(), JsonValue::String("dns-local".to_owned()));
             rules.push(JsonValue::Object(bypass_rule));
