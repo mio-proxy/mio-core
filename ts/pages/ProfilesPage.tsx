@@ -19,6 +19,7 @@ import {
   ChevronUpIcon,
   CopyIcon,
   ExternalLinkIcon,
+  EyeIcon,
   FileCodeIcon,
   FolderIcon,
   PlusIcon,
@@ -27,6 +28,7 @@ import {
   TrashIcon,
   XIcon,
 } from "../components/Icons";
+import { OverridesPanel } from "../components/OverridesPanel";
 import { DEFAULT_PROFILE_UPDATE_INTERVAL_MINUTES } from "../config";
 import { formatDateTime } from "../format";
 import {
@@ -38,20 +40,23 @@ import {
   getSampleProfileText,
   inspectAndFormatDraft,
   openProfileInExternalEditor,
+  overrides,
   preferences,
+  previewRuntimeConfig,
   privacyMode,
   profiles,
   readProfileContent,
   saveProfile,
   selectedProfile,
   serviceStatus,
+  setProfileOverrides,
   syncRemoteProfile,
   t,
   updatePreferences,
   validateProfileContent,
 } from "../store";
 import { useAccentPalette } from "../theme";
-import type { ConfigFormat, ProfileItem, ProfileType } from "../types";
+import type { ConfigFormat, OverrideLogLine, ProfileItem, ProfileType } from "../types";
 
 function ProfileContentEditor(props: {
   initialContent: string;
@@ -334,6 +339,28 @@ export function ProfilesPage() {
   const brand = getAppBrand();
   const isYaml = brand.configFormat === "yaml";
   const defaultPlaceholderName = isYaml ? "config.yaml" : "config.json";
+
+  const subTab = signal<"profiles" | "overrides">("profiles");
+  const previewOpen = signal(false);
+  const previewError = signal("");
+  const previewMeta = signal<{ overrides: number; rules: number }>({ overrides: 0, rules: 0 });
+  const previewLogs = signal<OverrideLogLine[]>([]);
+  let previewContentText = "";
+  const previewBusy = signal(false);
+
+  const openRuntimePreview = async (target?: ProfileItem) => {
+    previewBusy.set(true);
+    try {
+      const res = await previewRuntimeConfig(target ?? editingProfile() ?? selectedProfile());
+      previewContentText = res.content;
+      previewError.set(res.error ?? "");
+      previewMeta.set({ overrides: res.appliedOverrides, rules: res.appliedRules });
+      previewLogs.set(res.logs);
+      previewOpen.set(true);
+    } finally {
+      previewBusy.set(false);
+    }
+  };
 
   const inspectorOpen = signal(false);
   const contentOpen = signal(false);
@@ -736,6 +763,46 @@ export function ProfilesPage() {
             </View>
           )}
 
+          {isEditingExisting() && (() => {
+            const prof = editingProfile();
+            const profileScoped = overrides().filter((o) => o.scope === "profile");
+            if (!prof) return null;
+            const bound = prof.overrideIds ?? [];
+            return (
+              <View class="flex-col gap-2 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
+                <Text class="text-[12px] font-medium text-[#515156] dark:text-[#98989D]">
+                  {t("profileBoundOverrides")}
+                </Text>
+                {profileScoped.length === 0 ? (
+                  <Text class="text-[11.5px] text-[#6E6E73] dark:text-[#8E8E93]">
+                    {t("profileBoundOverridesEmpty")}
+                  </Text>
+                ) : (
+                  profileScoped.map((ov) => {
+                    const checked = bound.includes(ov.id);
+                    return (
+                      <View class="flex-row items-center justify-between gap-2">
+                        <Text class="text-[12px] text-[#1D1D1F] dark:text-[#F5F5F7] truncate flex-1">
+                          {ov.name} ({ov.kind === "script" ? "JS" : "Merge"})
+                        </Text>
+                        <AppleSwitch
+                          checked={checked}
+                          accessibilityLabel={ov.name}
+                          onChange={(next) => {
+                            const nextIds = next
+                              ? [...bound, ov.id]
+                              : bound.filter((id) => id !== ov.id);
+                            void setProfileOverrides(prof.id, nextIds);
+                          }}
+                        />
+                      </View>
+                    );
+                  })
+                )}
+              </View>
+            );
+          })()}
+
           {isEditingExisting() && (
             <View class="flex-col gap-2 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
               <Text class="text-[12px] font-medium text-[#515156] dark:text-[#98989D]">{t("profilesActions")}</Text>
@@ -956,9 +1023,78 @@ export function ProfilesPage() {
     </View>
   );
 
+  const renderRuntimePreview = () => (
+    <View class="flex-1 flex-col min-h-0 min-w-0 p-3.5 gap-3">
+      <View class="flex-row items-center justify-between gap-3 shrink-0 flex-wrap">
+        <View class="flex-row items-center gap-2.5 min-w-0">
+          <AppleButton
+            size="sm"
+            variant="secondary"
+            label={t("profilesCancel")}
+            icon={<ChevronLeftIcon size={13} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+            onPress={() => previewOpen.set(false)}
+          />
+          <Text class="text-[15px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
+            {t("runtimePreviewTitle")}
+          </Text>
+          {!previewError() && (
+            <View class="px-2 py-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.08]">
+              <Text class="text-[11px] font-medium text-[#515156] dark:text-[#AEAEB2]" style={TABULAR_NUMS_STYLE}>
+                {t("runtimePreviewSummary", {
+                  overrides: String(previewMeta().overrides),
+                  rules: String(previewMeta().rules),
+                })}
+              </Text>
+            </View>
+          )}
+        </View>
+      </View>
+
+      {Boolean(previewError()) && (
+        <AppleCard>
+          <Text class="text-[12.5px] text-[#C92A22] dark:text-[#FF6961]">{previewError()}</Text>
+        </AppleCard>
+      )}
+
+      {previewLogs().length > 0 && (
+        <View class="rounded-[10px] px-3 py-2 bg-black/[0.03] dark:bg-white/[0.05] border border-black/[0.06] dark:border-white/[0.08] flex-col gap-1 shrink-0 max-h-[120px]">
+          <Text class="text-[11px] font-semibold text-[#515156] dark:text-[#98989D]">
+            {t("runtimePreviewLogs")}
+          </Text>
+          <Scroll class="flex-1 min-h-0">
+            {previewLogs().map((line) => (
+              <Text class="text-[11.5px] font-mono text-[#1D1D1F] dark:text-[#E5E5EA]">
+                [{line.level}] [{line.source}] {line.message}
+              </Text>
+            ))}
+          </Scroll>
+        </View>
+      )}
+
+      {!previewError() && (
+        <View class="flex-1 min-h-0 rounded-[12px] overflow-hidden border border-black/[0.08] dark:border-white/[0.1] bg-[#FAFAFC]/92 dark:bg-[#1A1A1D]/92">
+          <Editor
+            defaultValue={previewContentText}
+            readOnly
+            language={brand.configFormat}
+            lineNumbers
+            softWrap={false}
+            scrollBeyondLastLine={false}
+            fontSize={Math.min(22, Math.max(10, preferences().editorFontSize || 13))}
+            lineHeight={Math.round(Math.min(22, Math.max(10, preferences().editorFontSize || 13)) * 1.55)}
+            accessibilityLabel={t("runtimePreviewTitle")}
+            class="flex-1"
+          />
+        </View>
+      )}
+    </View>
+  );
+
   return (
     <View class="flex-1 flex-col min-h-0 min-w-0">
-      {contentOpen() ? (
+      {previewOpen() ? (
+        renderRuntimePreview()
+      ) : contentOpen() ? (
         <ProfileContentEditor
           initialContent={draftContentText}
           readOnly={isRemoteEditing()}
@@ -976,7 +1112,29 @@ export function ProfilesPage() {
           onSave={handleSaveContent}
         />
       ) : (
-        renderMasterDetail()
+        <View class="flex-1 flex-col min-h-0 min-w-0">
+          <View class="px-3.5 pt-2.5 pb-2 border-b border-black/[0.06] dark:border-white/[0.08] flex-row items-center justify-between gap-3 shrink-0 flex-wrap">
+            <AppleSegmented<"profiles" | "overrides">
+              size="sm"
+              class="w-[260px]"
+              value={subTab()}
+              options={[
+                { value: "profiles", label: t("profilesSubTabList") },
+                { value: "overrides", label: t("profilesSubTabOverrides") },
+              ]}
+              onChange={subTab.set}
+            />
+            <AppleButton
+              size="sm"
+              variant="secondary"
+              disabled={previewBusy() || !selectedProfile()}
+              label={t("profilesPreviewRuntime")}
+              icon={<EyeIcon size={13} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+              onPress={() => void openRuntimePreview()}
+            />
+          </View>
+          {subTab() === "overrides" ? <OverridesPanel /> : renderMasterDetail()}
+        </View>
       )}
     </View>
   );

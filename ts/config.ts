@@ -3,6 +3,10 @@ import type {
   AppPreferences,
   CloudSyncProviderCode,
   CopyShellFormat,
+  CustomRuleItem,
+  CustomRuleMatchType,
+  DnsOverrideConfig,
+  DnsOverrideMode,
   KernelCacheCleanupPolicy,
   KernelType,
   LocalPreferences,
@@ -105,6 +109,97 @@ export function getKernelBinaryPlaceholder(brand: AppBrandConfig, kernelType: Ke
   }
 }
 
+export const DEFAULT_DNS_OVERRIDE: DnsOverrideConfig = {
+  mode: "follow",
+  fakeIp: true,
+  ipv6: false,
+  respectRules: true,
+  domesticServers: ["https://dns.alidns.com/dns-query", "https://doh.pub/dns-query"],
+  overseasServers: ["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"],
+  fakeIpFilter: [
+    "*.lan",
+    "*.local",
+    "+.msftconnecttest.com",
+    "+.msftncsi.com",
+    "time.*.com",
+    "ntp.*.com",
+    "+.pool.ntp.org",
+    "localhost.ptlogin2.qq.com",
+  ],
+};
+
+function cloneDnsOverride(cfg: DnsOverrideConfig): DnsOverrideConfig {
+  return {
+    mode: cfg.mode,
+    fakeIp: cfg.fakeIp,
+    ipv6: cfg.ipv6,
+    respectRules: cfg.respectRules,
+    domesticServers: [...cfg.domesticServers],
+    overseasServers: [...cfg.overseasServers],
+    fakeIpFilter: [...cfg.fakeIpFilter],
+  };
+}
+
+const VALID_RULE_MATCH_TYPES = new Set<CustomRuleMatchType>([
+  "domain",
+  "domain-suffix",
+  "domain-keyword",
+  "ip-cidr",
+  "process-name",
+  "raw",
+]);
+
+function sanitizeCustomRules(raw: unknown): CustomRuleItem[] {
+  if (!Array.isArray(raw)) return [];
+  const out: CustomRuleItem[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const item = entry as Partial<CustomRuleItem>;
+    const id = typeof item.id === "string" && item.id.trim() ? item.id.trim() : "";
+    const value = typeof item.value === "string" ? item.value.trim() : "";
+    const target = typeof item.target === "string" && item.target.trim() ? item.target.trim() : "DIRECT";
+    const matchType =
+      typeof item.matchType === "string" && VALID_RULE_MATCH_TYPES.has(item.matchType as CustomRuleMatchType)
+        ? (item.matchType as CustomRuleMatchType)
+        : "domain-suffix";
+    const position = item.position === "append" ? "append" : "prepend";
+    if (!id || !value) continue;
+    out.push({
+      id,
+      enabled: item.enabled !== false,
+      matchType,
+      value,
+      target,
+      position,
+    });
+  }
+  return out;
+}
+
+function sanitizeStringList(raw: unknown, fallback: string[]): string[] {
+  if (!Array.isArray(raw)) return [...fallback];
+  const out = raw
+    .map((x) => (typeof x === "string" ? x.trim() : ""))
+    .filter((x) => x.length > 0);
+  return out.length > 0 ? out : [...fallback];
+}
+
+function sanitizeDnsOverride(raw: unknown): DnsOverrideConfig {
+  if (!raw || typeof raw !== "object") return cloneDnsOverride(DEFAULT_DNS_OVERRIDE);
+  const obj = raw as Partial<DnsOverrideConfig>;
+  const mode: DnsOverrideMode =
+    obj.mode === "anti-leak" || obj.mode === "custom" ? obj.mode : "follow";
+  return {
+    mode,
+    fakeIp: obj.fakeIp !== false,
+    ipv6: obj.ipv6 === true,
+    respectRules: obj.respectRules !== false,
+    domesticServers: sanitizeStringList(obj.domesticServers, DEFAULT_DNS_OVERRIDE.domesticServers),
+    overseasServers: sanitizeStringList(obj.overseasServers, DEFAULT_DNS_OVERRIDE.overseasServers),
+    fakeIpFilter: sanitizeStringList(obj.fakeIpFilter, DEFAULT_DNS_OVERRIDE.fakeIpFilter),
+  };
+}
+
 export function buildDefaultPreferences(brand: AppBrandConfig): AppPreferences {
   return {
     language: "zh-CN",
@@ -130,6 +225,8 @@ export function buildDefaultPreferences(brand: AppBrandConfig): AppPreferences {
     downloadMirror: "",
     updateSourcePriority: "mirror",
     subscriptionUserAgent: brand.defaultSubscriptionUa,
+    customRules: [],
+    dnsOverride: cloneDnsOverride(DEFAULT_DNS_OVERRIDE),
     autoCheckAppUpdate: true,
     privacyMode: false,
     editorFontSize: 13,
@@ -177,6 +274,8 @@ export const SYNCED_PREFERENCE_KEYS = [
   "autoDisconnectOnSwitch",
   "useProxyForRemoteUpdates",
   "subscriptionUserAgent",
+  "customRules",
+  "dnsOverride",
 ] as const satisfies readonly (keyof SyncedPreferences)[];
 
 function pickFields<T extends object, K extends keyof T>(
@@ -302,6 +401,8 @@ export function mergeAppPreferences(
   const cloudSyncProvider: CloudSyncProviderCode = merged.cloudSyncProvider === 1 ? 1 : 0;
   const updateSourcePriority: UpdateSourcePriority =
     merged.updateSourcePriority === "official" ? "official" : "mirror";
+  const customRules = sanitizeCustomRules(merged.customRules);
+  const dnsOverride = sanitizeDnsOverride(merged.dnsOverride);
 
   return {
     ...merged,
@@ -309,6 +410,8 @@ export function mergeAppPreferences(
     kernelType,
     downloadMirror,
     updateSourcePriority,
+    customRules,
+    dnsOverride,
     editorFontSize,
     cloudSyncProvider,
   };

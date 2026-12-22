@@ -7,6 +7,7 @@ pub mod crash;
 pub mod helper;
 pub mod loopback;
 pub mod net;
+pub mod overrides;
 pub mod privilege;
 pub mod process;
 pub mod process_icon;

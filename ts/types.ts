@@ -31,6 +31,74 @@ export type PlatformKey = "windows" | "macos" | "linux";
 
 export type CloudSyncProviderCode = 0 | 1;
 
+export type OverrideKind = "merge" | "script";
+export type OverrideSourceType = "local" | "remote";
+export type OverrideScope = "global" | "profile";
+
+export interface OverrideItem {
+  id: string;
+  name: string;
+  kind: OverrideKind;
+  sourceType: OverrideSourceType;
+  scope: OverrideScope;
+  enabled: boolean;
+  url?: string;
+  updatedAt: string;
+  fileName: string;
+}
+
+export type CustomRuleMatchType =
+  | "domain"
+  | "domain-suffix"
+  | "domain-keyword"
+  | "ip-cidr"
+  | "process-name"
+  | "raw";
+export type CustomRulePosition = "prepend" | "append";
+
+export interface CustomRuleItem {
+  id: string;
+  enabled: boolean;
+  matchType: CustomRuleMatchType;
+  value: string;
+  target: string;
+  position: CustomRulePosition;
+}
+
+export type DnsOverrideMode = "follow" | "anti-leak" | "custom";
+
+export interface DnsOverrideConfig {
+  mode: DnsOverrideMode;
+  fakeIp: boolean;
+  ipv6: boolean;
+  respectRules: boolean;
+  domesticServers: string[];
+  overseasServers: string[];
+  fakeIpFilter: string[];
+}
+
+export interface OverrideLogLine {
+  level: string;
+  source: string;
+  message: string;
+}
+
+export interface OverridePipelineRequest {
+  format: ConfigFormat;
+  rawContent: string;
+  profileName: string;
+  dnsPreset: DnsOverrideConfig;
+  items: Array<{ id: string; name: string; kind: OverrideKind; content: string }>;
+  customRules: CustomRuleItem[];
+}
+
+export interface OverridePipelineResult {
+  content: string;
+  logs: OverrideLogLine[];
+  appliedOverrides: number;
+  appliedRules: number;
+}
+
 export const CloudSyncProvider = {
   WebDav: 0,
   S3: 1,
@@ -73,6 +141,8 @@ export interface SyncedPreferences {
   autoDisconnectOnSwitch: boolean;
   useProxyForRemoteUpdates: boolean;
   subscriptionUserAgent: string;
+  customRules: CustomRuleItem[];
+  dnsOverride: DnsOverrideConfig;
 }
 
 export interface PersistedPreferencesFile extends Partial<SyncedPreferences> {
@@ -95,6 +165,7 @@ export interface ProfileItem {
   autoUpdate?: boolean;
   autoUpdateIntervalMinutes?: number;
   runtimeOverrides?: ProfileRuntimeOverrides;
+  overrideIds?: string[];
   selectedNodes?: Record<string, string>;
   createdAt: string;
   updatedAt: string;
@@ -559,4 +630,5 @@ export interface ProxyCoreAdapter {
   inspectCloudSync?(dataDir: string, input?: SaveCloudSyncInput | null): Promise<BackupPreview>;
   restoreCloudSync?(dataDir: string, input?: SaveCloudSyncInput | null): Promise<BackupRestoreReport>;
   clearCloudSync?(dataDir: string, input?: SaveCloudSyncInput | null): Promise<void>;
+  applyProfileOverrides?(request: OverridePipelineRequest): Promise<OverridePipelineResult>;
 }

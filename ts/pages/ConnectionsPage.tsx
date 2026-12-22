@@ -15,6 +15,7 @@ import { ActivityIcon, AppWindowIcon, CopyIcon, SearchIcon, TrashIcon, XIcon } f
 import { formatBytes, formatDateTime } from "../format";
 import { extractProcessName, maskAddress, maskChain, maskDomainOrIp, maskProcessPath } from "../privacy";
 import {
+  addCustomRule,
   closeAllConnectionsAction,
   closeConnectionById,
   connections,
@@ -272,6 +273,9 @@ export function ConnectionsPage() {
                   const c = selectedConn();
                   if (!c) return null;
                   const masked = privacyMode();
+                  const hostOrIp = c.metadata.host.trim() || c.metadata.destinationIP.trim();
+                  const hostMatchType = c.metadata.host.trim() ? "domain" : "ip-cidr";
+                  const procName = extractProcessName(c.metadata.processPath);
                   return (
                     <View class="flex-col">
                       {detailRow(t("connDetailHost"), maskDomainOrIp(c.metadata.host || c.metadata.destinationIP, masked))}
@@ -292,6 +296,87 @@ export function ConnectionsPage() {
                       </View>
                       {detailRow(t("connDetailTraffic"), `↑ ${formatBytes(c.upload)} / ↓ ${formatBytes(c.download)}`)}
                       {detailRow(t("connDetailStart"), formatDateTime(c.start))}
+
+                      {(hostOrIp || procName) && (
+                        <View class="flex-col gap-2 py-2.5 border-b border-black/[0.05] dark:border-white/[0.06]">
+                          <Text class="text-[11px] font-medium text-[#5C5C62] dark:text-[#8E8E93]">
+                            {t("connQuickRulesTitle")}
+                          </Text>
+                          {hostOrIp && (
+                            <View class="flex-row items-center gap-1.5 flex-wrap">
+                              <AppleButton
+                                size="sm"
+                                variant="secondary"
+                                label={t("connQuickDirectDomain")}
+                                onPress={() =>
+                                  void addCustomRule({
+                                    matchType: hostMatchType,
+                                    value: hostOrIp,
+                                    target: "DIRECT",
+                                    position: "prepend",
+                                  })
+                                }
+                              />
+                              <AppleButton
+                                size="sm"
+                                variant="secondary"
+                                label={t("connQuickProxyDomain")}
+                                onPress={() =>
+                                  void addCustomRule({
+                                    matchType: hostMatchType,
+                                    value: hostOrIp,
+                                    target: "PROXY",
+                                    position: "prepend",
+                                  })
+                                }
+                              />
+                              <AppleButton
+                                size="sm"
+                                variant="destructive"
+                                label={t("connQuickRejectDomain")}
+                                onPress={() =>
+                                  void addCustomRule({
+                                    matchType: hostMatchType,
+                                    value: hostOrIp,
+                                    target: "REJECT",
+                                    position: "prepend",
+                                  })
+                                }
+                              />
+                            </View>
+                          )}
+                          {procName && (
+                            <View class="flex-row items-center gap-1.5 flex-wrap">
+                              <AppleButton
+                                size="sm"
+                                variant="secondary"
+                                label={t("connQuickDirectProcess")}
+                                onPress={() =>
+                                  void addCustomRule({
+                                    matchType: "process-name",
+                                    value: procName,
+                                    target: "DIRECT",
+                                    position: "prepend",
+                                  })
+                                }
+                              />
+                              <AppleButton
+                                size="sm"
+                                variant="secondary"
+                                label={t("connQuickProxyProcess")}
+                                onPress={() =>
+                                  void addCustomRule({
+                                    matchType: "process-name",
+                                    value: procName,
+                                    target: "PROXY",
+                                    position: "prepend",
+                                  })
+                                }
+                              />
+                            </View>
+                          )}
+                        </View>
+                      )}
 
                       <View class="flex-row items-center gap-2 pt-3">
                         <AppleButton

@@ -245,7 +245,7 @@ pub fn create_backup_bytes(
         zip.write_all(&manifest_bytes)
             .map_err(|e| format!("Failed writing manifest.json payload: {e}"))?;
 
-        for file in ["preferences.json", "profiles.json"] {
+        for file in ["preferences.json", "profiles.json", "overrides.json"] {
             let p = data_dir.join(file);
             if p.is_file() {
                 let data = fs::read(&p).map_err(|e| format!("Failed reading '{file}': {e}"))?;
@@ -257,6 +257,7 @@ pub fn create_backup_bytes(
         }
 
         add_dir_recursive(&mut zip, opts, &data_dir.join("profiles"), "profiles")?;
+        add_dir_recursive(&mut zip, opts, &data_dir.join("overrides"), "overrides")?;
         zip.finish()
             .map_err(|e| format!("Failed finalizing backup archive: {e}"))?;
     }
@@ -392,16 +393,28 @@ pub fn restore_backup_bytes(
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
         .filter(|v| v.is_array());
 
+    let incoming_overrides_idx: Option<Value> = archive
+        .by_name("overrides.json")
+        .ok()
+        .map(|f| read_bounded(f, MAX_ENTRY_BYTES, "overrides.json"))
+        .transpose()?
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .filter(|v| v.is_array());
+
     let staging_profiles = data_dir.join("profiles.restore.tmp");
     let backup_profiles = data_dir.join("profiles.restore.prev");
     let target_profiles = data_dir.join("profiles");
-    for tmp in [&staging_profiles, &backup_profiles] {
+    let staging_overrides = data_dir.join("overrides.restore.tmp");
+    let backup_overrides = data_dir.join("overrides.restore.prev");
+    let target_overrides = data_dir.join("overrides");
+    for tmp in [&staging_profiles, &backup_profiles, &staging_overrides, &backup_overrides] {
         if tmp.exists() {
             let _ = fs::remove_dir_all(tmp);
         }
     }
 
     let mut has_profiles_payload = false;
+    let mut has_overrides_payload = false;
     for idx in 0..archive.len() {
         let entry = archive
             .by_index(idx)
@@ -413,18 +426,26 @@ pub fn restore_backup_bytes(
             .name()
             .map_err(|e| format!("Failed reading zip entry name: {e}"))?
             .into_owned();
-        if !name.starts_with("profiles/") {
+        let (prefix, staging, is_override) = if name.starts_with("profiles/") {
+            ("profiles", &staging_profiles, false)
+        } else if name.starts_with("overrides/") {
+            ("overrides", &staging_overrides, true)
+        } else {
             continue;
-        }
+        };
         let rel_full = sanitize_zip_path(&name)?;
         let rel = rel_full
-            .strip_prefix("profiles")
-            .map_err(|_| format!("Invalid profile path: {name}"))?;
+            .strip_prefix(prefix)
+            .map_err(|_| format!("Invalid archive path: {name}"))?;
         if rel.as_os_str().is_empty() {
             continue;
         }
-        has_profiles_payload = true;
-        let out_path = staging_profiles.join(rel);
+        if is_override {
+            has_overrides_payload = true;
+        } else {
+            has_profiles_payload = true;
+        }
+        let out_path = staging.join(rel);
         if let Some(parent) = out_path.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("Failed creating dir: {e}"))?;
         }
@@ -455,11 +476,37 @@ pub fn restore_backup_bytes(
         let _ = fs::remove_dir_all(&backup_profiles);
     }
 
+    if has_overrides_payload || incoming_overrides_idx.is_some() {
+        if !has_overrides_payload {
+            fs::create_dir_all(&staging_overrides)
+                .map_err(|e| format!("Failed creating empty overrides dir: {e}"))?;
+        }
+        if target_overrides.exists() {
+            fs::rename(&target_overrides, &backup_overrides).map_err(|e| {
+                let _ = fs::remove_dir_all(&staging_overrides);
+                format!("Failed backing up existing overrides dir: {e}")
+            })?;
+        }
+        if let Err(e) = fs::rename(&staging_overrides, &target_overrides) {
+            if backup_overrides.exists() {
+                let _ = fs::rename(&backup_overrides, &target_overrides);
+            }
+            let _ = fs::remove_dir_all(&staging_overrides);
+            return Err(format!("Failed replacing overrides dir: {e}"));
+        }
+        if backup_overrides.exists() {
+            let _ = fs::remove_dir_all(&backup_overrides);
+        }
+    }
+
     if let Some(prefs_val) = incoming_prefs {
         write_json_atomic(&data_dir.join("preferences.json"), &prefs_val)?;
     }
     if let Some(idx_val) = incoming_profiles_idx {
         write_json_atomic(&data_dir.join("profiles.json"), &idx_val)?;
+    }
+    if let Some(ov_idx_val) = incoming_overrides_idx {
+        write_json_atomic(&data_dir.join("overrides.json"), &ov_idx_val)?;
     }
 
     Ok(BackupRestoreReport {
@@ -478,10 +525,13 @@ mod tests {
         let src = std::env::temp_dir().join(format!("mio-backup-src-{nanos}-{}", std::process::id()));
         let dst = std::env::temp_dir().join(format!("mio-backup-dst-{nanos}-{}", std::process::id()));
         fs::create_dir_all(src.join("profiles")).unwrap();
+        fs::create_dir_all(src.join("overrides")).unwrap();
         fs::create_dir_all(src.join("local").join("bin")).unwrap();
         fs::write(src.join("preferences.json"), "{\"mixedPort\":7890}").unwrap();
         fs::write(src.join("profiles.json"), "[{\"id\":\"p1\",\"fileName\":\"p1.json\"}]").unwrap();
         fs::write(src.join("profiles/p1.json"), "{\"inbounds\":[]}").unwrap();
+        fs::write(src.join("overrides.json"), "[{\"id\":\"o1\",\"fileName\":\"o1.js\"}]").unwrap();
+        fs::write(src.join("overrides/o1.js"), "function main(c){return c;}").unwrap();
         fs::write(src.join("local/locals.json"), "{\"theme\":\"dark\"}").unwrap();
         fs::write(src.join("local/bin/sing-box.exe"), "binary").unwrap();
 
@@ -493,6 +543,8 @@ mod tests {
         assert!(z.by_name("preferences.json").is_ok());
         assert!(z.by_name("profiles.json").is_ok());
         assert!(z.by_name("profiles/p1.json").is_ok());
+        assert!(z.by_name("overrides.json").is_ok());
+        assert!(z.by_name("overrides/o1.js").is_ok());
         assert!(z.by_name("local/locals.json").is_err());
         assert!(z.by_name("local/bin/sing-box.exe").is_err());
 
@@ -510,6 +562,8 @@ mod tests {
         assert_eq!(rep.profile_count, 1);
         assert!(dst.join("profiles/p1.json").is_file());
         assert!(!dst.join("profiles/stale.json").exists());
+        assert!(dst.join("overrides/o1.js").is_file());
+        assert!(dst.join("overrides.json").is_file());
         assert_eq!(
             fs::read_to_string(dst.join("local/locals.json")).unwrap(),
             "{\"theme\":\"light\"}"

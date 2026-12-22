@@ -55,7 +55,11 @@ import type {
   ConnectivityResult,
   CopyShellFormat,
   CoreCapabilities,
+  CustomRuleItem,
+  CustomRuleMatchType,
+  CustomRulePosition,
   DataDirInfo,
+  DnsOverrideConfig,
   InboundOutboundSummary,
   KernelDownloadProgress,
   KernelInfo,
@@ -69,6 +73,12 @@ import type {
   OutboundGroup,
   OutboundMode,
   OutboundNode,
+  OverrideItem,
+  OverrideKind,
+  OverrideLogLine,
+  OverridePipelineResult,
+  OverrideScope,
+  OverrideSourceType,
   PersistedPreferencesFile,
   PlatformKey,
   PlatformPreferences,
@@ -180,6 +190,7 @@ function requireAdapter(): ProxyCoreAdapter {
 export interface AppPaths {
   root: string;
   profilesDir: string;
+  overridesDir: string;
   localDir: string;
   binDir: string;
   runtimeDir: string;
@@ -188,6 +199,7 @@ export interface AppPaths {
   localsFile: string;
   cloudSyncFile: string;
   profilesIndexFile: string;
+  overridesIndexFile: string;
 }
 
 function resolveDefaultDataRoot(): string {
@@ -228,6 +240,7 @@ export function getAppPaths(): AppPaths {
   return {
     root,
     profilesDir: path.join(root, "profiles"),
+    overridesDir: path.join(root, "overrides"),
     localDir,
     binDir: path.join(localDir, "bin"),
     runtimeDir: path.join(localDir, "runtime"),
@@ -236,6 +249,7 @@ export function getAppPaths(): AppPaths {
     localsFile: path.join(localDir, "locals.json"),
     cloudSyncFile: path.join(localDir, "cloud_sync.json"),
     profilesIndexFile: path.join(root, "profiles.json"),
+    overridesIndexFile: path.join(root, "overrides.json"),
   };
 }
 
@@ -276,6 +290,7 @@ export async function ensureAppDirs(): Promise<AppPaths> {
   try {
     await ensureDir(p.root);
     await ensureDir(p.profilesDir);
+    await ensureDir(p.overridesDir);
     await ensureDir(p.localDir);
     await ensureDir(p.binDir);
     await ensureDir(p.runtimeDir);
@@ -326,6 +341,7 @@ export const backupBusy = signal<boolean>(false);
 
 export const preferences = signal<AppPreferences>(buildDefaultPreferences(DEFAULT_BRAND));
 export const profiles = signal<ProfileItem[]>([]);
+export const overrides = signal<OverrideItem[]>([]);
 export const kernelInfo = signal<KernelInfo>({
   installed: false,
   version: "",
@@ -926,6 +942,362 @@ async function persistProfilesIndex(): Promise<void> {
   await writeTextFile(paths.profilesIndexFile, JSON.stringify(profiles(), null, 2)).catch(() => undefined);
 }
 
+async function persistOverridesIndex(): Promise<void> {
+  const paths = await ensureAppDirs();
+  await writeTextFile(paths.overridesIndexFile, JSON.stringify(overrides(), null, 2)).catch(() => undefined);
+}
+
+export async function readOverrideContent(item: OverrideItem | null): Promise<string> {
+  if (!item) return "";
+  try {
+    const paths = await ensureAppDirs();
+    const content = await readTextFile(path.join(paths.overridesDir, item.fileName));
+    return content ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function getDefaultOverrideTemplate(kind: OverrideKind): string {
+  if (kind === "script") {
+    return [
+      "// Clash Verge Rev / Mihomo Party compatible override script",
+      "function main(config, profileName) {",
+      '  console.log("Applying override for:", profileName);',
+      "  return config;",
+      "}",
+      "",
+    ].join("\n");
+  }
+  return activeBrand.configFormat === "yaml"
+    ? [
+        "# Merge override (supports prepend-rules / append-rules / deep merge)",
+        "prepend-rules: []",
+        "#  - DOMAIN-SUFFIX,example.com,DIRECT",
+        "",
+      ].join("\n")
+    : JSON.stringify({ "prepend-rules": [], "append-rules": [] }, null, 2) + "\n";
+}
+
+async function loadOverridesIndex(paths: AppPaths): Promise<void> {
+  try {
+    const raw = await readTextFile(paths.overridesIndexFile);
+    if (raw !== null) {
+      const parsed = JSON.parse(raw) as OverrideItem[];
+      overrides.set(Array.isArray(parsed) ? parsed : []);
+    } else {
+      overrides.set([]);
+    }
+  } catch {
+    overrides.set([]);
+  }
+}
+
+function collectActiveOverridesForProfile(profile: ProfileItem | null): OverrideItem[] {
+  const all = overrides();
+  if (all.length === 0) return [];
+  const boundSet = new Set(profile?.overrideIds ?? []);
+  const out: OverrideItem[] = [];
+  const seen = new Set<string>();
+  for (const item of all) {
+    if (!item.enabled || seen.has(item.id)) continue;
+    if (item.scope === "global" || boundSet.has(item.id)) {
+      seen.add(item.id);
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+async function buildEffectiveProfileContent(
+  profile: ProfileItem | null,
+  rawContent: string,
+  prefs: AppPreferences,
+  emitLogs = true,
+): Promise<OverridePipelineResult> {
+  const activeItems = collectActiveOverridesForProfile(profile);
+  const enabledRules = (prefs.customRules ?? []).filter((r) => r.enabled && r.value.trim().length > 0);
+  const needsDns = prefs.dnsOverride?.mode === "anti-leak" || prefs.dnsOverride?.mode === "custom";
+  if (!needsDns && activeItems.length === 0 && enabledRules.length === 0) {
+    return {
+      content: rawContent,
+      logs: [],
+      appliedOverrides: 0,
+      appliedRules: 0,
+    };
+  }
+  const adapter = activeAdapter;
+  if (!adapter?.applyProfileOverrides) {
+    return {
+      content: rawContent,
+      logs: [],
+      appliedOverrides: 0,
+      appliedRules: 0,
+    };
+  }
+
+  const steps = await Promise.all(
+    activeItems.map(async (item) => ({
+      id: item.id,
+      name: item.name,
+      kind: item.kind,
+      content: await readOverrideContent(item),
+    })),
+  );
+
+  const res = await adapter.applyProfileOverrides({
+    format: activeBrand.configFormat,
+    rawContent,
+    profileName: profile?.name ?? "",
+    dnsPreset: prefs.dnsOverride,
+    items: steps,
+    customRules: enabledRules,
+  });
+
+  if (emitLogs && res.logs.length > 0) {
+    for (const line of res.logs) {
+      const lvl = line.level === "error" ? "error" : line.level === "warn" ? "warn" : "info";
+      appendAppLog(lvl, `[override:${line.source}] ${line.message}`);
+    }
+  }
+  return res;
+}
+
+export async function previewRuntimeConfig(
+  profile?: ProfileItem | null,
+): Promise<{
+  content: string;
+  logs: OverrideLogLine[];
+  appliedOverrides: number;
+  appliedRules: number;
+  error?: string;
+}> {
+  const target = profile ?? selectedProfile();
+  if (!target) {
+    return {
+      content: "",
+      logs: [],
+      appliedOverrides: 0,
+      appliedRules: 0,
+      error: t("profileNone"),
+    };
+  }
+  try {
+    const raw = await readProfileContent(target);
+    const effective = await buildEffectiveProfileContent(target, raw, preferences(), false);
+    const adapter = requireAdapter();
+    const prepared = await adapter.prepareRuntimeConfig(effective.content, preferences());
+    return {
+      content: prepared.runtimeContent,
+      logs: effective.logs,
+      appliedOverrides: effective.appliedOverrides,
+      appliedRules: effective.appliedRules,
+    };
+  } catch (err) {
+    return {
+      content: "",
+      logs: [],
+      appliedOverrides: 0,
+      appliedRules: 0,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+export async function saveOverrideItem(input: {
+  id?: string;
+  name: string;
+  kind: OverrideKind;
+  sourceType: OverrideSourceType;
+  scope: OverrideScope;
+  enabled?: boolean;
+  url?: string;
+  content?: string;
+}): Promise<OverrideItem> {
+  const paths = await ensureAppDirs();
+  const now = new Date().toISOString();
+  const existing = input.id ? overrides().find((o) => o.id === input.id) : undefined;
+  const id = existing?.id ?? `ov-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const ext = input.kind === "script" ? "js" : activeBrand.configFormat === "yaml" ? "yaml" : "json";
+  const fileName = existing && existing.kind === input.kind ? existing.fileName : `${id}.${ext}`;
+  const content =
+    input.content !== undefined
+      ? input.content
+      : existing
+        ? await readOverrideContent(existing)
+        : getDefaultOverrideTemplate(input.kind);
+
+  await writeTextFile(path.join(paths.overridesDir, fileName), content);
+  if (existing && existing.fileName !== fileName) {
+    await removeFile(path.join(paths.overridesDir, existing.fileName)).catch(() => undefined);
+  }
+
+  const item: OverrideItem = {
+    id,
+    name: input.name.trim() || (input.kind === "script" ? "Script" : "Merge"),
+    kind: input.kind,
+    sourceType: input.sourceType,
+    scope: input.scope,
+    enabled: input.enabled ?? existing?.enabled ?? true,
+    url: input.sourceType === "remote" ? input.url?.trim() || undefined : undefined,
+    updatedAt: now,
+    fileName,
+  };
+
+  if (existing) {
+    overrides.update((list) => list.map((o) => (o.id === id ? item : o)));
+  } else {
+    overrides.update((list) => [...list, item]);
+  }
+  await persistOverridesIndex();
+  if (serviceStatus() === "running" && item.enabled) {
+    void applyLiveConfigReload();
+  }
+  return item;
+}
+
+export async function toggleOverrideItem(id: string, enabled: boolean): Promise<void> {
+  overrides.update((list) => list.map((o) => (o.id === id ? { ...o, enabled } : o)));
+  await persistOverridesIndex();
+  if (serviceStatus() === "running") {
+    void applyLiveConfigReload();
+  }
+}
+
+export async function moveOverrideItem(id: string, direction: "up" | "down"): Promise<void> {
+  const list = [...overrides()];
+  const idx = list.findIndex((o) => o.id === id);
+  if (idx < 0) return;
+  const swapIdx = direction === "up" ? idx - 1 : idx + 1;
+  if (swapIdx < 0 || swapIdx >= list.length) return;
+  const tmp = list[idx]!;
+  list[idx] = list[swapIdx]!;
+  list[swapIdx] = tmp;
+  overrides.set(list);
+  await persistOverridesIndex();
+  if (serviceStatus() === "running") {
+    void applyLiveConfigReload();
+  }
+}
+
+export async function deleteOverrideItem(id: string): Promise<void> {
+  const target = overrides().find((o) => o.id === id);
+  if (!target) return;
+  const paths = await ensureAppDirs();
+  await removeFile(path.join(paths.overridesDir, target.fileName)).catch(() => undefined);
+  overrides.update((list) => list.filter((o) => o.id !== id));
+  await persistOverridesIndex();
+  let profilesChanged = false;
+  profiles.update((list) =>
+    list.map((p) => {
+      if (!p.overrideIds?.includes(id)) return p;
+      profilesChanged = true;
+      return { ...p, overrideIds: p.overrideIds.filter((oid) => oid !== id) };
+    }),
+  );
+  if (profilesChanged) {
+    await persistProfilesIndex();
+  }
+  if (serviceStatus() === "running" && target.enabled) {
+    void applyLiveConfigReload();
+  }
+}
+
+export async function syncRemoteOverride(id: string): Promise<void> {
+  const target = overrides().find((o) => o.id === id);
+  if (!target || target.sourceType !== "remote" || !target.url) return;
+  const text = await fetchRemoteSubscription(target.url);
+  await saveOverrideItem({
+    ...target,
+    content: text,
+  });
+  addToast("success", t("overridesSyncedOk"), target.name);
+}
+
+export async function setProfileOverrides(profileId: string, overrideIds: string[]): Promise<void> {
+  const cleaned = Array.from(new Set(overrideIds.filter(Boolean)));
+  profiles.update((list) =>
+    list.map((p) => (p.id === profileId ? { ...p, overrideIds: cleaned } : p)),
+  );
+  await persistProfilesIndex();
+  if (serviceStatus() === "running" && selectedProfile()?.id === profileId) {
+    void applyLiveConfigReload();
+  }
+}
+
+export async function addCustomRule(
+  input: {
+    matchType: CustomRuleMatchType;
+    value: string;
+    target: string;
+    position?: CustomRulePosition;
+  },
+  options?: { notify?: boolean; reload?: boolean },
+): Promise<CustomRuleItem | null> {
+  const value = input.value.trim();
+  if (!value) return null;
+  const target = input.target.trim() || "DIRECT";
+  const position: CustomRulePosition = input.position === "append" ? "append" : "prepend";
+  const current = [...(preferences().customRules ?? [])];
+  const existingIdx = current.findIndex(
+    (r) => r.matchType === input.matchType && r.value.toLowerCase() === value.toLowerCase(),
+  );
+  let rule: CustomRuleItem;
+  if (existingIdx >= 0) {
+    rule = { ...current[existingIdx]!, target, position, enabled: true };
+    current[existingIdx] = rule;
+  } else {
+    rule = {
+      id: `cr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      enabled: true,
+      matchType: input.matchType,
+      value,
+      target,
+      position,
+    };
+    if (position === "prepend") {
+      current.unshift(rule);
+    } else {
+      current.push(rule);
+    }
+  }
+  await updatePreferences({ customRules: current });
+  if (options?.notify !== false) {
+    addToast("success", t("customRuleAddedToast"), `${input.matchType}, ${value} → ${target}`);
+  }
+  if (options?.reload !== false && serviceStatus() === "running") {
+    void applyLiveConfigReload();
+  }
+  return rule;
+}
+
+export async function toggleCustomRule(id: string, enabled: boolean): Promise<void> {
+  const next = (preferences().customRules ?? []).map((r) => (r.id === id ? { ...r, enabled } : r));
+  await updatePreferences({ customRules: next });
+  if (serviceStatus() === "running") {
+    void applyLiveConfigReload();
+  }
+}
+
+export async function deleteCustomRule(id: string): Promise<void> {
+  const next = (preferences().customRules ?? []).filter((r) => r.id !== id);
+  await updatePreferences({ customRules: next });
+  if (serviceStatus() === "running") {
+    void applyLiveConfigReload();
+  }
+}
+
+export async function updateDnsOverride(patch: Partial<DnsOverrideConfig>): Promise<void> {
+  const next: DnsOverrideConfig = {
+    ...preferences().dnsOverride,
+    ...patch,
+  };
+  await updatePreferences({ dnsOverride: next });
+  if (serviceStatus() === "running") {
+    void applyLiveConfigReload();
+  }
+}
+
 export async function readProfileContent(profile: ProfileItem | null): Promise<string> {
   const sample = activeAdapter?.sampleProfileContent() ?? "{}";
   if (!profile) return "";
@@ -1009,6 +1381,7 @@ export async function initializeApp(): Promise<void> {
   } catch {
     profiles.set([]);
   }
+  await loadOverridesIndex(paths);
 
   // Create default sample profile when empty
   const ext = activeBrand.configFormat === "yaml" ? "yaml" : "json";
@@ -1248,8 +1621,9 @@ export async function startService(): Promise<boolean> {
     }
 
     const latestProf = selectedProfile() ?? prof;
-    const content = await readProfileContent(latestProf);
-    const prepared = await adapter.prepareRuntimeConfig(content, preferences());
+    const rawContent = await readProfileContent(latestProf);
+    const effective = await buildEffectiveProfileContent(latestProf, rawContent, preferences());
+    const prepared = await adapter.prepareRuntimeConfig(effective.content, preferences());
     lastCoreLogId = 0;
     lastConnectionsRaw = null;
     activeRuntimeEndpoint = prepared;
@@ -1483,7 +1857,8 @@ async function fastRestartCore(options?: {
 
   const rawContent = await readProfileContent(prof);
   try {
-    const prepared = await adapter.prepareRuntimeConfig(rawContent, preferences());
+    const effective = await buildEffectiveProfileContent(prof, rawContent, preferences());
+    const prepared = await adapter.prepareRuntimeConfig(effective.content, preferences());
     await adapter.stopCore().catch(() => false);
     lastCoreLogId = 0;
     lastConnectionsRaw = null;
@@ -1534,7 +1909,8 @@ async function fastRestartCore(options?: {
       preferences.set(prev);
       await persistPreferences();
       try {
-        const fallbackPrepared = await adapter.prepareRuntimeConfig(rawContent, prev);
+        const fallbackEffective = await buildEffectiveProfileContent(prof, rawContent, prev, false);
+        const fallbackPrepared = await adapter.prepareRuntimeConfig(fallbackEffective.content, prev);
         await adapter.stopCore().catch(() => false);
         lastCoreLogId = 0;
         lastConnectionsRaw = null;
@@ -1647,7 +2023,8 @@ async function applyLiveConfigReload(options?: { rollbackPrefs?: AppPreferences 
     try {
       const paths = await ensureAppDirs();
       const rawContent = await readProfileContent(prof);
-      const prepared = await adapter.prepareRuntimeConfig(rawContent, preferences(), {
+      const effective = await buildEffectiveProfileContent(prof, rawContent, preferences());
+      const prepared = await adapter.prepareRuntimeConfig(effective.content, preferences(), {
         host: activeRuntimeEndpoint.apiHost,
         port: activeRuntimeEndpoint.apiPort,
         secret: activeRuntimeEndpoint.apiSecret,
@@ -3524,6 +3901,7 @@ async function reloadAfterBackupRestore(): Promise<void> {
   } catch {
     profiles.set([]);
   }
+  await loadOverridesIndex(paths);
 
   if (!selectedProfile() && profiles().length > 0) {
     preferences.update((p) => ({ ...p, selectedProfileId: profiles()[0]?.id ?? null }));
@@ -3788,14 +4166,19 @@ export async function resetAllDataAction(): Promise<void> {
   for (const p of profiles()) {
     await removeFile(path.join(paths.profilesDir, p.fileName)).catch(() => undefined);
   }
+  for (const o of overrides()) {
+    await removeFile(path.join(paths.overridesDir, o.fileName)).catch(() => undefined);
+  }
   await removeFile(paths.preferencesFile).catch(() => undefined);
   await removeFile(paths.localsFile).catch(() => undefined);
   await removeFile(paths.cloudSyncFile).catch(() => undefined);
   await removeFile(paths.profilesIndexFile).catch(() => undefined);
+  await removeFile(paths.overridesIndexFile).catch(() => undefined);
   otherPlatformPreferences = {};
   cloudSyncConfig.set(null);
   preferences.set(buildDefaultPreferences(activeBrand));
   profiles.set([]);
+  overrides.set([]);
   setColorScheme("system");
   initialized = false;
   await initializeApp();
