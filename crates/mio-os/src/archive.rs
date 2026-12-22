@@ -1634,6 +1634,7 @@ pub fn clear_kernel_cache_db(data_dir: &Path) -> Result<u32, String> {
             if lower == "cache.db"
                 || lower.starts_with("cache.db-")
                 || lower.starts_with("cache.db.")
+                || lower == "selected.bin"
             {
                 std::fs::remove_file(&path)
                     .map_err(|e| format!("Failed removing cache file '{}': {e}", path.display()))?;
@@ -1996,13 +1997,15 @@ mod tests {
         std::fs::write(dir.join("cache.db"), b"1").unwrap();
         std::fs::write(runtime_dir.join("cache.db-wal"), b"2").unwrap();
         std::fs::write(runtime_dir.join("cache.db.lock"), b"3").unwrap();
+        std::fs::write(runtime_dir.join("selected.bin"), b"4").unwrap();
         std::fs::write(runtime_dir.join("runtime.json"), b"keep").unwrap();
 
         let removed = clear_kernel_cache_db(&dir).unwrap();
-        assert_eq!(removed, 3);
+        assert_eq!(removed, 4);
         assert!(!dir.join("cache.db").exists());
         assert!(!runtime_dir.join("cache.db-wal").exists());
         assert!(!runtime_dir.join("cache.db.lock").exists());
+        assert!(!runtime_dir.join("selected.bin").exists());
         assert!(runtime_dir.join("runtime.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }

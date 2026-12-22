@@ -326,6 +326,20 @@ pub fn apply_mihomo_overrides(raw: &str, ov: &MihomoOverrides) -> Result<MihomoP
     }
     map.insert(s_key("tun"), Value::Mapping(tun_map));
 
+    // Default profile persistence cache for fast restarts & FakeIP preservation
+    let mut profile_map = map
+        .get(s_key("profile"))
+        .and_then(|v| v.as_mapping())
+        .cloned()
+        .unwrap_or_default();
+    if !profile_map.contains_key(s_key("store-selected")) {
+        profile_map.insert(s_key("store-selected"), Value::Bool(true));
+    }
+    if !profile_map.contains_key(s_key("store-fake-ip")) {
+        profile_map.insert(s_key("store-fake-ip"), Value::Bool(true));
+    }
+    map.insert(s_key("profile"), Value::Mapping(profile_map));
+
     let group_names = extract_group_names(map);
     let (inbound_count, outbound_count) = count_outbound_nodes_and_groups(map);
     let runtime_yaml =
@@ -576,5 +590,34 @@ proxy-groups:
         assert!(!bad.valid);
         assert!(bad.group_names.is_empty());
         assert!(bad.error.unwrap_or_default().contains("sing-box"));
+    }
+
+    #[test]
+    fn defaults_profile_cache_and_preserves_explicit_false() {
+        let ov = MihomoOverrides {
+            mixed_port: 7890,
+            allow_lan: false,
+            core_log_level: "info".into(),
+            outbound_mode: "rule".into(),
+            tun_enabled: false,
+            preferred_api_port: Some(19090),
+            locked_api_host: None,
+            locked_api_port: None,
+            locked_api_secret: None,
+        };
+
+        let sample_default = "mixed-port: 7890\nproxy-groups:\n  - { name: Proxy, type: select, proxies: [DIRECT] }\n";
+        let prep_default = apply_mihomo_overrides(sample_default, &ov).unwrap();
+        let doc_default: Value = yaml_serde::from_str(&prep_default.runtime_yaml).unwrap();
+        let prof_default = doc_default.as_mapping().unwrap().get(s_key("profile")).unwrap().as_mapping().unwrap();
+        assert_eq!(prof_default.get(s_key("store-selected")).and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(prof_default.get(s_key("store-fake-ip")).and_then(|v| v.as_bool()), Some(true));
+
+        let sample_explicit = "mixed-port: 7890\nprofile:\n  store-selected: false\n  store-fake-ip: false\n";
+        let prep_explicit = apply_mihomo_overrides(sample_explicit, &ov).unwrap();
+        let doc_explicit: Value = yaml_serde::from_str(&prep_explicit.runtime_yaml).unwrap();
+        let prof_explicit = doc_explicit.as_mapping().unwrap().get(s_key("profile")).unwrap().as_mapping().unwrap();
+        assert_eq!(prof_explicit.get(s_key("store-selected")).and_then(|v| v.as_bool()), Some(false));
+        assert_eq!(prof_explicit.get(s_key("store-fake-ip")).and_then(|v| v.as_bool()), Some(false));
     }
 }

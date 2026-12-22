@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 base64 = "0.22"
+easysub-codec = { git = "https://github.com/821869798/easysub", branch = "main" }
 flate2 = "1.1"
 getrandom = "0.3"
 rquickjs = { package = "quickjs-jit", version = "=0.15.1", default-features = false, features = ["std"] }

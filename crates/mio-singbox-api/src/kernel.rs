@@ -9,7 +9,10 @@ use mio_os::archive::{
     resolve_latest_github_release_asset, set_kernel_progress_phase, swap_staged_kernel,
 };
 use mio_os::process::{ConfigCheckResult, KernelInfo, cmd_no_window, find_in_path};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 const OFFICIAL_OWNER_REPO: &str = "SagerNet/sing-box";
 const REF1ND_OWNER_REPO: &str = "reF1nd/sing-box-releases";
@@ -181,6 +184,18 @@ pub fn query_binary_version(bin_path: &Path) -> Option<String> {
     if !bin_path.is_file() {
         return None;
     }
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (u64, SystemTime, String)>>> = OnceLock::new();
+    let meta_key = std::fs::metadata(bin_path)
+        .ok()
+        .and_then(|m| Some((m.len(), m.modified().ok()?)));
+    if let Some((len, mtime)) = meta_key
+        && let Ok(guard) = CACHE.get_or_init(Default::default).lock()
+        && let Some((cached_len, cached_mtime, cached_ver)) = guard.get(bin_path)
+        && *cached_len == len
+        && *cached_mtime == mtime
+    {
+        return Some(cached_ver.clone());
+    }
     let output = cmd_no_window(bin_path).arg("version").output().ok()?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -192,7 +207,13 @@ pub fn query_binary_version(bin_path: &Path) -> Option<String> {
     } else {
         stderr
     };
-    Some(parse_version_text(&combined))
+    let version = parse_version_text(&combined);
+    if let Some((len, mtime)) = meta_key
+        && let Ok(mut guard) = CACHE.get_or_init(Default::default).lock()
+    {
+        guard.insert(bin_path.to_path_buf(), (len, mtime, version.clone()));
+    }
+    Some(version)
 }
 
 fn kernel_info_from_bin(bin_path: &Path, source: &str, version: String) -> KernelInfo {

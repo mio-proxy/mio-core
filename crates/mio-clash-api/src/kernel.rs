@@ -8,9 +8,12 @@ use mio_os::archive::{
     resolve_latest_github_release_asset, set_kernel_progress_phase, swap_staged_kernel,
 };
 use mio_os::process::{ConfigCheckResult, KernelInfo, cmd_no_window, find_in_path};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ClashKernelKind {
     Concord,
     Mihomo,
@@ -180,7 +183,26 @@ pub fn query_binary_version(bin_path: &Path, kind: ClashKernelKind) -> Option<St
     if !bin_path.is_file() {
         return None;
     }
-    match kind {
+    static CACHE: OnceLock<Mutex<HashMap<(PathBuf, ClashKernelKind), (u64, SystemTime, Option<String>)>>> =
+        OnceLock::new();
+    let meta_key = std::fs::metadata(bin_path)
+        .ok()
+        .and_then(|m| Some((m.len(), m.modified().ok()?)));
+    let cache_key = (bin_path.to_path_buf(), kind);
+    if let Some((len, mtime)) = meta_key
+        && let Ok(guard) = CACHE.get_or_init(Default::default).lock()
+        && let Some((cached_len, cached_mtime, cached_ver)) = guard.get(&cache_key)
+        && *cached_len == len
+        && *cached_mtime == mtime
+    {
+        return match kind {
+            ClashKernelKind::Concord => {
+                Some(read_concord_version_marker(bin_path).unwrap_or_else(|| "installed".to_string()))
+            }
+            _ => cached_ver.clone(),
+        };
+    }
+    let result = match kind {
         ClashKernelKind::Concord => {
             // Concord's CLI has no `-v`/`--version` flag; `concord run --help` verifies the binary.
             let output = cmd_no_window(bin_path)
@@ -198,14 +220,28 @@ pub fn query_binary_version(bin_path: &Path, kind: ClashKernelKind) -> Option<St
             if !combined.to_ascii_lowercase().contains("concord") {
                 return None;
             }
-            Some(read_concord_version_marker(bin_path).unwrap_or_else(|| "installed".to_string()))
+            if let Some((len, mtime)) = meta_key
+                && let Ok(mut guard) = CACHE.get_or_init(Default::default).lock()
+            {
+                guard.insert(cache_key, (len, mtime, None));
+            }
+            return Some(
+                read_concord_version_marker(bin_path).unwrap_or_else(|| "installed".to_string()),
+            );
         }
         ClashKernelKind::Mihomo => run_version_flag(bin_path, &["-v"]),
         ClashKernelKind::ClashRs | ClashKernelKind::Meow => {
             run_version_flag(bin_path, &["--version"])
                 .or_else(|| run_version_flag(bin_path, &["-v"]))
         }
+    };
+    if let Some(ref ver) = result
+        && let Some((len, mtime)) = meta_key
+        && let Ok(mut guard) = CACHE.get_or_init(Default::default).lock()
+    {
+        guard.insert(cache_key, (len, mtime, Some(ver.clone())));
     }
+    result
 }
 
 fn sync_builtin_concord_version_marker(bin_dir: &Path, binary_filename: &str) {

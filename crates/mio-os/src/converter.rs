@@ -1,15 +1,28 @@
-//! Built-in subscription & config converter supporting:
-//! - Share URI lists / Base64 subscriptions (`vless`, `vmess`, `trojan`, `ss`, `hysteria2`, `tuic`, `anytls`, `socks5`, `http`)
-//! - Clash/Mihomo YAML <-> sing-box 1.14+ JSON bidirectional conversion
+//! Built-in subscription & config converter backed by `easysub-codec`:
+//! - Share URI lists / Base64 subscriptions (`ss`, `vmess`, `vmess1`, `vless`, `vless1`, `trojan`, `hysteria`, `hysteria2`, `tuic`, `anytls`, `snell`, `wireguard`, `ssh`, `socks5`, `http`, `tg://`, `Netch://`)
+//! - Quantumult X & Loon single-line nodes, Surge `[Proxy]` INI, V2Ray/Xray native JSON, SIP008 JSON
+//! - Clash/Mihomo YAML <-> sing-box 1.14+ JSON bidirectional conversion (`endpoints` + `http_clients` + `cache_file`)
 //! - Two rule strategies: `overwrite` (clean native template + optional region groups) and `preserve` (map groups/rules + report skipped items)
 
 use std::collections::{HashMap, HashSet};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
+use easysub_codec::{
+    export::{clash_proxy_map, singbox_proxy_map},
+    model::Proxy as CodecProxy,
+    parser::{looks_like_proxy as codec_looks_like_proxy, parse_node as codec_parse_node},
+    structured::{
+        parse_proxy as codec_parse_structured_proxy,
+        parse_qx_proxies as codec_parse_qx_proxies,
+        parse_sip008_json as codec_parse_sip008_json,
+        parse_surge_proxies as codec_parse_surge_proxies,
+        parse_v2ray_json as codec_parse_v2ray_json,
+    },
+    parser::parse_ssd as codec_parse_ssd,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as JsonValue, json};
-use url::Url;
 use yaml_serde::Value as YamlValue;
 
 use crate::overrides::{
@@ -120,6 +133,41 @@ struct NodeIr {
     clash: Map<String, JsonValue>,
     singbox: Map<String, JsonValue>,
     tag: String,
+    is_singbox_endpoint: bool,
+}
+
+fn proxy_to_node_ir(proxy: &CodecProxy, target_yaml: bool) -> Option<NodeIr> {
+    let mut clash = clash_proxy_map(proxy);
+    clash.entry("udp".to_owned()).or_insert_with(|| json!(true));
+    if target_yaml {
+        return Some(NodeIr {
+            clash,
+            singbox: Map::new(),
+            tag: proxy.name.clone(),
+            is_singbox_endpoint: false,
+        });
+    }
+    let (singbox, is_singbox_endpoint) = singbox_proxy_map(proxy)?;
+    Some(NodeIr {
+        clash,
+        singbox,
+        tag: proxy.name.clone(),
+        is_singbox_endpoint,
+    })
+}
+
+fn is_share_uri_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if codec_looks_like_proxy(trimmed) {
+        return true;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    (low.starts_with("http://") || low.starts_with("https://"))
+        && !trimmed.contains(' ')
+        && trimmed.contains('@')
 }
 
 #[derive(Debug, Clone)]
@@ -163,48 +211,6 @@ fn decode_base64_flexible(raw: &str) -> Option<String> {
     None
 }
 
-fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Ok(hi), Ok(lo)) = (
-                u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 2]).unwrap_or(""), 16),
-                u8::from_str_radix(std::str::from_utf8(&bytes[i + 2..i + 3]).unwrap_or(""), 16),
-            )
-        {
-            out.push((hi << 4) | lo);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn is_share_uri_line(line: &str) -> bool {
-    let low = line.to_ascii_lowercase();
-    [
-        "vless://",
-        "vmess://",
-        "trojan://",
-        "ss://",
-        "hysteria2://",
-        "hy2://",
-        "tuic://",
-        "anytls://",
-        "socks5://",
-        "socks://",
-        "http://",
-        "https://",
-    ]
-    .iter()
-    .any(|prefix| low.starts_with(prefix))
-}
-
 fn is_info_node(name: &str) -> bool {
     let low = name.to_ascii_lowercase();
     INFO_NODE_KEYWORDS
@@ -241,662 +247,6 @@ fn dedupe_node_tag(raw: &str, used: &mut HashMap<String, usize>) -> String {
     } else {
         format!("{base} ({})", *count)
     }
-}
-
-fn query_map(url: &Url) -> HashMap<String, String> {
-    url.query_pairs()
-        .map(|(k, v)| (k.to_ascii_lowercase(), v.into_owned()))
-        .collect()
-}
-
-fn parse_share_uri(line: &str) -> Result<NodeIr, String> {
-    let trimmed = line.trim();
-    let low = trimmed.to_ascii_lowercase();
-    if let Some(rest) = low.strip_prefix("vmess://").map(|_| &trimmed[8..]) {
-        let decoded = decode_base64_flexible(rest)
-            .ok_or_else(|| "Invalid vmess base64 payload".to_owned())?;
-        let obj: JsonValue = serde_json::from_str(&decoded)
-            .map_err(|e| format!("Invalid vmess JSON: {e}"))?;
-        let server = obj["add"].as_str().unwrap_or("").trim().to_owned();
-        let port = obj["port"]
-            .as_u64()
-            .or_else(|| obj["port"].as_str().and_then(|s| s.parse().ok()))
-            .unwrap_or(0) as u16;
-        let uuid = obj["id"].as_str().unwrap_or("").trim().to_owned();
-        if server.is_empty() || port == 0 || uuid.is_empty() {
-            return Err("vmess missing server/port/id".to_owned());
-        }
-        let aid = obj["aid"]
-            .as_u64()
-            .or_else(|| obj["aid"].as_str().and_then(|s| s.parse().ok()))
-            .unwrap_or(0);
-        let cipher = obj["scy"].as_str().unwrap_or("auto").to_owned();
-        let tag = obj["ps"].as_str().unwrap_or(&server).trim().to_owned();
-        let tls = matches!(obj["tls"].as_str().unwrap_or("").to_ascii_lowercase().as_str(), "tls" | "1" | "true");
-        let sni = obj["sni"].as_str().or_else(|| obj["host"].as_str()).unwrap_or("").trim().to_owned();
-        let net = obj["net"].as_str().unwrap_or("tcp").to_ascii_lowercase();
-        let path = obj["path"].as_str().unwrap_or("").trim().to_owned();
-        let host_hdr = obj["host"].as_str().unwrap_or("").trim().to_owned();
-
-        let mut clash = Map::new();
-        clash.insert("name".into(), json!(tag));
-        clash.insert("type".into(), json!("vmess"));
-        clash.insert("server".into(), json!(server));
-        clash.insert("port".into(), json!(port));
-        clash.insert("uuid".into(), json!(uuid));
-        clash.insert("alterId".into(), json!(aid));
-        clash.insert("cipher".into(), json!(cipher));
-        clash.insert("udp".into(), json!(true));
-        if tls {
-            clash.insert("tls".into(), json!(true));
-            if !sni.is_empty() {
-                clash.insert("servername".into(), json!(sni));
-            }
-        }
-        if net == "ws" {
-            clash.insert("network".into(), json!("ws"));
-            let mut ws = Map::new();
-            if !path.is_empty() {
-                ws.insert("path".into(), json!(path));
-            }
-            if !host_hdr.is_empty() {
-                ws.insert("headers".into(), json!({ "Host": host_hdr }));
-            }
-            clash.insert("ws-opts".into(), JsonValue::Object(ws));
-        }
-
-        let mut sb = Map::new();
-        sb.insert("type".into(), json!("vmess"));
-        sb.insert("tag".into(), json!(tag));
-        sb.insert("server".into(), json!(server));
-        sb.insert("server_port".into(), json!(port));
-        sb.insert("uuid".into(), json!(uuid));
-        sb.insert("security".into(), json!(cipher));
-        sb.insert("alter_id".into(), json!(aid));
-        if tls {
-            let mut tls_obj = Map::new();
-            tls_obj.insert("enabled".into(), json!(true));
-            if !sni.is_empty() {
-                tls_obj.insert("server_name".into(), json!(sni));
-            }
-            sb.insert("tls".into(), JsonValue::Object(tls_obj));
-        }
-        if net == "ws" {
-            let mut tr = Map::new();
-            tr.insert("type".into(), json!("ws"));
-            if !path.is_empty() {
-                tr.insert("path".into(), json!(path));
-            }
-            if !host_hdr.is_empty() {
-                tr.insert("headers".into(), json!({ "Host": host_hdr }));
-            }
-            sb.insert("transport".into(), JsonValue::Object(tr));
-        }
-        return Ok(NodeIr { clash, singbox: sb, tag });
-    }
-
-    if let Some(rest) = low.strip_prefix("ss://").map(|_| &trimmed[5..]) {
-        let (main_part, tag) = match rest.split_once('#') {
-            Some((m, f)) => (m, percent_decode(f)),
-            None => (rest, String::new()),
-        };
-        let main_no_query = main_part.split('?').next().unwrap_or(main_part);
-        let (method, password, server, port) = if let Some((userinfo, hostport)) = main_no_query.split_once('@') {
-            let decoded_ui = decode_base64_flexible(userinfo).unwrap_or_else(|| percent_decode(userinfo));
-            let (m, pw) = decoded_ui
-                .split_once(':')
-                .ok_or_else(|| "Invalid ss userinfo".to_owned())?;
-            let (h, p_str) = hostport
-                .rsplit_once(':')
-                .ok_or_else(|| "Invalid ss host:port".to_owned())?;
-            let port = p_str.parse::<u16>().map_err(|_| "Invalid ss port".to_owned())?;
-            (m.to_owned(), pw.to_owned(), h.trim_matches(['[', ']']).to_owned(), port)
-        } else {
-            let decoded = decode_base64_flexible(main_no_query)
-                .ok_or_else(|| "Invalid ss base64".to_owned())?;
-            let (userinfo, hostport) = decoded
-                .split_once('@')
-                .ok_or_else(|| "Invalid ss decoded payload".to_owned())?;
-            let (m, pw) = userinfo
-                .split_once(':')
-                .ok_or_else(|| "Invalid ss cipher:password".to_owned())?;
-            let (h, p_str) = hostport
-                .rsplit_once(':')
-                .ok_or_else(|| "Invalid ss host:port".to_owned())?;
-            let port = p_str.parse::<u16>().map_err(|_| "Invalid ss port".to_owned())?;
-            (m.to_owned(), pw.to_owned(), h.trim_matches(['[', ']']).to_owned(), port)
-        };
-        let final_tag = if tag.trim().is_empty() { format!("{server}:{port}") } else { tag.trim().to_owned() };
-        let mut clash = Map::new();
-        clash.insert("name".into(), json!(final_tag));
-        clash.insert("type".into(), json!("ss"));
-        clash.insert("server".into(), json!(server));
-        clash.insert("port".into(), json!(port));
-        clash.insert("cipher".into(), json!(method));
-        clash.insert("password".into(), json!(password));
-        clash.insert("udp".into(), json!(true));
-
-        let mut sb = Map::new();
-        sb.insert("type".into(), json!("shadowsocks"));
-        sb.insert("tag".into(), json!(final_tag));
-        sb.insert("server".into(), json!(server));
-        sb.insert("server_port".into(), json!(port));
-        sb.insert("method".into(), json!(method));
-        sb.insert("password".into(), json!(password));
-        return Ok(NodeIr { clash, singbox: sb, tag: final_tag });
-    }
-
-    let url = Url::parse(trimmed).map_err(|e| format!("Invalid URI: {e}"))?;
-    let scheme = url.scheme().to_ascii_lowercase();
-    let host = url
-        .host_str()
-        .map(|h| h.trim_matches(['[', ']']).to_owned())
-        .filter(|h| !h.is_empty())
-        .ok_or_else(|| "URI missing host".to_owned())?;
-    let port = url.port().unwrap_or(match scheme.as_str() {
-        "http" | "socks" | "socks5" => 1080,
-        _ => 443,
-    });
-    let tag = url
-        .fragment()
-        .map(percent_decode)
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| format!("{host}:{port}"));
-    let q = query_map(&url);
-    let user = percent_decode(url.username());
-    let pass = url.password().map(percent_decode).unwrap_or_default();
-
-    match scheme.as_str() {
-        "vless" => {
-            let uuid = user;
-            if uuid.is_empty() {
-                return Err("vless missing uuid".to_owned());
-            }
-            let security = q.get("security").cloned().unwrap_or_default().to_ascii_lowercase();
-            let sni = q.get("sni").cloned().unwrap_or_default();
-            let fp = q.get("fp").cloned().unwrap_or_default();
-            let flow = q.get("flow").cloned().unwrap_or_default();
-            let pbk = q.get("pbk").cloned().unwrap_or_default();
-            let sid = q.get("sid").cloned().unwrap_or_default();
-            let net = q.get("type").cloned().unwrap_or_else(|| "tcp".to_owned()).to_ascii_lowercase();
-            let path = q.get("path").cloned().unwrap_or_default();
-            let host_hdr = q.get("host").cloned().unwrap_or_default();
-
-            let mut clash = Map::new();
-            clash.insert("name".into(), json!(tag));
-            clash.insert("type".into(), json!("vless"));
-            clash.insert("server".into(), json!(host));
-            clash.insert("port".into(), json!(port));
-            clash.insert("uuid".into(), json!(uuid));
-            clash.insert("udp".into(), json!(true));
-            if !flow.is_empty() {
-                clash.insert("flow".into(), json!(flow));
-            }
-            if security == "tls" || security == "reality" {
-                clash.insert("tls".into(), json!(true));
-                if !sni.is_empty() {
-                    clash.insert("servername".into(), json!(sni));
-                }
-                if !fp.is_empty() {
-                    clash.insert("client-fingerprint".into(), json!(fp));
-                }
-                if security == "reality" {
-                    clash.insert("reality-opts".into(), json!({ "public-key": pbk, "short-id": sid }));
-                }
-            }
-            if net == "ws" {
-                clash.insert("network".into(), json!("ws"));
-                let mut ws = Map::new();
-                if !path.is_empty() {
-                    ws.insert("path".into(), json!(path));
-                }
-                if !host_hdr.is_empty() {
-                    ws.insert("headers".into(), json!({ "Host": host_hdr }));
-                }
-                clash.insert("ws-opts".into(), JsonValue::Object(ws));
-            } else if net == "grpc" {
-                clash.insert("network".into(), json!("grpc"));
-                if let Some(sn) = q.get("servicename") {
-                    clash.insert("grpc-opts".into(), json!({ "grpc-service-name": sn }));
-                }
-            }
-
-            let mut sb = Map::new();
-            sb.insert("type".into(), json!("vless"));
-            sb.insert("tag".into(), json!(tag));
-            sb.insert("server".into(), json!(host));
-            sb.insert("server_port".into(), json!(port));
-            sb.insert("uuid".into(), json!(uuid));
-            if !flow.is_empty() {
-                sb.insert("flow".into(), json!(flow));
-            }
-            if security == "tls" || security == "reality" {
-                let mut tls_obj = Map::new();
-                tls_obj.insert("enabled".into(), json!(true));
-                if !sni.is_empty() {
-                    tls_obj.insert("server_name".into(), json!(sni));
-                }
-                if !fp.is_empty() {
-                    tls_obj.insert("utls".into(), json!({ "enabled": true, "fingerprint": fp }));
-                }
-                if security == "reality" {
-                    tls_obj.insert("reality".into(), json!({ "enabled": true, "public_key": pbk, "short_id": sid }));
-                }
-                sb.insert("tls".into(), JsonValue::Object(tls_obj));
-            }
-            if net == "ws" {
-                let mut tr = Map::new();
-                tr.insert("type".into(), json!("ws"));
-                if !path.is_empty() {
-                    tr.insert("path".into(), json!(path));
-                }
-                if !host_hdr.is_empty() {
-                    tr.insert("headers".into(), json!({ "Host": host_hdr }));
-                }
-                sb.insert("transport".into(), JsonValue::Object(tr));
-            } else if net == "grpc" {
-                let mut tr = Map::new();
-                tr.insert("type".into(), json!("grpc"));
-                if let Some(sn) = q.get("servicename") {
-                    tr.insert("service_name".into(), json!(sn));
-                }
-                sb.insert("transport".into(), JsonValue::Object(tr));
-            }
-            Ok(NodeIr { clash, singbox: sb, tag })
-        }
-        "trojan" => {
-            let sni = q.get("sni").or_else(|| q.get("peer")).cloned().unwrap_or_default();
-            let insecure = matches!(q.get("allowinsecure").map(String::as_str), Some("1" | "true"));
-            let mut clash = Map::new();
-            clash.insert("name".into(), json!(tag));
-            clash.insert("type".into(), json!("trojan"));
-            clash.insert("server".into(), json!(host));
-            clash.insert("port".into(), json!(port));
-            clash.insert("password".into(), json!(user));
-            clash.insert("udp".into(), json!(true));
-            if !sni.is_empty() {
-                clash.insert("sni".into(), json!(sni));
-            }
-            if insecure {
-                clash.insert("skip-cert-verify".into(), json!(true));
-            }
-
-            let mut tls_obj = json!({ "enabled": true });
-            if let Some(tm) = tls_obj.as_object_mut() {
-                if !sni.is_empty() {
-                    tm.insert("server_name".into(), json!(sni));
-                }
-                if insecure {
-                    tm.insert("insecure".into(), json!(true));
-                }
-            }
-            let mut sb = Map::new();
-            sb.insert("type".into(), json!("trojan"));
-            sb.insert("tag".into(), json!(tag));
-            sb.insert("server".into(), json!(host));
-            sb.insert("server_port".into(), json!(port));
-            sb.insert("password".into(), json!(user));
-            sb.insert("tls".into(), tls_obj);
-            Ok(NodeIr { clash, singbox: sb, tag })
-        }
-        "hysteria2" | "hy2" => {
-            let sni = q.get("sni").cloned().unwrap_or_default();
-            let insecure = matches!(q.get("insecure").map(String::as_str), Some("1" | "true"));
-            let obfs = q.get("obfs").cloned().unwrap_or_default();
-            let obfs_pw = q.get("obfs-password").cloned().unwrap_or_default();
-            let mut clash = Map::new();
-            clash.insert("name".into(), json!(tag));
-            clash.insert("type".into(), json!("hysteria2"));
-            clash.insert("server".into(), json!(host));
-            clash.insert("port".into(), json!(port));
-            clash.insert("password".into(), json!(user));
-            if !sni.is_empty() {
-                clash.insert("sni".into(), json!(sni));
-            }
-            if insecure {
-                clash.insert("skip-cert-verify".into(), json!(true));
-            }
-            if !obfs.is_empty() {
-                clash.insert("obfs".into(), json!(obfs));
-                if !obfs_pw.is_empty() {
-                    clash.insert("obfs-password".into(), json!(obfs_pw));
-                }
-            }
-
-            let mut tls_obj = json!({ "enabled": true });
-            if let Some(tm) = tls_obj.as_object_mut() {
-                if !sni.is_empty() {
-                    tm.insert("server_name".into(), json!(sni));
-                }
-                if insecure {
-                    tm.insert("insecure".into(), json!(true));
-                }
-            }
-            let mut sb = Map::new();
-            sb.insert("type".into(), json!("hysteria2"));
-            sb.insert("tag".into(), json!(tag));
-            sb.insert("server".into(), json!(host));
-            sb.insert("server_port".into(), json!(port));
-            sb.insert("password".into(), json!(user));
-            sb.insert("tls".into(), tls_obj);
-            if !obfs.is_empty() {
-                sb.insert("obfs".into(), json!({ "type": obfs, "password": obfs_pw }));
-            }
-            Ok(NodeIr { clash, singbox: sb, tag })
-        }
-        "tuic" => {
-            let sni = q.get("sni").cloned().unwrap_or_default();
-            let cc = q.get("congestion_control").cloned().unwrap_or_else(|| "bbr".to_owned());
-            let mut clash = Map::new();
-            clash.insert("name".into(), json!(tag));
-            clash.insert("type".into(), json!("tuic"));
-            clash.insert("server".into(), json!(host));
-            clash.insert("port".into(), json!(port));
-            clash.insert("uuid".into(), json!(user));
-            clash.insert("password".into(), json!(pass));
-            clash.insert("congestion-controller".into(), json!(cc));
-            if !sni.is_empty() {
-                clash.insert("sni".into(), json!(sni));
-            }
-            let mut sb = Map::new();
-            sb.insert("type".into(), json!("tuic"));
-            sb.insert("tag".into(), json!(tag));
-            sb.insert("server".into(), json!(host));
-            sb.insert("server_port".into(), json!(port));
-            sb.insert("uuid".into(), json!(user));
-            sb.insert("password".into(), json!(pass));
-            sb.insert("congestion_control".into(), json!(cc));
-            sb.insert("tls".into(), json!({ "enabled": true, "server_name": sni }));
-            Ok(NodeIr { clash, singbox: sb, tag })
-        }
-        "anytls" => {
-            let sni = q.get("sni").cloned().unwrap_or_default();
-            let insecure = matches!(q.get("insecure").map(String::as_str), Some("1" | "true"));
-            let mut clash = Map::new();
-            clash.insert("name".into(), json!(tag));
-            clash.insert("type".into(), json!("anytls"));
-            clash.insert("server".into(), json!(host));
-            clash.insert("port".into(), json!(port));
-            clash.insert("password".into(), json!(user));
-            if !sni.is_empty() {
-                clash.insert("sni".into(), json!(sni));
-            }
-            if insecure {
-                clash.insert("skip-cert-verify".into(), json!(true));
-            }
-            let mut sb = Map::new();
-            sb.insert("type".into(), json!("anytls"));
-            sb.insert("tag".into(), json!(tag));
-            sb.insert("server".into(), json!(host));
-            sb.insert("server_port".into(), json!(port));
-            sb.insert("password".into(), json!(user));
-            sb.insert("tls".into(), json!({ "enabled": true, "server_name": sni, "insecure": insecure }));
-            Ok(NodeIr { clash, singbox: sb, tag })
-        }
-        "socks5" | "socks" => {
-            let mut clash = Map::new();
-            clash.insert("name".into(), json!(tag));
-            clash.insert("type".into(), json!("socks5"));
-            clash.insert("server".into(), json!(host));
-            clash.insert("port".into(), json!(port));
-            if !user.is_empty() {
-                clash.insert("username".into(), json!(user));
-                clash.insert("password".into(), json!(pass));
-            }
-            let mut sb = Map::new();
-            sb.insert("type".into(), json!("socks"));
-            sb.insert("tag".into(), json!(tag));
-            sb.insert("server".into(), json!(host));
-            sb.insert("server_port".into(), json!(port));
-            if !user.is_empty() {
-                sb.insert("username".into(), json!(user));
-                sb.insert("password".into(), json!(pass));
-            }
-            Ok(NodeIr { clash, singbox: sb, tag })
-        }
-        "http" | "https" => {
-            let mut clash = Map::new();
-            clash.insert("name".into(), json!(tag));
-            clash.insert("type".into(), json!("http"));
-            clash.insert("server".into(), json!(host));
-            clash.insert("port".into(), json!(port));
-            if scheme == "https" {
-                clash.insert("tls".into(), json!(true));
-            }
-            if !user.is_empty() {
-                clash.insert("username".into(), json!(user));
-                clash.insert("password".into(), json!(pass));
-            }
-            let mut sb = Map::new();
-            sb.insert("type".into(), json!("http"));
-            sb.insert("tag".into(), json!(tag));
-            sb.insert("server".into(), json!(host));
-            sb.insert("server_port".into(), json!(port));
-            if scheme == "https" {
-                sb.insert("tls".into(), json!({ "enabled": true }));
-            }
-            if !user.is_empty() {
-                sb.insert("username".into(), json!(user));
-                sb.insert("password".into(), json!(pass));
-            }
-            Ok(NodeIr { clash, singbox: sb, tag })
-        }
-        _ => Err(format!("Unsupported URI scheme: {scheme}")),
-    }
-}
-
-fn clash_node_to_singbox(obj: &Map<String, JsonValue>) -> Option<Map<String, JsonValue>> {
-    let kind = obj.get("type")?.as_str()?.to_ascii_lowercase();
-    let tag = obj.get("name")?.as_str()?.trim().to_owned();
-    let server = obj.get("server")?.as_str()?.trim().to_owned();
-    let port = obj.get("port")?.as_u64()? as u16;
-    let mut sb = Map::new();
-    sb.insert("tag".into(), json!(tag));
-    sb.insert("server".into(), json!(server));
-    sb.insert("server_port".into(), json!(port));
-    match kind.as_str() {
-        "ss" => {
-            sb.insert("type".into(), json!("shadowsocks"));
-            sb.insert("method".into(), obj.get("cipher").cloned().unwrap_or(json!("aes-128-gcm")));
-            sb.insert("password".into(), obj.get("password").cloned().unwrap_or(json!("")));
-        }
-        "vmess" => {
-            sb.insert("type".into(), json!("vmess"));
-            sb.insert("uuid".into(), obj.get("uuid").cloned().unwrap_or(json!("")));
-            sb.insert("alter_id".into(), obj.get("alterId").cloned().unwrap_or(json!(0)));
-            sb.insert("security".into(), obj.get("cipher").cloned().unwrap_or(json!("auto")));
-        }
-        "vless" => {
-            sb.insert("type".into(), json!("vless"));
-            sb.insert("uuid".into(), obj.get("uuid").cloned().unwrap_or(json!("")));
-            if let Some(flow) = obj.get("flow") {
-                sb.insert("flow".into(), flow.clone());
-            }
-        }
-        "trojan" => {
-            sb.insert("type".into(), json!("trojan"));
-            sb.insert("password".into(), obj.get("password").cloned().unwrap_or(json!("")));
-        }
-        "hysteria2" => {
-            sb.insert("type".into(), json!("hysteria2"));
-            sb.insert("password".into(), obj.get("password").cloned().unwrap_or(json!("")));
-        }
-        "tuic" => {
-            sb.insert("type".into(), json!("tuic"));
-            sb.insert("uuid".into(), obj.get("uuid").cloned().unwrap_or(json!("")));
-            sb.insert("password".into(), obj.get("password").cloned().unwrap_or(json!("")));
-        }
-        "anytls" => {
-            sb.insert("type".into(), json!("anytls"));
-            sb.insert("password".into(), obj.get("password").cloned().unwrap_or(json!("")));
-        }
-        "socks5" => {
-            sb.insert("type".into(), json!("socks"));
-            if let Some(u) = obj.get("username") {
-                sb.insert("username".into(), u.clone());
-            }
-            if let Some(p) = obj.get("password") {
-                sb.insert("password".into(), p.clone());
-            }
-        }
-        "http" => {
-            sb.insert("type".into(), json!("http"));
-            if let Some(u) = obj.get("username") {
-                sb.insert("username".into(), u.clone());
-            }
-            if let Some(p) = obj.get("password") {
-                sb.insert("password".into(), p.clone());
-            }
-        }
-        _ => return None,
-    }
-    if obj.get("tls").and_then(JsonValue::as_bool) == Some(true)
-        || matches!(kind.as_str(), "trojan" | "hysteria2" | "tuic" | "anytls")
-    {
-        let mut tls = Map::new();
-        tls.insert("enabled".into(), json!(true));
-        if let Some(sn) = obj.get("servername").or_else(|| obj.get("sni")) {
-            tls.insert("server_name".into(), sn.clone());
-        }
-        if obj.get("skip-cert-verify").and_then(JsonValue::as_bool) == Some(true) {
-            tls.insert("insecure".into(), json!(true));
-        }
-        if let Some(fp) = obj.get("client-fingerprint") {
-            tls.insert("utls".into(), json!({ "enabled": true, "fingerprint": fp }));
-        }
-        if let Some(ro) = obj.get("reality-opts").and_then(JsonValue::as_object) {
-            tls.insert(
-                "reality".into(),
-                json!({
-                    "enabled": true,
-                    "public_key": ro.get("public-key").cloned().unwrap_or(json!("")),
-                    "short_id": ro.get("short-id").cloned().unwrap_or(json!("")),
-                }),
-            );
-        }
-        sb.insert("tls".into(), JsonValue::Object(tls));
-    }
-    if obj.get("network").and_then(JsonValue::as_str) == Some("ws") {
-        let mut tr = Map::new();
-        tr.insert("type".into(), json!("ws"));
-        if let Some(ws) = obj.get("ws-opts").and_then(JsonValue::as_object) {
-            if let Some(p) = ws.get("path") {
-                tr.insert("path".into(), p.clone());
-            }
-            if let Some(h) = ws.get("headers") {
-                tr.insert("headers".into(), h.clone());
-            }
-        }
-        sb.insert("transport".into(), JsonValue::Object(tr));
-    }
-    Some(sb)
-}
-
-fn singbox_node_to_clash(obj: &Map<String, JsonValue>) -> Option<Map<String, JsonValue>> {
-    let kind = obj.get("type")?.as_str()?.to_ascii_lowercase();
-    let tag = obj.get("tag")?.as_str()?.trim().to_owned();
-    let server = obj.get("server")?.as_str()?.trim().to_owned();
-    let port = obj.get("server_port")?.as_u64()? as u16;
-    let mut clash = Map::new();
-    clash.insert("name".into(), json!(tag));
-    clash.insert("server".into(), json!(server));
-    clash.insert("port".into(), json!(port));
-    clash.insert("udp".into(), json!(true));
-    match kind.as_str() {
-        "shadowsocks" => {
-            clash.insert("type".into(), json!("ss"));
-            clash.insert("cipher".into(), obj.get("method").cloned().unwrap_or(json!("aes-128-gcm")));
-            clash.insert("password".into(), obj.get("password").cloned().unwrap_or(json!("")));
-        }
-        "vmess" => {
-            clash.insert("type".into(), json!("vmess"));
-            clash.insert("uuid".into(), obj.get("uuid").cloned().unwrap_or(json!("")));
-            clash.insert("alterId".into(), obj.get("alter_id").cloned().unwrap_or(json!(0)));
-            clash.insert("cipher".into(), obj.get("security").cloned().unwrap_or(json!("auto")));
-        }
-        "vless" => {
-            clash.insert("type".into(), json!("vless"));
-            clash.insert("uuid".into(), obj.get("uuid").cloned().unwrap_or(json!("")));
-            if let Some(flow) = obj.get("flow") {
-                clash.insert("flow".into(), flow.clone());
-            }
-        }
-        "trojan" => {
-            clash.insert("type".into(), json!("trojan"));
-            clash.insert("password".into(), obj.get("password").cloned().unwrap_or(json!("")));
-        }
-        "hysteria2" => {
-            clash.insert("type".into(), json!("hysteria2"));
-            clash.insert("password".into(), obj.get("password").cloned().unwrap_or(json!("")));
-        }
-        "tuic" => {
-            clash.insert("type".into(), json!("tuic"));
-            clash.insert("uuid".into(), obj.get("uuid").cloned().unwrap_or(json!("")));
-            clash.insert("password".into(), obj.get("password").cloned().unwrap_or(json!("")));
-        }
-        "anytls" => {
-            clash.insert("type".into(), json!("anytls"));
-            clash.insert("password".into(), obj.get("password").cloned().unwrap_or(json!("")));
-        }
-        "socks" => {
-            clash.insert("type".into(), json!("socks5"));
-            if let Some(u) = obj.get("username") {
-                clash.insert("username".into(), u.clone());
-            }
-            if let Some(p) = obj.get("password") {
-                clash.insert("password".into(), p.clone());
-            }
-        }
-        "http" => {
-            clash.insert("type".into(), json!("http"));
-            if let Some(u) = obj.get("username") {
-                clash.insert("username".into(), u.clone());
-            }
-            if let Some(p) = obj.get("password") {
-                clash.insert("password".into(), p.clone());
-            }
-        }
-        _ => return None,
-    }
-    if let Some(tls) = obj.get("tls").and_then(JsonValue::as_object)
-        && tls.get("enabled").and_then(JsonValue::as_bool) == Some(true)
-    {
-        clash.insert("tls".into(), json!(true));
-        if let Some(sn) = tls.get("server_name") {
-            clash.insert("servername".into(), sn.clone());
-        }
-        if tls.get("insecure").and_then(JsonValue::as_bool) == Some(true) {
-            clash.insert("skip-cert-verify".into(), json!(true));
-        }
-        if let Some(fp) = tls.get("utls").and_then(|u| u.get("fingerprint")) {
-            clash.insert("client-fingerprint".into(), fp.clone());
-        }
-        if let Some(re) = tls.get("reality").and_then(JsonValue::as_object)
-            && re.get("enabled").and_then(JsonValue::as_bool) == Some(true)
-        {
-            clash.insert(
-                "reality-opts".into(),
-                json!({
-                    "public-key": re.get("public_key").cloned().unwrap_or(json!("")),
-                    "short-id": re.get("short_id").cloned().unwrap_or(json!("")),
-                }),
-            );
-        }
-    }
-    if let Some(tr) = obj.get("transport").and_then(JsonValue::as_object)
-        && tr.get("type").and_then(JsonValue::as_str) == Some("ws")
-    {
-        clash.insert("network".into(), json!("ws"));
-        let mut ws = Map::new();
-        if let Some(p) = tr.get("path") {
-            ws.insert("path".into(), p.clone());
-        }
-        if let Some(h) = tr.get("headers") {
-            ws.insert("headers".into(), h.clone());
-        }
-        clash.insert("ws-opts".into(), JsonValue::Object(ws));
-    }
-    Some(clash)
 }
 
 fn parse_clash_rules(arr: &[JsonValue], skipped: &mut Vec<String>) -> Vec<RuleIr> {
@@ -1120,6 +470,13 @@ fn emit_clash_yaml(
     root.insert("mode".into(), json!("rule"));
     root.insert("log-level".into(), json!("info"));
     root.insert("unified-delay".into(), json!(true));
+    root.insert(
+        "profile".into(),
+        json!({
+            "store-selected": true,
+            "store-fake-ip": true
+        }),
+    );
     root.insert(
         "proxies".into(),
         JsonValue::Array(nodes.iter().map(|n| JsonValue::Object(n.clash.clone())).collect()),
@@ -1521,9 +878,14 @@ fn emit_singbox_json(
         outbounds.push(JsonValue::Object(obj));
     }
 
+    let mut endpoints: Vec<JsonValue> = Vec::new();
     for n in nodes {
         emitted_outbounds.insert(n.tag.clone());
-        outbounds.push(JsonValue::Object(n.singbox.clone()));
+        if n.is_singbox_endpoint {
+            endpoints.push(JsonValue::Object(n.singbox.clone()));
+        } else {
+            outbounds.push(JsonValue::Object(n.singbox.clone()));
+        }
     }
     outbounds.push(json!({ "type": "direct", "tag": "direct" }));
 
@@ -1592,7 +954,7 @@ fn emit_singbox_json(
                     "type": "remote",
                     "format": fmt,
                     "url": final_url,
-                    "download_detour": primary_selector
+                    "http_client": "ruleset-http"
                 }));
                 let raw_target = rs.target.trim();
                 if raw_target.eq_ignore_ascii_case("REJECT") || raw_target.eq_ignore_ascii_case("block") {
@@ -1694,18 +1056,21 @@ fn emit_singbox_json(
         }
     }
 
+    let has_remote_rule_sets = !sb_rule_sets.is_empty();
     let mut route_obj = Map::new();
     route_obj.insert("default_domain_resolver".into(), json!("dns-local"));
     route_obj.insert("auto_detect_interface".into(), json!(true));
-    if !sb_rule_sets.is_empty() {
+    if has_remote_rule_sets {
         route_obj.insert("rule_set".into(), JsonValue::Array(sb_rule_sets));
     }
     route_obj.insert("rules".into(), JsonValue::Array(sb_rules.clone()));
     route_obj.insert("final".into(), json!(final_tag));
 
-    let doc = json!({
-        "log": { "level": "info", "timestamp": true },
-        "dns": {
+    let mut doc_map = Map::new();
+    doc_map.insert("log".into(), json!({ "level": "info", "timestamp": true }));
+    doc_map.insert(
+        "dns".into(),
+        json!({
             "servers": [
                 { "type": "udp", "tag": "dns-bootstrap", "server": "223.5.5.5" },
                 { "type": "https", "tag": "dns-local", "server": "dns.alidns.com", "domain_resolver": "dns-bootstrap" },
@@ -1713,13 +1078,37 @@ fn emit_singbox_json(
             ],
             "final": "dns-remote",
             "strategy": "ipv4_only"
-        },
-        "inbounds": [
+        }),
+    );
+    if has_remote_rule_sets {
+        doc_map.insert(
+            "http_clients".into(),
+            json!([{ "tag": "ruleset-http", "detour": primary_selector }]),
+        );
+    }
+    doc_map.insert(
+        "inbounds".into(),
+        json!([
             { "type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 7890 }
-        ],
-        "outbounds": outbounds,
-        "route": JsonValue::Object(route_obj)
-    });
+        ]),
+    );
+    if !endpoints.is_empty() {
+        doc_map.insert("endpoints".into(), JsonValue::Array(endpoints));
+    }
+    doc_map.insert("outbounds".into(), JsonValue::Array(outbounds));
+    doc_map.insert("route".into(), JsonValue::Object(route_obj));
+    doc_map.insert(
+        "experimental".into(),
+        json!({
+            "cache_file": {
+                "enabled": true,
+                "path": "cache.db",
+                "store_fakeip": true,
+                "store_dns": true
+            }
+        }),
+    );
+    let doc = JsonValue::Object(doc_map);
 
     let text = serde_json::to_string_pretty(&doc)
         .map_err(|e| format!("Failed serializing converted sing-box JSON: {e}"))?;
@@ -1743,78 +1132,231 @@ pub fn convert_subscription_config(req: &ConvertConfigRequest) -> Result<Convert
     let mut used_tags: HashMap<String, usize> = HashMap::new();
     let detected_format: String;
 
-    // 1. Detect JSON sing-box
-    if raw.starts_with('{')
-        && let Ok(JsonValue::Object(root)) = serde_json::from_str::<JsonValue>(raw)
-        && let Some(outbounds) = root.get("outbounds").and_then(JsonValue::as_array)
+    // 1. Detect JSON (V2Ray/Xray native JSON, SIP008 Shadowsocks JSON, or sing-box JSON)
+    let parsed_json_root = if raw.starts_with('{') {
+        serde_json::from_str::<JsonValue>(raw)
+            .ok()
+            .and_then(|v| match v {
+                JsonValue::Object(map) => Some(map),
+                _ => None,
+            })
+    } else {
+        None
+    };
+
+    if let Some(root) = parsed_json_root
+        && (root.contains_key("outbounds")
+            || root.contains_key("endpoints")
+            || root.contains_key("servers"))
     {
-        detected_format = "singbox-json".to_owned();
-        if !target_yaml && !overwrite_mode && !req.filter_info_nodes && !req.auto_region_groups {
-            let node_count = outbounds.len();
-            return Ok(ConvertConfigResult {
-                detected_format,
-                content: serde_json::to_string_pretty(&JsonValue::Object(root))
-                    .map_err(|e| e.to_string())?,
-                node_count,
-                group_count: 0,
-                rule_count: 0,
-                skipped_nodes,
-                skipped_rules,
-            });
-        }
-        for ob in outbounds {
-            let Some(obj) = ob.as_object() else { continue };
-            let kind = obj.get("type").and_then(JsonValue::as_str).unwrap_or("").to_ascii_lowercase();
-            let tag = obj.get("tag").and_then(JsonValue::as_str).unwrap_or("").trim().to_owned();
-            if matches!(kind.as_str(), "direct" | "block" | "dns") {
-                continue;
-            }
-            if matches!(kind.as_str(), "selector" | "urltest") {
-                let members = str_vec(obj, "outbounds");
-                if !tag.is_empty() && !members.is_empty() {
-                    parsed_groups.push(GroupIr {
-                        name: tag,
-                        kind: if kind == "urltest" { "url-test" } else { "select" }.to_owned(),
-                        members,
-                        url: obj.get("url").and_then(JsonValue::as_str).map(str::to_owned),
-                        interval: None,
-                    });
+        if let Some(v2_proxies) = codec_parse_v2ray_json(&root, 0) {
+            detected_format = "v2ray-json".to_owned();
+            for p in v2_proxies {
+                if req.filter_info_nodes && is_info_node(&p.name) {
+                    skipped_nodes.push(p.name);
+                    continue;
                 }
-                continue;
+                if let Some(mut node) = proxy_to_node_ir(&p, target_yaml) {
+                    let final_tag = dedupe_node_tag(&node.tag, &mut used_tags);
+                    node.clash.insert("name".into(), json!(final_tag));
+                    if !target_yaml {
+                        node.singbox.insert("tag".into(), json!(final_tag));
+                    }
+                    node.tag = final_tag;
+                    nodes.push(node);
+                } else {
+                    skipped_nodes.push(format!("{} ({})", p.name, p.kind.label()));
+                }
             }
-            if req.filter_info_nodes && is_info_node(&tag) {
-                skipped_nodes.push(tag);
-                continue;
+        } else if let Some(sip_proxies) = codec_parse_sip008_json(&root, 0) {
+            detected_format = "sip008-json".to_owned();
+            for p in sip_proxies {
+                if req.filter_info_nodes && is_info_node(&p.name) {
+                    skipped_nodes.push(p.name);
+                    continue;
+                }
+                if let Some(mut node) = proxy_to_node_ir(&p, target_yaml) {
+                    let final_tag = dedupe_node_tag(&node.tag, &mut used_tags);
+                    node.clash.insert("name".into(), json!(final_tag));
+                    if !target_yaml {
+                        node.singbox.insert("tag".into(), json!(final_tag));
+                    }
+                    node.tag = final_tag;
+                    nodes.push(node);
+                }
             }
-            if !target_yaml {
-                if !tag.is_empty() && !kind.is_empty() {
-                    let final_tag = dedupe_node_tag(&tag, &mut used_tags);
+        } else if root.get("outbounds").is_some_and(JsonValue::is_array)
+            || root.get("endpoints").is_some_and(JsonValue::is_array)
+        {
+            detected_format = "singbox-json".to_owned();
+            let outbounds = root
+                .get("outbounds")
+                .and_then(JsonValue::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let endpoints = root
+                .get("endpoints")
+                .and_then(JsonValue::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if !target_yaml && !overwrite_mode && !req.filter_info_nodes && !req.auto_region_groups {
+                let node_count = outbounds.len() + endpoints.len();
+                return Ok(ConvertConfigResult {
+                    detected_format,
+                    content: serde_json::to_string_pretty(&JsonValue::Object(root))
+                        .map_err(|e| e.to_string())?,
+                    node_count,
+                    group_count: 0,
+                    rule_count: 0,
+                    skipped_nodes,
+                    skipped_rules,
+                });
+            }
+            for ob in &outbounds {
+                let Some(obj) = ob.as_object() else { continue };
+                let kind = obj.get("type").and_then(JsonValue::as_str).unwrap_or("").to_ascii_lowercase();
+                let tag = obj.get("tag").and_then(JsonValue::as_str).unwrap_or("").trim().to_owned();
+                if matches!(kind.as_str(), "direct" | "block" | "dns") {
+                    continue;
+                }
+                if matches!(kind.as_str(), "selector" | "urltest") {
+                    let members = str_vec(obj, "outbounds");
+                    if !tag.is_empty() && !members.is_empty() {
+                        parsed_groups.push(GroupIr {
+                            name: tag,
+                            kind: if kind == "urltest" { "url-test" } else { "select" }.to_owned(),
+                            members,
+                            url: obj.get("url").and_then(JsonValue::as_str).map(str::to_owned),
+                            interval: None,
+                        });
+                    }
+                    continue;
+                }
+                if req.filter_info_nodes && is_info_node(&tag) {
+                    skipped_nodes.push(tag);
+                    continue;
+                }
+                if !target_yaml {
+                    if !tag.is_empty() && !kind.is_empty() {
+                        let final_tag = dedupe_node_tag(&tag, &mut used_tags);
+                        let mut sb = obj.clone();
+                        sb.insert("tag".into(), json!(final_tag));
+                        nodes.push(NodeIr {
+                            clash: Map::new(),
+                            singbox: sb,
+                            tag: final_tag,
+                            is_singbox_endpoint: false,
+                        });
+                    }
+                } else if let Some(proxy) = codec_parse_structured_proxy(obj, 0) {
+                    let mut clash = clash_proxy_map(&proxy);
+                    clash.entry("udp".to_owned()).or_insert_with(|| json!(true));
+                    let final_tag = dedupe_node_tag(&proxy.name, &mut used_tags);
+                    clash.insert("name".into(), json!(final_tag));
                     let mut sb = obj.clone();
                     sb.insert("tag".into(), json!(final_tag));
-                    nodes.push(NodeIr { clash: Map::new(), singbox: sb, tag: final_tag });
+                    nodes.push(NodeIr {
+                        clash,
+                        singbox: sb,
+                        tag: final_tag,
+                        is_singbox_endpoint: false,
+                    });
+                } else if !tag.is_empty() {
+                    skipped_nodes.push(format!("{tag} ({kind})"));
                 }
-            } else if let Some(mut clash) = singbox_node_to_clash(obj) {
-                let final_tag = dedupe_node_tag(&tag, &mut used_tags);
-                clash.insert("name".into(), json!(final_tag));
-                let mut sb = obj.clone();
-                sb.insert("tag".into(), json!(final_tag));
-                nodes.push(NodeIr { clash, singbox: sb, tag: final_tag });
-            } else if !tag.is_empty() {
-                skipped_nodes.push(format!("{tag} ({kind})"));
+            }
+            for ep in &endpoints {
+                let Some(obj) = ep.as_object() else { continue };
+                let kind = obj.get("type").and_then(JsonValue::as_str).unwrap_or("").to_ascii_lowercase();
+                let tag = obj.get("tag").and_then(JsonValue::as_str).unwrap_or("").trim().to_owned();
+                if req.filter_info_nodes && is_info_node(&tag) {
+                    skipped_nodes.push(tag);
+                    continue;
+                }
+                if !target_yaml {
+                    if !tag.is_empty() && !kind.is_empty() {
+                        let final_tag = dedupe_node_tag(&tag, &mut used_tags);
+                        let mut sb = obj.clone();
+                        sb.insert("tag".into(), json!(final_tag));
+                        nodes.push(NodeIr {
+                            clash: Map::new(),
+                            singbox: sb,
+                            tag: final_tag,
+                            is_singbox_endpoint: true,
+                        });
+                    }
+                } else if let Some(proxy) = codec_parse_structured_proxy(obj, 0) {
+                    let mut clash = clash_proxy_map(&proxy);
+                    clash.entry("udp".to_owned()).or_insert_with(|| json!(true));
+                    let final_tag = dedupe_node_tag(&proxy.name, &mut used_tags);
+                    clash.insert("name".into(), json!(final_tag));
+                    let mut sb = obj.clone();
+                    sb.insert("tag".into(), json!(final_tag));
+                    nodes.push(NodeIr {
+                        clash,
+                        singbox: sb,
+                        tag: final_tag,
+                        is_singbox_endpoint: true,
+                    });
+                } else if !tag.is_empty() {
+                    skipped_nodes.push(format!("{tag} ({kind})"));
+                }
+            }
+            if !overwrite_mode
+                && let Some(route) = root.get("route").and_then(JsonValue::as_object)
+            {
+                let arr = route.get("rules").and_then(JsonValue::as_array).cloned().unwrap_or_default();
+                let route_final = route.get("final").and_then(JsonValue::as_str);
+                parsed_rules = parse_singbox_rules(&arr, route_final, &mut skipped_rules);
+            }
+        } else {
+            return Err("Unrecognized JSON subscription format (expected sing-box JSON, V2Ray/Xray JSON, or SIP008)".to_owned());
+        }
+    } else if raw.lines().any(|l| l.trim().eq_ignore_ascii_case("[server_local]")) {
+        // 2a. Detect Quantumult X `[server_local]` profile
+        detected_format = "quanx".to_owned();
+        for p in codec_parse_qx_proxies(raw, 0) {
+            if req.filter_info_nodes && is_info_node(&p.name) {
+                skipped_nodes.push(p.name);
+                continue;
+            }
+            if let Some(mut node) = proxy_to_node_ir(&p, target_yaml) {
+                let final_tag = dedupe_node_tag(&node.tag, &mut used_tags);
+                node.clash.insert("name".into(), json!(final_tag));
+                if !target_yaml {
+                    node.singbox.insert("tag".into(), json!(final_tag));
+                }
+                node.tag = final_tag;
+                nodes.push(node);
+            } else {
+                skipped_nodes.push(format!("{} ({})", p.name, p.kind.label()));
             }
         }
-        if !overwrite_mode
-            && let Some(route) = root.get("route").and_then(JsonValue::as_object)
-        {
-            let arr = route.get("rules").and_then(JsonValue::as_array).cloned().unwrap_or_default();
-            let route_final = route.get("final").and_then(JsonValue::as_str);
-            parsed_rules = parse_singbox_rules(&arr, route_final, &mut skipped_rules);
+    } else if raw.lines().any(|l| l.trim().eq_ignore_ascii_case("[proxy]")) {
+        // 2b. Detect Surge / Surfboard / Loon `[Proxy]` profile
+        detected_format = "surge".to_owned();
+        for p in codec_parse_surge_proxies(raw, 0) {
+            if req.filter_info_nodes && is_info_node(&p.name) {
+                skipped_nodes.push(p.name);
+                continue;
+            }
+            if let Some(mut node) = proxy_to_node_ir(&p, target_yaml) {
+                let final_tag = dedupe_node_tag(&node.tag, &mut used_tags);
+                node.clash.insert("name".into(), json!(final_tag));
+                if !target_yaml {
+                    node.singbox.insert("tag".into(), json!(final_tag));
+                }
+                node.tag = final_tag;
+                nodes.push(node);
+            } else {
+                skipped_nodes.push(format!("{} ({})", p.name, p.kind.label()));
+            }
         }
     } else if let Ok(yv) = yaml_serde::from_str::<YamlValue>(raw)
         && let JsonValue::Object(root) = yaml_value_to_json(yv)
         && (root.contains_key("proxies") || root.contains_key("proxy-groups"))
     {
-        // 2. Detect Clash/Mihomo YAML
+        // 3. Detect Clash/Mihomo YAML
         detected_format = "clash-yaml".to_owned();
         if target_yaml && !overwrite_mode && !req.filter_info_nodes && !req.auto_region_groups {
             return Ok(ConvertConfigResult {
@@ -1840,14 +1382,26 @@ pub fn convert_subscription_config(req: &ConvertConfigRequest) -> Result<Convert
                         let final_tag = dedupe_node_tag(&name, &mut used_tags);
                         let mut clash = obj.clone();
                         clash.insert("name".into(), json!(final_tag));
-                        nodes.push(NodeIr { clash, singbox: Map::new(), tag: final_tag });
+                        nodes.push(NodeIr {
+                            clash,
+                            singbox: Map::new(),
+                            tag: final_tag,
+                            is_singbox_endpoint: false,
+                        });
                     }
-                } else if let Some(mut sb) = clash_node_to_singbox(obj) {
+                } else if let Some(parsed) = codec_parse_structured_proxy(obj, 0)
+                    && let Some((mut sb, is_ep)) = singbox_proxy_map(&parsed)
+                {
                     let final_tag = dedupe_node_tag(&name, &mut used_tags);
                     let mut clash = obj.clone();
                     clash.insert("name".into(), json!(final_tag));
                     sb.insert("tag".into(), json!(final_tag));
-                    nodes.push(NodeIr { clash, singbox: sb, tag: final_tag });
+                    nodes.push(NodeIr {
+                        clash,
+                        singbox: sb,
+                        tag: final_tag,
+                        is_singbox_endpoint: is_ep,
+                    });
                 } else if !name.is_empty() {
                     let kind = obj.get("type").and_then(JsonValue::as_str).unwrap_or("unknown");
                     skipped_nodes.push(format!("{name} ({kind})"));
@@ -1916,33 +1470,113 @@ pub fn convert_subscription_config(req: &ConvertConfigRequest) -> Result<Convert
                 parsed_rules = parse_clash_rules(rules, &mut skipped_rules);
             }
         }
+    } else if raw.trim_start().starts_with("- ")
+        && let Ok(yv) = yaml_serde::from_str::<YamlValue>(raw)
+        && let JsonValue::Array(items) = yaml_value_to_json(yv)
+    {
+        // 3b. Detect bare Clash/Mihomo YAML proxy list (`- name: ...`)
+        detected_format = "clash-yaml-list".to_owned();
+        for item in &items {
+            let Some(obj) = item.as_object() else { continue };
+            let name = obj.get("name").and_then(JsonValue::as_str).unwrap_or("").trim().to_owned();
+            if req.filter_info_nodes && is_info_node(&name) {
+                skipped_nodes.push(name);
+                continue;
+            }
+            if target_yaml {
+                if !name.is_empty() {
+                    let final_tag = dedupe_node_tag(&name, &mut used_tags);
+                    let mut clash = obj.clone();
+                    clash.insert("name".into(), json!(final_tag));
+                    nodes.push(NodeIr {
+                        clash,
+                        singbox: Map::new(),
+                        tag: final_tag,
+                        is_singbox_endpoint: false,
+                    });
+                }
+            } else if let Some(parsed) = codec_parse_structured_proxy(obj, 0)
+                && let Some((mut sb, is_ep)) = singbox_proxy_map(&parsed)
+            {
+                let final_tag = dedupe_node_tag(&parsed.name, &mut used_tags);
+                let mut clash = obj.clone();
+                clash.insert("name".into(), json!(final_tag));
+                sb.insert("tag".into(), json!(final_tag));
+                nodes.push(NodeIr {
+                    clash,
+                    singbox: sb,
+                    tag: final_tag,
+                    is_singbox_endpoint: is_ep,
+                });
+            } else if !name.is_empty() {
+                let kind = obj.get("type").and_then(JsonValue::as_str).unwrap_or("unknown");
+                skipped_nodes.push(format!("{name} ({kind})"));
+            }
+        }
+        if nodes.is_empty() {
+            return Err("Bare YAML list contains no valid proxy entries".to_owned());
+        }
     } else {
-        // 3. Share URI list (plain or Base64)
+        // 4. Share URI / SSD / QX / Loon / Netch list (plain or Base64)
         let decoded = if raw.lines().any(|l| is_share_uri_line(l.trim())) {
             raw.to_owned()
         } else {
-            decode_base64_flexible(raw)
-                .ok_or_else(|| "Unrecognized subscription format (expected YAML, sing-box JSON, URI list, or Base64)".to_owned())?
+            decode_base64_flexible(raw).ok_or_else(|| {
+                "Unrecognized subscription format (expected Clash YAML, sing-box JSON, V2Ray/Xray JSON, Surge, Quantumult X, Loon, SIP008, SSD, URI list, or Base64)".to_owned()
+            })?
         };
-        detected_format = "uri-list".to_owned();
+        detected_format = if decoded.lines().any(|l| l.trim().starts_with("ssd://")) {
+            "ssd".to_owned()
+        } else {
+            "uri-list".to_owned()
+        };
         for line in decoded.lines() {
             let l = line.trim();
             if l.is_empty() || !is_share_uri_line(l) {
                 continue;
             }
-            match parse_share_uri(l) {
-                Ok(mut node) => {
-                    if req.filter_info_nodes && is_info_node(&node.tag) {
-                        skipped_nodes.push(node.tag);
+            if l.starts_with("ssd://") {
+                match codec_parse_ssd(l, 0) {
+                    Ok(ssd_nodes) => {
+                        for p in ssd_nodes {
+                            if req.filter_info_nodes && is_info_node(&p.name) {
+                                skipped_nodes.push(p.name);
+                                continue;
+                            }
+                            if let Some(mut node) = proxy_to_node_ir(&p, target_yaml) {
+                                let final_tag = dedupe_node_tag(&node.tag, &mut used_tags);
+                                node.clash.insert("name".into(), json!(final_tag));
+                                if !target_yaml {
+                                    node.singbox.insert("tag".into(), json!(final_tag));
+                                }
+                                node.tag = final_tag;
+                                nodes.push(node);
+                            }
+                        }
+                    }
+                    Err(err) => skipped_nodes.push(err.to_string()),
+                }
+                continue;
+            }
+            match codec_parse_node(l, 0) {
+                Ok(p) => {
+                    if req.filter_info_nodes && is_info_node(&p.name) {
+                        skipped_nodes.push(p.name);
                         continue;
                     }
-                    let final_tag = dedupe_node_tag(&node.tag, &mut used_tags);
-                    node.clash.insert("name".into(), json!(final_tag));
-                    node.singbox.insert("tag".into(), json!(final_tag));
-                    node.tag = final_tag;
-                    nodes.push(node);
+                    if let Some(mut node) = proxy_to_node_ir(&p, target_yaml) {
+                        let final_tag = dedupe_node_tag(&node.tag, &mut used_tags);
+                        node.clash.insert("name".into(), json!(final_tag));
+                        if !target_yaml {
+                            node.singbox.insert("tag".into(), json!(final_tag));
+                        }
+                        node.tag = final_tag;
+                        nodes.push(node);
+                    } else {
+                        skipped_nodes.push(format!("{} ({})", p.name, p.kind.label()));
+                    }
                 }
-                Err(err) => skipped_nodes.push(err),
+                Err(err) => skipped_nodes.push(err.to_string()),
             }
         }
     }
@@ -2400,6 +2034,9 @@ proxies:
         })
         .unwrap();
         assert!(yres.content.contains("rule-providers:"));
+        let ydoc: JsonValue = yaml_serde::from_str(&yres.content).unwrap();
+        assert_eq!(ydoc["profile"]["store-selected"], true);
+        assert_eq!(ydoc["profile"]["store-fake-ip"], true);
         assert!(yres.content.contains("https://gh-proxy.com/https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/BanAD.yaml"));
         assert!(yres.content.contains("RULE-SET,BanAD,REJECT"));
         assert!(yres.content.contains("RULE-SET,AI,🤖 AI"));
@@ -2446,6 +2083,10 @@ proxies:
         })
         .unwrap();
         let doc: JsonValue = serde_json::from_str(&sres.content).unwrap();
+        assert_eq!(doc["experimental"]["cache_file"]["enabled"], true);
+        assert_eq!(doc["experimental"]["cache_file"]["path"], "cache.db");
+        assert_eq!(doc["experimental"]["cache_file"]["store_fakeip"], true);
+        assert_eq!(doc["experimental"]["cache_file"]["store_dns"], true);
         let rs_arr = doc["route"]["rule_set"].as_array().unwrap();
         assert_eq!(rs_arr.len(), 3);
         assert!(rs_arr.iter().any(|r| r["tag"] == "BanAD" && r["format"] == "binary"));
@@ -2749,5 +2390,333 @@ proxies:
             .unwrap()
             .iter()
             .any(|r| r["domain_suffix"] == json!(["pre-direct.example"]) && r["outbound"] == "direct"));
+    }
+
+    #[test]
+    fn converts_v2ray_json_surge_sip008_and_qx_loon_via_easysub_codec() {
+        let v2ray = r#"{
+  "outbounds": [
+    {
+      "tag": "VLESS-Reality-gRPC",
+      "protocol": "vless",
+      "settings": { "vnext": [{ "address": "reality.example.com", "port": 443, "users": [{ "id": "11111111-1111-1111-1111-111111111111" }] }] },
+      "streamSettings": {
+        "network": "grpc",
+        "security": "reality",
+        "realitySettings": { "serverName": "www.microsoft.com", "publicKey": "pubKey123", "shortId": "abcd" },
+        "grpcSettings": { "serviceName": "grpc-svc" }
+      }
+    },
+    {
+      "tag": "Trojan-HU",
+      "protocol": "trojan",
+      "settings": { "servers": [{ "address": "hu.example.com", "port": 443, "password": "pw" }] },
+      "streamSettings": {
+        "network": "httpupgrade",
+        "security": "tls",
+        "tlsSettings": { "serverName": "hu.example.com" },
+        "httpupgradeSettings": { "path": "/upgrade", "host": "cdn.example.com" }
+      }
+    },
+    {
+      "tag": "WG-Home",
+      "protocol": "wireguard",
+      "settings": {
+        "secretKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "address": ["10.0.0.2/32"],
+        "mtu": 1420,
+        "peers": [{ "endpoint": "wg.example.com:51820", "publicKey": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=", "allowedIPs": ["0.0.0.0/0"] }]
+      }
+    },
+    { "tag": "direct", "protocol": "freedom" },
+    { "tag": "block", "protocol": "blackhole" }
+  ]
+}"#;
+        let sb_res = convert_subscription_config(&ConvertConfigRequest {
+            raw_content: v2ray.into(),
+            target_format: "json".into(),
+            rule_mode: "overwrite".into(),
+            auto_region_groups: false,
+            filter_info_nodes: false,
+            template: Some(ConvertRuleTemplateSpec {
+                primary_group_name: "Proxy".into(),
+                auto_group_name: "Auto".into(),
+                extra_groups: vec![],
+                rule_sets: vec![ConvertRuleSetSpec {
+                    tag: "BanAD".into(),
+                    behavior: "classical".into(),
+                    url: "https://raw.githubusercontent.com/KaringX/karing-ruleset/sing/ACL4SSR/BanAD.srs".into(),
+                    target: "REJECT".into(),
+                }],
+                inline_rules: vec![],
+                final_target: "Proxy".into(),
+                download_mirror: String::new(),
+            }),
+        })
+        .unwrap();
+        assert_eq!(sb_res.detected_format, "v2ray-json");
+        assert_eq!(sb_res.node_count, 3);
+        let sb_doc: JsonValue = serde_json::from_str(&sb_res.content).unwrap();
+        assert_eq!(sb_doc["endpoints"][0]["tag"], "WG-Home");
+        assert_eq!(sb_doc["http_clients"][0]["tag"], "ruleset-http");
+        assert_eq!(sb_doc["route"]["rule_set"][0]["http_client"], "ruleset-http");
+        assert!(sb_doc["route"]["rule_set"][0].get("download_detour").is_none());
+        let obs = sb_doc["outbounds"].as_array().unwrap();
+        let vless = obs.iter().find(|o| o["tag"] == "VLESS-Reality-gRPC").unwrap();
+        assert_eq!(vless["transport"]["type"], "grpc");
+        assert_eq!(vless["tls"]["reality"]["enabled"], true);
+        assert_eq!(vless["tls"]["utls"]["fingerprint"], "chrome");
+        let trojan = obs.iter().find(|o| o["tag"] == "Trojan-HU").unwrap();
+        assert_eq!(trojan["transport"]["type"], "httpupgrade");
+
+        let clash_res = convert_subscription_config(&ConvertConfigRequest {
+            raw_content: v2ray.into(),
+            target_format: "yaml".into(),
+            rule_mode: "overwrite".into(),
+            auto_region_groups: false,
+            filter_info_nodes: false,
+            template: None,
+        })
+        .unwrap();
+        let clash_doc: YamlValue = yaml_serde::from_str(&clash_res.content).unwrap();
+        assert_eq!(clash_doc["proxies"].as_sequence().unwrap().len(), 3);
+
+        // Surge `[Proxy]` with Snell (kept in Clash, skipped in sing-box)
+        let surge = "[Proxy]\nss = ss, ss.example.com, 8388, encrypt-method=aes-128-gcm, password=pw\nsnell = snell, snell.example.com, 44046, psk=pw, version=3\n";
+        let surge_sb = convert_subscription_config(&ConvertConfigRequest {
+            raw_content: surge.into(),
+            target_format: "json".into(),
+            rule_mode: "overwrite".into(),
+            auto_region_groups: false,
+            filter_info_nodes: false,
+            template: None,
+        })
+        .unwrap();
+        assert_eq!(surge_sb.detected_format, "surge");
+        assert_eq!(surge_sb.node_count, 1);
+        assert_eq!(surge_sb.skipped_nodes.len(), 1);
+        let surge_clash = convert_subscription_config(&ConvertConfigRequest {
+            raw_content: surge.into(),
+            target_format: "yaml".into(),
+            rule_mode: "overwrite".into(),
+            auto_region_groups: false,
+            filter_info_nodes: false,
+            template: None,
+        })
+        .unwrap();
+        assert_eq!(surge_clash.node_count, 2);
+
+        // SIP008 JSON
+        let sip008 = r#"{"version":1,"servers":[{"remarks":"SIP-HK","server":"hk.example.com","server_port":8388,"method":"aes-256-gcm","password":"pw"}]}"#;
+        let sip_res = convert_subscription_config(&ConvertConfigRequest {
+            raw_content: sip008.into(),
+            target_format: "json".into(),
+            rule_mode: "overwrite".into(),
+            auto_region_groups: false,
+            filter_info_nodes: false,
+            template: None,
+        })
+        .unwrap();
+        assert_eq!(sip_res.detected_format, "sip008-json");
+        assert_eq!(sip_res.node_count, 1);
+
+        // Multi-line QX + Loon + wireguard:// + ssh:// + hysteria2://
+        let mixed_lines = [
+            "shadowsocks=ss1.example.com:8388, method=aes-256-gcm, password=pw, tag=QX-SS",
+            "Loon-HY2 = hysteria2, hy2.example.com, 443, pw, sni=hy2.example.com",
+            "wireguard://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=@wg2.example.com:51820?publickey=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=&address=10.0.0.3/32#WG-URI",
+            "ssh://root:secret@ssh.example.com:22#SSH-URI",
+            "hy2://pw@hyhop.example.com:443?mport=20000-30000&obfs=salamander&obfs-password=ob&sni=hyhop.example.com#HY2-Hop",
+        ].join("\n");
+        let mixed_res = convert_subscription_config(&ConvertConfigRequest {
+            raw_content: mixed_lines,
+            target_format: "json".into(),
+            rule_mode: "overwrite".into(),
+            auto_region_groups: false,
+            filter_info_nodes: false,
+            template: None,
+        })
+        .unwrap();
+        assert_eq!(mixed_res.detected_format, "uri-list");
+        assert_eq!(mixed_res.node_count, 5);
+
+        // Quantumult X `[server_local]`
+        let qx_sub = "[server_local]\nshadowsocks=qx.example.com:8388, method=aes-256-gcm, password=pw, tag=QX-1\n";
+        let qx_res = convert_subscription_config(&ConvertConfigRequest {
+            raw_content: qx_sub.into(),
+            target_format: "json".into(),
+            rule_mode: "overwrite".into(),
+            auto_region_groups: false,
+            filter_info_nodes: false,
+            template: None,
+        })
+        .unwrap();
+        assert_eq!(qx_res.detected_format, "quanx");
+        assert_eq!(qx_res.node_count, 1);
+
+        // SSD subscription
+        let ssd_payload = json!({
+            "airport": "Demo",
+            "port": 8388,
+            "encryption": "aes-256-gcm",
+            "password": "pw",
+            "servers": [{ "server": "ssd.example.com", "remarks": "SSD-HK" }]
+        });
+        let ssd_uri = format!("ssd://{}", URL_SAFE_NO_PAD.encode(ssd_payload.to_string()));
+        let ssd_res = convert_subscription_config(&ConvertConfigRequest {
+            raw_content: ssd_uri,
+            target_format: "yaml".into(),
+            rule_mode: "overwrite".into(),
+            auto_region_groups: false,
+            filter_info_nodes: false,
+            template: None,
+        })
+        .unwrap();
+        assert_eq!(ssd_res.detected_format, "ssd");
+        assert_eq!(ssd_res.node_count, 1);
+
+        // SSR kept in Clash, skipped in sing-box
+        let ssr_inner = format!(
+            "ssr.example.com:8388:auth_aes128_md5:aes-256-cfb:tls1.2_ticket_auth:{}/?remarks={}",
+            URL_SAFE_NO_PAD.encode("pw"),
+            URL_SAFE_NO_PAD.encode("SSR-1"),
+        );
+        let ssr_uri = format!("ssr://{}", URL_SAFE_NO_PAD.encode(ssr_inner));
+        let ssr_clash = convert_subscription_config(&ConvertConfigRequest {
+            raw_content: ssr_uri.clone(),
+            target_format: "yaml".into(),
+            rule_mode: "overwrite".into(),
+            auto_region_groups: false,
+            filter_info_nodes: false,
+            template: None,
+        })
+        .unwrap();
+        assert_eq!(ssr_clash.node_count, 1);
+        assert!(ssr_clash.content.contains("type: ssr"));
+        assert!(
+            convert_subscription_config(&ConvertConfigRequest {
+                raw_content: ssr_uri,
+                target_format: "json".into(),
+                rule_mode: "overwrite".into(),
+                auto_region_groups: false,
+                filter_info_nodes: false,
+                template: None,
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn converts_bare_yaml_list_and_singbox_wireguard_endpoints_roundtrip() {
+        let bare = r#"
+- name: Bare-SS
+  type: ss
+  server: bare.example.com
+  port: 8388
+  cipher: aes-256-gcm
+  password: pw
+- name: Bare-STLS
+  type: shadowtls
+  server: stls.example.com
+  port: 443
+  password: pw
+  version: 3
+  sni: www.microsoft.com
+- name: Bare-HY1
+  type: hysteria
+  server: hy1.example.com
+  port: 443
+  auth-str: auth
+  up: "50 Mbps"
+  down: "100 Mbps"
+  sni: hy1.example.com
+- name: Bare-SSH
+  type: ssh
+  server: ssh.example.com
+  port: 22
+  username: root
+  password: secret
+"#;
+        let sb_res = convert_subscription_config(&ConvertConfigRequest {
+            raw_content: bare.into(),
+            target_format: "json".into(),
+            rule_mode: "overwrite".into(),
+            auto_region_groups: false,
+            filter_info_nodes: false,
+            template: None,
+        })
+        .unwrap();
+        assert_eq!(sb_res.detected_format, "clash-yaml-list");
+        assert_eq!(sb_res.node_count, 4);
+        let sb_doc: JsonValue = serde_json::from_str(&sb_res.content).unwrap();
+        let obs = sb_doc["outbounds"].as_array().unwrap();
+        assert!(obs.iter().any(|o| o["tag"] == "Bare-STLS" && o["type"] == "shadowtls"));
+        assert!(obs.iter().any(|o| o["tag"] == "Bare-HY1" && o["type"] == "hysteria"));
+        assert!(obs.iter().any(|o| o["tag"] == "Bare-SSH" && o["type"] == "ssh"));
+
+        let yaml_res = convert_subscription_config(&ConvertConfigRequest {
+            raw_content: bare.into(),
+            target_format: "yaml".into(),
+            rule_mode: "overwrite".into(),
+            auto_region_groups: false,
+            filter_info_nodes: false,
+            template: None,
+        })
+        .unwrap();
+        assert_eq!(yaml_res.detected_format, "clash-yaml-list");
+        assert_eq!(yaml_res.node_count, 4);
+
+        // sing-box with WireGuard `endpoints` -> Clash YAML & same-format overwrite
+        let sb_ep = r#"{
+  "outbounds": [
+    { "type": "shadowsocks", "tag": "SS-1", "server": "ss.example.com", "server_port": 8388, "method": "aes-128-gcm", "password": "pw" },
+    { "type": "direct", "tag": "direct" }
+  ],
+  "endpoints": [
+    {
+      "type": "wireguard",
+      "tag": "WG-EP",
+      "address": ["10.0.0.2/32"],
+      "private_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "mtu": 1420,
+      "peers": [{
+        "address": "wg.example.com",
+        "port": 51820,
+        "public_key": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+        "allowed_ips": ["0.0.0.0/0"],
+        "reserved": [1, 2, 3]
+      }]
+    }
+  ]
+}"#;
+        let to_yaml = convert_subscription_config(&ConvertConfigRequest {
+            raw_content: sb_ep.into(),
+            target_format: "yaml".into(),
+            rule_mode: "overwrite".into(),
+            auto_region_groups: false,
+            filter_info_nodes: false,
+            template: None,
+        })
+        .unwrap();
+        assert_eq!(to_yaml.node_count, 2);
+        let ydoc: YamlValue = yaml_serde::from_str(&to_yaml.content).unwrap();
+        let proxies = ydoc["proxies"].as_sequence().unwrap();
+        let wg = proxies.iter().find(|p| p["name"] == "WG-EP").unwrap();
+        assert_eq!(wg["type"], "wireguard");
+        assert_eq!(wg["ip"], "10.0.0.2/32");
+        assert_eq!(wg["public-key"], "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=");
+
+        let keep_ep = convert_subscription_config(&ConvertConfigRequest {
+            raw_content: sb_ep.into(),
+            target_format: "json".into(),
+            rule_mode: "overwrite".into(),
+            auto_region_groups: false,
+            filter_info_nodes: false,
+            template: None,
+        })
+        .unwrap();
+        assert_eq!(keep_ep.node_count, 2);
+        let keep_doc: JsonValue = serde_json::from_str(&keep_ep.content).unwrap();
+        assert_eq!(keep_doc["endpoints"][0]["tag"], "WG-EP");
     }
 }
