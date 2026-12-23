@@ -445,16 +445,22 @@ export function AppleSelect(props: {
               : "bg-white hover:bg-[#FAFAFC] border border-black/[0.12] shadow-[0_1px_1.5px_rgba(0,0,0,0.06)] dark:bg-white/[0.11] dark:hover:bg-white/[0.15] dark:border-white/[0.13]"
           } ${props.disabled ? "opacity-55" : ""} ${props.class ?? ""}`}
         >
-          <Text class="text-[12.5px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
+          <Text class="flex-1 min-w-0 text-[12.5px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
             {selectedTitle()}
           </Text>
-          <ChevronDownIcon size={13} color={isDark() ? "#98989D" : "#515156"} />
+          <View class="shrink-0">
+            <ChevronDownIcon size={13} color={isDark() ? "#98989D" : "#515156"} />
+          </View>
         </View>
       }
       renderItem={(item) => (
         <View class="flex-row items-center justify-between gap-3 w-full">
-          <Text class="text-[12.5px]">{item.title}</Text>
-          {item.value === props.value && <CheckIcon size={13} color={useAccentPalette().icon} />}
+          <Text class="flex-1 min-w-0 text-[12.5px]">{item.title}</Text>
+          {item.value === props.value && (
+            <View class="shrink-0">
+              <CheckIcon size={13} color={useAccentPalette().icon} />
+            </View>
+          )}
         </View>
       )}
     />

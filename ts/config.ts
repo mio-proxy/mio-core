@@ -7,6 +7,9 @@ import type {
   CustomRuleMatchType,
   DnsOverrideConfig,
   DnsOverrideMode,
+  DownloadMirrorMode,
+  GeoipDataSourceCode,
+  GeositeDataSourceCode,
   KernelCacheCleanupPolicy,
   KernelType,
   LocalPreferences,
@@ -16,7 +19,6 @@ import type {
   PlatformKey,
   PlatformPreferences,
   SyncedPreferences,
-  UpdateSourcePriority,
   WindowBackdropMode,
 } from "./types";
 
@@ -36,12 +38,42 @@ export function normalizePlatformKey(raw?: string | null): PlatformKey {
   }
 }
 
+export const DOWNLOAD_MIRROR_MODE = {
+  MirrorFirst: 0,
+  GithubDirect: 1,
+} as const satisfies Record<string, DownloadMirrorMode>;
+
 export const DOWNLOAD_MIRROR_OPTIONS = [
-  { value: "", labelKey: "kernelMirrorDirect" as const },
-  { value: "https://gh-proxy.com/", label: "gh-proxy.com" },
-  { value: "https://gh-proxy.org/", label: "gh-proxy.org" },
-  { value: "https://hk.gh-proxy.org/", label: "hk.gh-proxy.org" },
-  { value: "https://edgeone.gh-proxy.org/", label: "edgeone.gh-proxy.org" },
+  { value: DOWNLOAD_MIRROR_MODE.MirrorFirst, labelKey: "downloadSourceMirrorFirst" as const },
+  { value: DOWNLOAD_MIRROR_MODE.GithubDirect, labelKey: "downloadSourceGithubDirect" as const },
+] as const;
+
+export const GEOIP_DATA_SOURCE = {
+  Hackl0usCn: 0,
+  LoyalsoldierCn: 1,
+  MetaCubeXLite: 2,
+  MetaCubeXFull: 3,
+} as const satisfies Record<string, GeoipDataSourceCode>;
+
+export const GEOIP_DATA_SOURCE_OPTIONS = [
+  { value: GEOIP_DATA_SOURCE.Hackl0usCn, labelKey: "kernelGeoipHackl0us" as const },
+  { value: GEOIP_DATA_SOURCE.LoyalsoldierCn, labelKey: "kernelGeoipLoyalsoldier" as const },
+  { value: GEOIP_DATA_SOURCE.MetaCubeXLite, labelKey: "kernelGeoipMetaLite" as const },
+  { value: GEOIP_DATA_SOURCE.MetaCubeXFull, labelKey: "kernelGeoipMetaFull" as const },
+] as const;
+
+export const GEOSITE_DATA_SOURCE = {
+  V2flyOfficial: 0,
+  MetaCubeXLite: 1,
+  MetaCubeXFull: 2,
+  Loyalsoldier: 3,
+} as const satisfies Record<string, GeositeDataSourceCode>;
+
+export const GEOSITE_DATA_SOURCE_OPTIONS = [
+  { value: GEOSITE_DATA_SOURCE.V2flyOfficial, labelKey: "kernelGeositeV2fly" as const },
+  { value: GEOSITE_DATA_SOURCE.MetaCubeXLite, labelKey: "kernelGeositeMetaLite" as const },
+  { value: GEOSITE_DATA_SOURCE.MetaCubeXFull, labelKey: "kernelGeositeMetaFull" as const },
+  { value: GEOSITE_DATA_SOURCE.Loyalsoldier, labelKey: "kernelGeositeLoyalsoldier" as const },
 ] as const;
 
 export const VALID_LOG_LEVELS = new Set<LogLevel>([
@@ -230,9 +262,10 @@ export function buildDefaultPreferences(brand: AppBrandConfig): AppPreferences {
     selectedProfileId: null,
     kernelType: brand.kernelTypes[0] ?? "stable",
     kernelCacheCleanupPolicy: "clearOnChange",
+    geoipDataSource: GEOIP_DATA_SOURCE.Hackl0usCn,
+    geositeDataSource: GEOSITE_DATA_SOURCE.V2flyOfficial,
     lastInstalledKernelType: null,
-    downloadMirror: "",
-    updateSourcePriority: "mirror",
+    downloadMirror: DOWNLOAD_MIRROR_MODE.MirrorFirst,
     subscriptionUserAgent: brand.defaultSubscriptionUa,
     customRules: [],
     dnsOverride: cloneDnsOverride(DEFAULT_DNS_OVERRIDE),
@@ -279,8 +312,9 @@ export const PLATFORM_PREFERENCE_KEYS = [
 
 export const SYNCED_PREFERENCE_KEYS = [
   "kernelCacheCleanupPolicy",
+  "geoipDataSource",
+  "geositeDataSource",
   "downloadMirror",
-  "updateSourcePriority",
   "coreLogLevel",
   "outboundMode",
   "autoDisconnectOnSwitch",
@@ -404,18 +438,24 @@ export function mergeAppPreferences(
   const kernelType: KernelType = brand.kernelTypes.includes(merged.kernelType)
     ? merged.kernelType
     : defaults.kernelType;
-  const downloadMirror =
-    typeof merged.downloadMirror === "string" &&
-    DOWNLOAD_MIRROR_OPTIONS.some((m) => m.value === merged.downloadMirror)
-      ? merged.downloadMirror
-      : defaults.downloadMirror;
+  const rawMirror: unknown = merged.downloadMirror;
+  const downloadMirror: DownloadMirrorMode =
+    rawMirror === 1 ? 1 : defaults.downloadMirror;
+  const rawGeoip: unknown = merged.geoipDataSource;
+  const geoipDataSource: GeoipDataSourceCode =
+    rawGeoip === 0 || rawGeoip === 1 || rawGeoip === 2 || rawGeoip === 3
+      ? rawGeoip
+      : defaults.geoipDataSource;
+  const rawGeosite: unknown = merged.geositeDataSource;
+  const geositeDataSource: GeositeDataSourceCode =
+    rawGeosite === 0 || rawGeosite === 1 || rawGeosite === 2 || rawGeosite === 3
+      ? rawGeosite
+      : defaults.geositeDataSource;
   const editorFontSize =
     typeof merged.editorFontSize === "number" && Number.isFinite(merged.editorFontSize)
       ? Math.max(10, Math.min(24, Math.round(merged.editorFontSize)))
       : defaults.editorFontSize;
   const cloudSyncProvider: CloudSyncProviderCode = merged.cloudSyncProvider === 1 ? 1 : 0;
-  const updateSourcePriority: UpdateSourcePriority =
-    merged.updateSourcePriority === "official" ? "official" : "mirror";
   const customRules = sanitizeCustomRules(merged.customRules);
   const dnsOverride = sanitizeDnsOverride(merged.dnsOverride);
   const systemProxyBypass = Array.isArray(merged.systemProxyBypass)
@@ -436,8 +476,9 @@ export function mergeAppPreferences(
     ...merged,
     windowBackdrop,
     kernelType,
+    geoipDataSource,
+    geositeDataSource,
     downloadMirror,
-    updateSourcePriority,
     customRules,
     dnsOverride,
     systemProxyBypass,

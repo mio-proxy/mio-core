@@ -374,6 +374,7 @@ export const kernelInfo = signal<KernelInfo>({
 });
 export const kernelBusy = signal<boolean>(false);
 export const kernelChecking = signal<boolean>(false);
+export const geoUpdating = signal<boolean>(false);
 export const latestKernelCheck = signal<KernelLatestCheckResult | null>(null);
 export const kernelBusyMessage = signal<string>("");
 export const kernelDownloadProgress = signal<KernelDownloadProgress | null>(null);
@@ -2449,7 +2450,7 @@ export async function updatePreferences(
       stopAppUpdatePeriodicTimer();
     }
   }
-  if (patch.updateSourcePriority !== undefined || patch.downloadMirror !== undefined) {
+  if (patch.downloadMirror !== undefined) {
     boundAppUpdateSource = null;
   }
 
@@ -3840,6 +3841,28 @@ export async function closeAllConnectionsAction(): Promise<void> {
   await requireAdapter().closeAllConnections();
 }
 
+export async function updateGeoDataAction(): Promise<void> {
+  const adapter = activeAdapter;
+  if (!adapter?.updateGeoData) return;
+  if (serviceStatus() !== "running") {
+    addToast("info", t("kernelUpdateGeoNeedRunning"));
+    return;
+  }
+  if (geoUpdating()) return;
+  geoUpdating.set(true);
+  try {
+    await adapter.updateGeoData();
+    appendAppLog("info", t("kernelUpdateGeoOk"));
+    addToast("success", t("kernelUpdateGeoOk"));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    appendAppLog("error", `Update GeoData failed: ${msg}`);
+    addToast("error", t("kernelUpdateGeoBtn"), msg);
+  } finally {
+    geoUpdating.set(false);
+  }
+}
+
 export function clearLogsAction(): void {
   if (serviceStatus() === "running" && activeAdapter) {
     try {
@@ -4375,9 +4398,8 @@ export async function checkAppUpdate(quiet = false): Promise<void> {
     }
     const { update, sourceLabel } = await checkAppUpdateWithMirrors({
       githubUrl: activeBrand.githubUrl,
-      priority: preferences().updateSourcePriority,
-      preferredMirror: preferences().downloadMirror,
-      directLabel: t("kernelMirrorDirect"),
+      mirrorMode: preferences().downloadMirror,
+      directLabel: t("downloadSourceDirectLabel"),
       locale: preferences().language,
       onSourceAttempt: (label) => appUpdateSource.set(label),
     });
@@ -4448,9 +4470,8 @@ export async function downloadAppUpdateAction(): Promise<void> {
   try {
     const { sourceLabel } = await downloadAppUpdateWithMirrors({
       githubUrl: activeBrand.githubUrl,
-      priority: preferences().updateSourcePriority,
-      preferredMirror: preferences().downloadMirror,
-      directLabel: t("kernelMirrorDirect"),
+      mirrorMode: preferences().downloadMirror,
+      directLabel: t("downloadSourceDirectLabel"),
       locale: preferences().language,
       expectedVersion: upd.version,
       boundSourceLabel: initialBoundSource,

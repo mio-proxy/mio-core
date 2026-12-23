@@ -1339,7 +1339,9 @@ pub fn clash_api_request(
 
     let url = format!("{}{}", base_url.trim_end_matches('/'), path);
     let method_upper = method.trim().to_ascii_uppercase();
-    let timeout_secs = if path.contains("/delay")
+    let timeout_secs = if path.starts_with("/configs/geo") {
+        45
+    } else if path.contains("/delay")
         || (method_upper == "PUT" && path.starts_with("/configs"))
     {
         25

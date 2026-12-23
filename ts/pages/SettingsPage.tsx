@@ -25,6 +25,8 @@ import {
   DEFAULT_URL_TEST_TIMEOUT_MS,
   DEFAULT_URL_TEST_URL,
   DOWNLOAD_MIRROR_OPTIONS,
+  GEOIP_DATA_SOURCE_OPTIONS,
+  GEOSITE_DATA_SOURCE_OPTIONS,
   URL_TEST_PRESETS,
   getKernelBinaryPlaceholder,
   supportsNativeBackdrop,
@@ -52,6 +54,7 @@ import {
   dataDirInfo,
   downloadAppUpdateAction,
   exemptAllUwpLoopbackAction,
+  geoUpdating,
   getAppAssets,
   getAppBrand,
   getAppDataRootPath,
@@ -76,17 +79,22 @@ import {
   privilegeStatus,
   relaunchAsAdmin,
   resetAllDataAction,
+  serviceStatus,
   setPortableModeAction,
   settingsActiveTab,
   t,
   uninstallHelperTask,
   uninstallKernelAction,
+  updateGeoDataAction,
   updateKernelLatest,
   updatePreferences,
   uwpLoopbackBusy,
   uwpLoopbackStatus,
 } from "../store";
 import type {
+  DownloadMirrorMode,
+  GeoipDataSourceCode,
+  GeositeDataSourceCode,
   KernelCacheCleanupPolicy,
   KernelDownloadProgress,
   KernelInfo,
@@ -94,7 +102,6 @@ import type {
   LanguageCode,
   SettingsCategory,
   ThemeMode,
-  UpdateSourcePriority,
   WindowBackdropMode,
 } from "../types";
 
@@ -232,8 +239,8 @@ export function SettingsPage() {
 
   const mirrorPresetItems = () =>
     DOWNLOAD_MIRROR_OPTIONS.map((opt) => ({
-      value: opt.value,
-      title: "labelKey" in opt ? t(opt.labelKey) : opt.label,
+      value: String(opt.value),
+      title: t(opt.labelKey),
     }));
 
   const cacheCleanupItems = () => [
@@ -241,10 +248,11 @@ export function SettingsPage() {
     { value: "never", title: t("kernelCacheNever") },
   ];
 
-  const updatePriorityItems = () => [
-    { value: "mirror", title: t("updatePriorityMirror") },
-    { value: "official", title: t("updatePriorityOfficial") },
-  ];
+  const geoipSourceItems = () =>
+    GEOIP_DATA_SOURCE_OPTIONS.map((item) => ({ value: String(item.value), title: t(item.labelKey) }));
+
+  const geositeSourceItems = () =>
+    GEOSITE_DATA_SOURCE_OPTIONS.map((item) => ({ value: String(item.value), title: t(item.labelKey) }));
 
   const platformDisplayName = () => {
     switch (privilegeStatus().platform) {
@@ -488,20 +496,23 @@ export function SettingsPage() {
               </View>
 
               <View class="flex-row items-center justify-between gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
-                <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
-                  {t("kernelMirror")}
-                </Text>
+                <View class="flex-1 flex-col gap-0.5 pr-2">
+                  <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
+                    {t("kernelMirror")}
+                  </Text>
+                  <Text class="text-[11.5px] text-[#5C5C62] dark:text-[#98989D]">
+                    {t("kernelMirrorDesc")}
+                  </Text>
+                </View>
                 <AppleSelect
-                  class="w-[190px]"
+                  class="w-[190px] shrink-0"
                   disabled={busy()}
-                  value={
-                    DOWNLOAD_MIRROR_OPTIONS.some((m) => m.value === prefs().downloadMirror)
-                      ? prefs().downloadMirror
-                      : ""
-                  }
+                  value={String(prefs().downloadMirror)}
                   items={mirrorPresetItems()}
                   accessibilityLabel={t("kernelMirror")}
-                  onChange={(val) => void updatePreferences({ downloadMirror: val })}
+                  onChange={(val) =>
+                    void updatePreferences({ downloadMirror: Number(val) as DownloadMirrorMode })
+                  }
                 />
               </View>
 
@@ -521,6 +532,57 @@ export function SettingsPage() {
                 />
               </View>
 
+              {brand.configFormat === "yaml" && (
+                <>
+                  <View class="flex-row items-center justify-between gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
+                    <View class="flex-1 flex-col gap-0.5 pr-2">
+                      <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
+                        {t("kernelGeoipSource")}
+                      </Text>
+                      <Text class="text-[11.5px] text-[#5C5C62] dark:text-[#98989D]">
+                        {t("kernelGeoipSourceDesc")}
+                      </Text>
+                    </View>
+                    <AppleSelect
+                      class="w-[270px] shrink-0"
+                      disabled={busy()}
+                      value={String(prefs().geoipDataSource)}
+                      items={geoipSourceItems()}
+                      accessibilityLabel={t("kernelGeoipSource")}
+                      onChange={(val) =>
+                        void updatePreferences(
+                          { geoipDataSource: Number(val) as GeoipDataSourceCode },
+                          { restartCore: true },
+                        )
+                      }
+                    />
+                  </View>
+                  <View class="flex-row items-center justify-between gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
+                    <View class="flex-1 flex-col gap-0.5 pr-2">
+                      <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
+                        {t("kernelGeositeSource")}
+                      </Text>
+                      <Text class="text-[11.5px] text-[#5C5C62] dark:text-[#98989D]">
+                        {t("kernelGeositeSourceDesc")}
+                      </Text>
+                    </View>
+                    <AppleSelect
+                      class="w-[270px] shrink-0"
+                      disabled={busy()}
+                      value={String(prefs().geositeDataSource)}
+                      items={geositeSourceItems()}
+                      accessibilityLabel={t("kernelGeositeSource")}
+                      onChange={(val) =>
+                        void updatePreferences(
+                          { geositeDataSource: Number(val) as GeositeDataSourceCode },
+                          { restartCore: true },
+                        )
+                      }
+                    />
+                  </View>
+                </>
+              )}
+
               <View class="flex-row items-center gap-2 flex-wrap pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
                 <AppleButton
                   size="sm"
@@ -537,6 +599,16 @@ export function SettingsPage() {
                   label={t("kernelInstallByPath")}
                   onPress={() => showPathInput.update((v) => !v)}
                 />
+                {brand.configFormat === "yaml" && (
+                  <AppleButton
+                    size="sm"
+                    variant="secondary"
+                    disabled={busy() || geoUpdating() || serviceStatus() !== "running"}
+                    label={geoUpdating() ? t("kernelUpdatingGeo") : t("kernelUpdateGeoBtn")}
+                    icon={<RefreshCwIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                    onPress={() => void updateGeoDataAction()}
+                  />
+                )}
                 {(kernel().source === "managed" || kernel().source === "builtin") && (
                   <AppleButton
                     size="sm"
@@ -1175,11 +1247,11 @@ export function SettingsPage() {
                     <AppleSelect
                       class="w-[185px]"
                       disabled={updSt === "checking" || updSt === "downloading" || updSt === "installing"}
-                      value={prefs().updateSourcePriority}
-                      items={updatePriorityItems()}
+                      value={String(prefs().downloadMirror)}
+                      items={mirrorPresetItems()}
                       accessibilityLabel={t("updateSourceLabel")}
                       onChange={(val) =>
-                        void updatePreferences({ updateSourcePriority: val as UpdateSourcePriority })
+                        void updatePreferences({ downloadMirror: Number(val) as DownloadMirrorMode })
                       }
                     />
                   </View>

@@ -6,12 +6,42 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const BUILTIN_MIRROR_FALLBACKS: [&str; 4] = [
+pub const BUILTIN_MIRROR_FALLBACKS: [&str; 2] = [
     "https://gh-proxy.com/",
     "https://gh-proxy.org/",
-    "https://hk.gh-proxy.org/",
-    "https://edgeone.gh-proxy.org/",
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum DownloadMirrorMode {
+    #[default]
+    MirrorFirst = 0,
+    GithubDirect = 1,
+}
+
+impl DownloadMirrorMode {
+    pub fn from_code(code: u8) -> Self {
+        match code {
+            1 => Self::GithubDirect,
+            _ => Self::MirrorFirst,
+        }
+    }
+}
+
+pub fn rewrite_github_raw_to_jsdelivr(url: &str) -> Option<String> {
+    let rest = url.trim().strip_prefix("https://raw.githubusercontent.com/")?;
+    let mut parts = rest.splitn(4, '/');
+    let owner = parts.next()?.trim();
+    let repo = parts.next()?.trim();
+    let branch = parts.next()?.trim();
+    let path = parts.next()?.trim();
+    if owner.is_empty() || repo.is_empty() || branch.is_empty() || path.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "https://fastly.jsdelivr.net/gh/{owner}/{repo}@{branch}/{path}"
+    ))
+}
 const PARALLEL_MIN_BYTES: u64 = 4 * 1024 * 1024;
 const PARALLEL_CHUNK_COUNT: u64 = 6;
 const MIN_CHUNK_BYTES: u64 = 1024 * 1024;
@@ -222,7 +252,7 @@ pub fn is_mirror_url(url: &str) -> bool {
         || host.to_ascii_lowercase().ends_with(".githubusercontent.com"))
 }
 
-pub fn build_mirror_candidate_urls(raw_url: &str, preferred_mirror: Option<&str>) -> Vec<String> {
+pub fn build_mirror_candidate_urls(raw_url: &str, mode: DownloadMirrorMode) -> Vec<String> {
     let trimmed = raw_url.trim();
     if trimmed.is_empty() {
         return Vec::new();
@@ -243,7 +273,7 @@ pub fn build_mirror_candidate_urls(raw_url: &str, preferred_mirror: Option<&str>
         return vec![trimmed.to_string()];
     }
 
-    let mut out = Vec::with_capacity(BUILTIN_MIRROR_FALLBACKS.len() + 2);
+    let mut out = Vec::with_capacity(BUILTIN_MIRROR_FALLBACKS.len() + 1);
     let mut push_unique = |cand: String| {
         if !cand.is_empty()
             && !out
@@ -254,17 +284,18 @@ pub fn build_mirror_candidate_urls(raw_url: &str, preferred_mirror: Option<&str>
         }
     };
 
-    let custom = preferred_mirror.map(str::trim).unwrap_or("");
-    if !custom.is_empty() {
-        push_unique(apply_mirror_url(&canonical, custom));
-        for fallback in BUILTIN_MIRROR_FALLBACKS {
-            push_unique(apply_mirror_url(&canonical, fallback));
+    match mode {
+        DownloadMirrorMode::MirrorFirst => {
+            for fallback in BUILTIN_MIRROR_FALLBACKS {
+                push_unique(apply_mirror_url(&canonical, fallback));
+            }
+            push_unique(canonical);
         }
-        push_unique(canonical);
-    } else {
-        push_unique(canonical.clone());
-        for fallback in BUILTIN_MIRROR_FALLBACKS {
-            push_unique(apply_mirror_url(&canonical, fallback));
+        DownloadMirrorMode::GithubDirect => {
+            push_unique(canonical.clone());
+            for fallback in BUILTIN_MIRROR_FALLBACKS {
+                push_unique(apply_mirror_url(&canonical, fallback));
+            }
         }
     }
     out
@@ -464,7 +495,7 @@ pub fn fetch_github_releases_atom_page(
     owner_repo: &str,
     after_tag: Option<&str>,
     user_agent: &str,
-    preferred_mirror: Option<&str>,
+    mirror_mode: DownloadMirrorMode,
 ) -> Result<Vec<AtomReleaseEntry>, String> {
     let base = format!("https://github.com/{owner_repo}/releases.atom");
     let page_url = match after_tag {
@@ -474,7 +505,7 @@ pub fn fetch_github_releases_atom_page(
 
     let agent = lookup_http_agent(10);
     let mut last_err = String::new();
-    for candidate in build_mirror_candidate_urls(&page_url, preferred_mirror) {
+    for candidate in build_mirror_candidate_urls(&page_url, mirror_mode) {
         if is_kernel_download_cancelled() {
             return Err(KERNEL_CANCELLED_ERR.to_string());
         }
@@ -514,11 +545,11 @@ pub fn fetch_github_releases_atom_page(
 pub fn fetch_github_text_with_mirror(
     raw_url: &str,
     user_agent: &str,
-    preferred_mirror: Option<&str>,
+    mirror_mode: DownloadMirrorMode,
 ) -> Result<String, String> {
     let agent = lookup_http_agent(10);
     let mut last_err = String::new();
-    for candidate in build_mirror_candidate_urls(raw_url, preferred_mirror) {
+    for candidate in build_mirror_candidate_urls(raw_url, mirror_mode) {
         if is_kernel_download_cancelled() {
             return Err(KERNEL_CANCELLED_ERR.to_string());
         }
@@ -549,12 +580,12 @@ pub fn fetch_github_text_with_mirror(
 pub fn probe_github_asset_url(
     asset_url: &str,
     user_agent: &str,
-    preferred_mirror: Option<&str>,
+    mirror_mode: DownloadMirrorMode,
 ) -> AssetProbeOutcome {
     let agent = lookup_http_agent(8);
     let mut saw_not_found = false;
 
-    for candidate in build_mirror_candidate_urls(asset_url, preferred_mirror) {
+    for candidate in build_mirror_candidate_urls(asset_url, mirror_mode) {
         if is_kernel_download_cancelled() {
             return AssetProbeOutcome::Unreachable;
         }
@@ -599,7 +630,7 @@ pub fn resolve_latest_github_release_asset<F>(
     owner_repo: &str,
     want_prerelease: bool,
     user_agent: &str,
-    preferred_mirror: Option<&str>,
+    mirror_mode: DownloadMirrorMode,
     max_pages: usize,
     mut build_candidates: F,
 ) -> Result<(String, String, String), String>
@@ -621,7 +652,7 @@ where
             owner_repo,
             after_tag.as_deref(),
             user_agent,
-            preferred_mirror,
+            mirror_mode,
         ) {
             Ok(list) => list,
             Err(err) => {
@@ -654,7 +685,7 @@ where
                     "https://github.com/{owner_repo}/releases/download/{}/{asset_name}",
                     entry.tag
                 );
-                match probe_github_asset_url(&asset_url, user_agent, preferred_mirror) {
+                match probe_github_asset_url(&asset_url, user_agent, mirror_mode) {
                     AssetProbeOutcome::Available => {
                         return Ok((entry.tag, asset_url, asset_name));
                     }
@@ -889,10 +920,10 @@ fn download_parallel_chunks(
 pub fn download_with_mirror(
     asset_url: &str,
     user_agent: &str,
-    preferred_mirror: Option<&str>,
+    mirror_mode: DownloadMirrorMode,
 ) -> Result<Vec<u8>, String> {
     let agent = download_http_agent();
-    let candidates = build_mirror_candidate_urls(asset_url, preferred_mirror);
+    let candidates = build_mirror_candidate_urls(asset_url, mirror_mode);
 
     let total_attempts = u32::try_from(candidates.len()).unwrap_or(1);
     let mut last_err = String::new();
@@ -1893,25 +1924,30 @@ mod tests {
     }
 
     #[test]
-    fn builds_mirror_candidate_urls_for_direct_preset_and_custom() {
+    fn builds_mirror_candidate_urls_for_mirror_first_and_github_direct() {
         let raw = "https://github.com/SagerNet/sing-box/releases.atom";
 
-        let direct = build_mirror_candidate_urls(raw, None);
+        let mirror_first = build_mirror_candidate_urls(raw, DownloadMirrorMode::MirrorFirst);
+        assert_eq!(mirror_first.len(), 3);
+        assert_eq!(mirror_first[0], format!("https://gh-proxy.com/{raw}"));
+        assert_eq!(mirror_first[1], format!("https://gh-proxy.org/{raw}"));
+        assert_eq!(mirror_first[2], raw);
+
+        let direct = build_mirror_candidate_urls(raw, DownloadMirrorMode::GithubDirect);
+        assert_eq!(direct.len(), 3);
         assert_eq!(direct[0], raw);
         assert_eq!(direct[1], format!("https://gh-proxy.com/{raw}"));
         assert_eq!(direct[2], format!("https://gh-proxy.org/{raw}"));
-        assert_eq!(direct[3], format!("https://hk.gh-proxy.org/{raw}"));
-        assert_eq!(direct[4], format!("https://edgeone.gh-proxy.org/{raw}"));
 
-        let preset = build_mirror_candidate_urls(raw, Some("https://gh-proxy.com/"));
-        assert_eq!(preset[0], format!("https://gh-proxy.com/{raw}"));
-        assert_eq!(preset.last().unwrap(), raw);
-        assert_eq!(preset.len(), 5);
-
-        let custom = build_mirror_candidate_urls(raw, Some("https://mirror.example.com/"));
-        assert_eq!(custom[0], format!("https://mirror.example.com/{raw}"));
-        assert_eq!(custom.last().unwrap(), raw);
-        assert_eq!(custom.len(), 6);
+        assert_eq!(
+            rewrite_github_raw_to_jsdelivr(
+                "https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/BanAD.yaml"
+            ),
+            Some(
+                "https://fastly.jsdelivr.net/gh/ACL4SSR/ACL4SSR@master/Clash/Providers/BanAD.yaml"
+                    .to_string()
+            )
+        );
     }
 
     #[test]
@@ -2055,7 +2091,7 @@ mod tests {
         });
 
         let url = format!("http://{addr}/kernel.zip");
-        let downloaded = download_with_mirror(&url, "mio-test", None).unwrap();
+        let downloaded = download_with_mirror(&url, "mio-test", DownloadMirrorMode::GithubDirect).unwrap();
         assert_eq!(downloaded.len(), expected.len());
         assert_eq!(downloaded, expected);
         drop(server);

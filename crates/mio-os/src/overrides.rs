@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+use crate::archive::DownloadMirrorMode;
 use rquickjs::{Context, Exception, Function, Runtime, Value as JsValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Number as JsonNumber, Value as JsonValue, json};
@@ -50,36 +51,14 @@ const DEFAULT_SINGBOX_CN_SRS_URL: &str =
 const RAW_SINGBOX_CN_SRS_URL: &str =
     "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/cn.srs";
 
-pub(crate) fn resolve_dns_cn_ruleset_url(format: &str, download_mirror: &str) -> String {
+pub(crate) fn resolve_dns_cn_ruleset_url(format: &str, mode: DownloadMirrorMode) -> String {
     let is_yaml = format.eq_ignore_ascii_case("yaml");
-    let default_url = if is_yaml {
-        DEFAULT_CLASH_CN_MRS_URL
-    } else {
-        DEFAULT_SINGBOX_CN_SRS_URL
-    };
-    let raw_url = if is_yaml {
-        RAW_CLASH_CN_MRS_URL
-    } else {
-        RAW_SINGBOX_CN_SRS_URL
-    };
-    let m = download_mirror.trim();
-    if m.is_empty() {
-        return default_url.to_owned();
+    match (mode, is_yaml) {
+        (DownloadMirrorMode::MirrorFirst, true) => DEFAULT_CLASH_CN_MRS_URL.to_owned(),
+        (DownloadMirrorMode::MirrorFirst, false) => DEFAULT_SINGBOX_CN_SRS_URL.to_owned(),
+        (DownloadMirrorMode::GithubDirect, true) => RAW_CLASH_CN_MRS_URL.to_owned(),
+        (DownloadMirrorMode::GithubDirect, false) => RAW_SINGBOX_CN_SRS_URL.to_owned(),
     }
-    if m.contains("jsdelivr.net") {
-        let base = if m.starts_with("http://") || m.starts_with("https://") {
-            m.trim_end_matches('/').to_owned()
-        } else {
-            format!("https://{}", m.trim_end_matches('/'))
-        };
-        return default_url.replacen("https://fastly.jsdelivr.net", &base, 1);
-    }
-    let prefix = if m.ends_with('/') {
-        m.to_owned()
-    } else {
-        format!("{m}/")
-    };
-    format!("{prefix}{raw_url}")
 }
 
 fn pin_clash_direct_dns(srv: &str) -> String {
@@ -172,7 +151,7 @@ pub struct OverridePipelineRequest {
     #[serde(default)]
     pub custom_rules: Vec<CustomRuleInput>,
     #[serde(default)]
-    pub download_mirror: String,
+    pub download_mirror: u8,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -427,7 +406,7 @@ pub(crate) fn apply_dns_preset(
     format: &str,
     root: &mut Map<String, JsonValue>,
     dns_cfg: &DnsOverrideConfig,
-    download_mirror: &str,
+    mirror_mode: DownloadMirrorMode,
 ) {
     let mode = dns_cfg.mode.trim().to_ascii_lowercase();
     if mode != "anti-leak" && mode != "custom" {
@@ -464,7 +443,7 @@ pub(crate) fn apply_dns_preset(
                 "behavior": "domain",
                 "format": "mrs",
                 "path": "./ruleset/mio-geosite-cn.mrs",
-                "url": resolve_dns_cn_ruleset_url("yaml", download_mirror),
+                "url": resolve_dns_cn_ruleset_url("yaml", mirror_mode),
                 "interval": 86400
             }),
         );
@@ -650,7 +629,7 @@ pub(crate) fn apply_dns_preset(
             "default_domain_resolver".to_owned(),
             JsonValue::String("dns-local".to_owned()),
         );
-        let cn_srs_url = resolve_dns_cn_ruleset_url("json", download_mirror);
+        let cn_srs_url = resolve_dns_cn_ruleset_url("json", mirror_mode);
         let rule_sets = route_map
             .entry("rule_set".to_owned())
             .or_insert_with(|| JsonValue::Array(Vec::new()));
@@ -1178,7 +1157,12 @@ pub fn apply_override_pipeline(req: &OverridePipelineRequest) -> Result<Override
     let mut logs = Vec::new();
     let mut applied_overrides = 0usize;
 
-    apply_dns_preset(&req.format, &mut root, &req.dns_preset, &req.download_mirror);
+    apply_dns_preset(
+        &req.format,
+        &mut root,
+        &req.dns_preset,
+        DownloadMirrorMode::from_code(req.download_mirror),
+    );
 
     for step in &req.items {
         match step.kind.trim().to_ascii_lowercase().as_str() {
@@ -1264,7 +1248,7 @@ rules:
     #[test]
     fn js_script_transforms_clash_yaml_and_captures_console() {
         let req = OverridePipelineRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             format: "yaml".into(),
             raw_content: SAMPLE_YAML.into(),
             profile_name: "TestSub".into(),
@@ -1297,7 +1281,7 @@ rules:
     #[test]
     fn js_script_transforms_singbox_json_in_place() {
         let req = OverridePipelineRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             format: "json".into(),
             raw_content: SAMPLE_SINGBOX.into(),
             profile_name: "BoxSub".into(),
@@ -1340,7 +1324,7 @@ rules:
     #[test]
     fn js_script_reports_syntax_error() {
         let req = OverridePipelineRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             format: "json".into(),
             raw_content: SAMPLE_SINGBOX.into(),
             profile_name: "BoxSub".into(),
@@ -1368,7 +1352,7 @@ tun:
   mtu: 1400
 "#;
         let req = OverridePipelineRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             format: "yaml".into(),
             raw_content: SAMPLE_YAML.into(),
             profile_name: "MergeTest".into(),
@@ -1393,7 +1377,7 @@ tun:
     #[test]
     fn custom_rules_respect_match_and_singbox_sniff_order() {
         let yaml_req = OverridePipelineRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             format: "yaml".into(),
             raw_content: SAMPLE_YAML.into(),
             profile_name: "RuleYaml".into(),
@@ -1430,7 +1414,7 @@ tun:
         assert_eq!(yrules.last().unwrap().as_str().unwrap(), "MATCH,Proxy");
 
         let sb_req = OverridePipelineRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             format: "json".into(),
             raw_content: SAMPLE_SINGBOX.into(),
             profile_name: "RuleBox".into(),
@@ -1483,7 +1467,7 @@ tun:
             dns_preset: dns_cfg.clone(),
             items: vec![],
             custom_rules: vec![],
-            download_mirror: String::new(),
+            download_mirror: 0,
         })
         .unwrap();
         let yv: YamlValue = yaml_serde::from_str(&yaml_res.content).unwrap();
@@ -1521,7 +1505,7 @@ tun:
             dns_preset: dns_cfg,
             items: vec![],
             custom_rules: vec![],
-            download_mirror: "https://gh-proxy.org/".into(),
+            download_mirror: 1,
         })
         .unwrap();
         let sv: JsonValue = serde_json::from_str(&sb_res.content).unwrap();
@@ -1538,7 +1522,7 @@ tun:
             cn_rs["url"]
                 .as_str()
                 .unwrap()
-                .starts_with("https://gh-proxy.org/https://raw.githubusercontent.com/")
+                .starts_with("https://raw.githubusercontent.com/")
         );
         let dns_rules = sv["dns"]["rules"].as_array().unwrap();
         assert!(dns_rules.iter().any(|r| {
@@ -1600,7 +1584,7 @@ tun:
 
         let t0 = Instant::now();
         let yaml_res = apply_override_pipeline(&OverridePipelineRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             format: "yaml".into(),
             raw_content: yaml,
             profile_name: "PerfYaml".into(),
@@ -1626,7 +1610,7 @@ tun:
 
         let t1 = Instant::now();
         let sb_res = apply_override_pipeline(&OverridePipelineRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             format: "json".into(),
             raw_content: sb_raw,
             profile_name: "PerfBox".into(),
@@ -1755,7 +1739,7 @@ append-rules:
 "#;
 
         let res = apply_override_pipeline(&OverridePipelineRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             format: "yaml".into(),
             raw_content: clash_raw.into(),
             profile_name: "ClashRealWorld".into(),
@@ -1939,7 +1923,7 @@ module.exports = function(config, profileName) {
 "#;
 
         let res = apply_override_pipeline(&OverridePipelineRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             format: "json".into(),
             raw_content: sb_raw.into(),
             profile_name: "BoxRealWorld".into(),
@@ -2032,7 +2016,7 @@ module.exports = function(config, profileName) {
     fn js_script_handles_runtime_errors_and_invalid_returns_cleanly() {
         let mk = |script: &str| {
             apply_override_pipeline(&OverridePipelineRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
                 format: "yaml".into(),
                 raw_content: SAMPLE_YAML.into(),
                 profile_name: "ErrTest".into(),
@@ -2091,7 +2075,7 @@ module.exports = function(config, profileName) {
         let url = format!("http://{addr}/override.js");
         let f1 = crate::connectivity::fetch_subscription(&url, None, 3000, Some("MioTest/1.0")).unwrap();
         let r1 = apply_override_pipeline(&OverridePipelineRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             format: "yaml".into(),
             raw_content: SAMPLE_YAML.into(),
             profile_name: "RemoteTest".into(),
@@ -2111,7 +2095,7 @@ module.exports = function(config, profileName) {
             r#"function main(cfg) { cfg["external-ui-name"] = "v2"; return cfg; }"#.to_owned();
         let f2 = crate::connectivity::fetch_subscription(&url, None, 3000, Some("MioTest/1.0")).unwrap();
         let r2 = apply_override_pipeline(&OverridePipelineRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             format: "yaml".into(),
             raw_content: SAMPLE_YAML.into(),
             profile_name: "RemoteTest".into(),

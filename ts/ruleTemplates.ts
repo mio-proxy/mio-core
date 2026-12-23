@@ -2,6 +2,7 @@ import type {
   ConfigFormat,
   ConvertRuleTemplateSpec,
   CustomRuleItem,
+  DownloadMirrorMode,
   RuleSetBehavior,
   RuleTemplateGroupItem,
   RuleTemplateItem,
@@ -123,7 +124,7 @@ export function resolveRuleTemplate(
 export function buildConvertTemplateSpec(
   template: RuleTemplateItem,
   format: ConfigFormat,
-  downloadMirror: string,
+  downloadMirror: DownloadMirrorMode,
 ): ConvertRuleTemplateSpec {
   const isYaml = format === "yaml";
   const ruleSets = template.ruleSets
@@ -147,7 +148,7 @@ export function buildConvertTemplateSpec(
       (item) => item.enabled && item.value.trim().length > 0,
     ),
     finalTarget: template.finalTarget.trim() || "PROXY",
-    downloadMirror: downloadMirror.trim(),
+    downloadMirror,
   };
 }
 

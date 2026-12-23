@@ -18,8 +18,10 @@ export type KernelType =
   | "clash-rs"
   | "meow";
 export type KernelCacheCleanupPolicy = "clearOnChange" | "never";
+export type GeoipDataSourceCode = 0 | 1 | 2 | 3;
+export type GeositeDataSourceCode = 0 | 1 | 2 | 3;
 export type SettingsCategory = "kernel" | "general" | "appearance" | "data" | "about";
-export type UpdateSourcePriority = "mirror" | "official";
+export type DownloadMirrorMode = 0 | 1;
 export type TerminalShell = "cmd" | "powershell";
 export type CopyShellFormat = "cmd" | "powershell" | "bash";
 export type OutboundMode = string;
@@ -90,7 +92,7 @@ export interface OverridePipelineRequest {
   dnsPreset: DnsOverrideConfig;
   items: Array<{ id: string; name: string; kind: OverrideKind; content: string }>;
   customRules: CustomRuleItem[];
-  downloadMirror?: string;
+  downloadMirror?: DownloadMirrorMode;
 }
 
 export interface OverridePipelineResult {
@@ -140,7 +142,7 @@ export interface ConvertRuleTemplateSpec {
   ruleSets: Array<{ tag: string; behavior: RuleSetBehavior; url: string; target: string }>;
   inlineRules?: CustomRuleItem[];
   finalTarget: string;
-  downloadMirror: string;
+  downloadMirror: DownloadMirrorMode;
 }
 
 export interface ProfileConvertConfig {
@@ -158,7 +160,7 @@ export interface ConvertConfigRequest {
   autoRegionGroups: boolean;
   filterInfoNodes: boolean;
   template?: ConvertRuleTemplateSpec;
-  downloadMirror?: string;
+  downloadMirror?: DownloadMirrorMode;
 }
 
 export interface ConvertConfigResult {
@@ -227,8 +229,9 @@ export interface PlatformPreferences {
 
 export interface SyncedPreferences {
   kernelCacheCleanupPolicy: KernelCacheCleanupPolicy;
-  downloadMirror: string;
-  updateSourcePriority: UpdateSourcePriority;
+  geoipDataSource: GeoipDataSourceCode;
+  geositeDataSource: GeositeDataSourceCode;
+  downloadMirror: DownloadMirrorMode;
   coreLogLevel: LogLevel;
   outboundMode: OutboundMode;
   autoDisconnectOnSwitch: boolean;
@@ -639,10 +642,18 @@ export interface ProxyCoreAdapter {
   findFreePort?(preferred: number, excludedPort?: number): number;
 
   detectKernel(dataDir: string, kernelType: KernelType): Promise<KernelInfo>;
-  checkLatestKernel(dataDir: string, kernelType: KernelType, mirror: string): Promise<KernelLatestCheckResult>;
+  checkLatestKernel(
+    dataDir: string,
+    kernelType: KernelType,
+    mirrorMode: DownloadMirrorMode,
+  ): Promise<KernelLatestCheckResult>;
   clearKernelCache(dataDir: string): Promise<number>;
   checkConfig(binPath: string, dataDir: string, content: string): Promise<{ ok: boolean; message: string }>;
-  installLatestKernel(dataDir: string, kernelType: KernelType, mirror: string): Promise<KernelInfo>;
+  installLatestKernel(
+    dataDir: string,
+    kernelType: KernelType,
+    mirrorMode: DownloadMirrorMode,
+  ): Promise<KernelInfo>;
   installCustomKernelPath(dataDir: string, sourcePath: string, kernelType: KernelType): Promise<KernelInfo>;
   writeBinaryChunk(filePath: string, base64Data: string, append: boolean): Promise<void>;
   installCustomKernelStaged(
@@ -707,6 +718,7 @@ export interface ProxyCoreAdapter {
     userAgent?: string,
   ): Promise<FetchedSubscription>;
   convertSubscriptionConfig?(request: ConvertConfigRequest): Promise<ConvertConfigResult>;
+  updateGeoData?(): Promise<void>;
 
   getUwpLoopbackStatus?(): Promise<UwpLoopbackStatus>;
   exemptAllUwpLoopback?(): Promise<UwpLoopbackActionResult>;

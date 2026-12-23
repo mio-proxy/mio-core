@@ -1,6 +1,49 @@
+use mio_os::archive::DownloadMirrorMode;
 use mio_os::net::{find_free_loopback_port, is_port_available};
 use serde::{Deserialize, Serialize};
 use yaml_serde::{Mapping, Number, Value};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum GeoipDataSource {
+    #[default]
+    Hackl0usCn = 0,
+    LoyalsoldierCn = 1,
+    MetaCubeXLite = 2,
+    MetaCubeXFull = 3,
+}
+
+impl GeoipDataSource {
+    pub fn from_code(code: u8) -> Self {
+        match code {
+            1 => Self::LoyalsoldierCn,
+            2 => Self::MetaCubeXLite,
+            3 => Self::MetaCubeXFull,
+            _ => Self::Hackl0usCn,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum GeositeDataSource {
+    #[default]
+    V2flyOfficial = 0,
+    MetaCubeXLite = 1,
+    MetaCubeXFull = 2,
+    Loyalsoldier = 3,
+}
+
+impl GeositeDataSource {
+    pub fn from_code(code: u8) -> Self {
+        match code {
+            1 => Self::MetaCubeXLite,
+            2 => Self::MetaCubeXFull,
+            3 => Self::Loyalsoldier,
+            _ => Self::V2flyOfficial,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -17,6 +60,105 @@ pub struct MihomoOverrides {
     pub locked_api_port: Option<u16>,
     #[serde(default)]
     pub locked_api_secret: Option<String>,
+    #[serde(default)]
+    pub geoip_data_source: u8,
+    #[serde(default)]
+    pub geosite_data_source: u8,
+    #[serde(default)]
+    pub download_mirror: u8,
+}
+
+fn resolve_geo_url(jsdelivr_url: &str, raw_url: &str, mode: DownloadMirrorMode) -> String {
+    match mode {
+        DownloadMirrorMode::MirrorFirst => jsdelivr_url.to_owned(),
+        DownloadMirrorMode::GithubDirect => raw_url.to_owned(),
+    }
+}
+
+/// Returns mirror-aware `(mmdb, geoip, geosite, asn)` URLs for on-demand Geo database loading.
+pub fn build_geox_urls(
+    geoip_preset: GeoipDataSource,
+    geosite_preset: GeositeDataSource,
+    mirror_mode: DownloadMirrorMode,
+) -> (String, String, String, String) {
+    let asn = resolve_geo_url(
+        "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/GeoLite2-ASN.mmdb",
+        "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/release/GeoLite2-ASN.mmdb",
+        mirror_mode,
+    );
+    let (mmdb, geoip) = match geoip_preset {
+        GeoipDataSource::Hackl0usCn => (
+            resolve_geo_url(
+                "https://fastly.jsdelivr.net/gh/Hackl0us/GeoIP2-CN@release/Country.mmdb",
+                "https://raw.githubusercontent.com/Hackl0us/GeoIP2-CN/release/Country.mmdb",
+                mirror_mode,
+            ),
+            resolve_geo_url(
+                "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip-lite.dat",
+                "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/release/geoip-lite.dat",
+                mirror_mode,
+            ),
+        ),
+        GeoipDataSource::LoyalsoldierCn => (
+            resolve_geo_url(
+                "https://fastly.jsdelivr.net/gh/Loyalsoldier/geoip@release/Country-only-cn-private.mmdb",
+                "https://raw.githubusercontent.com/Loyalsoldier/geoip/release/Country-only-cn-private.mmdb",
+                mirror_mode,
+            ),
+            resolve_geo_url(
+                "https://fastly.jsdelivr.net/gh/Loyalsoldier/geoip@release/geoip-only-cn-private.dat",
+                "https://raw.githubusercontent.com/Loyalsoldier/geoip/release/geoip-only-cn-private.dat",
+                mirror_mode,
+            ),
+        ),
+        GeoipDataSource::MetaCubeXLite => (
+            resolve_geo_url(
+                "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip-lite.metadb",
+                "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/release/geoip-lite.metadb",
+                mirror_mode,
+            ),
+            resolve_geo_url(
+                "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip-lite.dat",
+                "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/release/geoip-lite.dat",
+                mirror_mode,
+            ),
+        ),
+        GeoipDataSource::MetaCubeXFull => (
+            resolve_geo_url(
+                "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.metadb",
+                "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/release/geoip.metadb",
+                mirror_mode,
+            ),
+            resolve_geo_url(
+                "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat",
+                "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/release/geoip.dat",
+                mirror_mode,
+            ),
+        ),
+    };
+    let geosite = match geosite_preset {
+        GeositeDataSource::V2flyOfficial => resolve_geo_url(
+            "https://fastly.jsdelivr.net/gh/v2fly/domain-list-community@release/dlc.dat",
+            "https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat",
+            mirror_mode,
+        ),
+        GeositeDataSource::MetaCubeXLite => resolve_geo_url(
+            "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite-lite.dat",
+            "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/release/geosite-lite.dat",
+            mirror_mode,
+        ),
+        GeositeDataSource::MetaCubeXFull => resolve_geo_url(
+            "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat",
+            "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/release/geosite.dat",
+            mirror_mode,
+        ),
+        GeositeDataSource::Loyalsoldier => resolve_geo_url(
+            "https://fastly.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release/geosite.dat",
+            "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/geosite.dat",
+            mirror_mode,
+        ),
+    };
+    (mmdb, geoip, geosite, asn)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -340,6 +482,21 @@ pub fn apply_mihomo_overrides(raw: &str, ov: &MihomoOverrides) -> Result<MihomoP
     }
     map.insert(s_key("profile"), Value::Mapping(profile_map));
 
+    // Only inject mirror-backed geox-url when absent (never triggers downloads unless profile uses GEOIP/GEOSITE)
+    if !map.contains_key(s_key("geox-url")) {
+        let (mmdb, geoip, geosite, asn) = build_geox_urls(
+            GeoipDataSource::from_code(ov.geoip_data_source),
+            GeositeDataSource::from_code(ov.geosite_data_source),
+            DownloadMirrorMode::from_code(ov.download_mirror),
+        );
+        let mut geox = Mapping::new();
+        geox.insert(s_key("mmdb"), Value::String(mmdb));
+        geox.insert(s_key("geoip"), Value::String(geoip));
+        geox.insert(s_key("geosite"), Value::String(geosite));
+        geox.insert(s_key("asn"), Value::String(asn));
+        map.insert(s_key("geox-url"), Value::Mapping(geox));
+    }
+
     let group_names = extract_group_names(map);
     let (inbound_count, outbound_count) = count_outbound_nodes_and_groups(map);
     let runtime_yaml =
@@ -394,6 +551,9 @@ rules:
                 locked_api_host: None,
                 locked_api_port: None,
                 locked_api_secret: None,
+            geoip_data_source: 0,
+                geosite_data_source: 0,
+            download_mirror: 0,
             },
         )
         .unwrap();
@@ -433,6 +593,9 @@ proxy-groups:
                 locked_api_host: None,
                 locked_api_port: None,
                 locked_api_secret: None,
+            geoip_data_source: 0,
+                geosite_data_source: 0,
+            download_mirror: 0,
             },
         )
         .unwrap();
@@ -475,6 +638,9 @@ rules:
                 locked_api_host: None,
                 locked_api_port: None,
                 locked_api_secret: None,
+            geoip_data_source: 0,
+                geosite_data_source: 0,
+            download_mirror: 0,
             },
         )
         .unwrap();
@@ -502,6 +668,9 @@ rules:
                 locked_api_host: Some("127.0.0.1".into()),
                 locked_api_port: Some(active_port),
                 locked_api_secret: Some("live-secret".into()),
+                geoip_data_source: 0,
+                geosite_data_source: 0,
+                download_mirror: 0,
             },
         )
         .unwrap();
@@ -540,6 +709,9 @@ rules:
             locked_api_host: Some("127.0.0.1".into()),
             locked_api_port: Some(19090),
             locked_api_secret: Some("bench".into()),
+            geoip_data_source: 0,
+                geosite_data_source: 0,
+            download_mirror: 0,
         };
         let t0 = std::time::Instant::now();
         let iters = 10_u32;
@@ -565,6 +737,9 @@ rules:
             locked_api_host: None,
             locked_api_port: None,
             locked_api_secret: None,
+            geoip_data_source: 0,
+                geosite_data_source: 0,
+            download_mirror: 0,
         };
         let prepared = apply_mihomo_overrides(&yaml, &ov).unwrap();
         assert_ne!(prepared.api_port, busy_port);
@@ -604,6 +779,9 @@ proxy-groups:
             locked_api_host: None,
             locked_api_port: None,
             locked_api_secret: None,
+            geoip_data_source: 0,
+                geosite_data_source: 0,
+            download_mirror: 0,
         };
 
         let sample_default = "mixed-port: 7890\nproxy-groups:\n  - { name: Proxy, type: select, proxies: [DIRECT] }\n";
@@ -619,5 +797,87 @@ proxy-groups:
         let prof_explicit = doc_explicit.as_mapping().unwrap().get(s_key("profile")).unwrap().as_mapping().unwrap();
         assert_eq!(prof_explicit.get(s_key("store-selected")).and_then(|v| v.as_bool()), Some(false));
         assert_eq!(prof_explicit.get(s_key("store-fake-ip")).and_then(|v| v.as_bool()), Some(false));
+    }
+
+    #[test]
+    fn injects_geox_url_presets_with_mirror_and_preserves_custom_geox_url() {
+        let sample = "mixed-port: 7890\nproxy-groups:\n  - { name: Proxy, type: select, proxies: [DIRECT] }\n";
+        let make_ov = |geoip: u8, geosite: u8, mirror: u8| MihomoOverrides {
+            mixed_port: 7890,
+            allow_lan: false,
+            core_log_level: "info".into(),
+            outbound_mode: "rule".into(),
+            tun_enabled: false,
+            preferred_api_port: Some(19090),
+            locked_api_host: None,
+            locked_api_port: None,
+            locked_api_secret: None,
+            geoip_data_source: geoip,
+            geosite_data_source: geosite,
+            download_mirror: mirror,
+        };
+
+        // Defaults: GeoIP=0 (Hackl0us CN), GeoSite=0 (v2fly Official dlc.dat), mirror=0 (MirrorFirst -> jsDelivr)
+        let prep_def = apply_mihomo_overrides(sample, &make_ov(0, 0, 0)).unwrap();
+        let doc_def: Value = yaml_serde::from_str(&prep_def.runtime_yaml).unwrap();
+        assert!(doc_def["geox-url"]["mmdb"].as_str().unwrap().contains("fastly.jsdelivr.net/gh/Hackl0us/GeoIP2-CN@release/Country.mmdb"));
+        assert!(doc_def["geox-url"]["geoip"].as_str().unwrap().contains("fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip-lite.dat"));
+        assert_eq!(
+            doc_def["geox-url"]["geosite"].as_str(),
+            Some("https://fastly.jsdelivr.net/gh/v2fly/domain-list-community@release/dlc.dat")
+        );
+        assert!(doc_def.get("geo-auto-update").is_none());
+
+        // GeoIP=0, GeoSite=0, mirror=1 (GithubDirect -> direct GitHub release URL)
+        let prep_def_direct = apply_mihomo_overrides(sample, &make_ov(0, 0, 1)).unwrap();
+        let doc_def_direct: Value = yaml_serde::from_str(&prep_def_direct.runtime_yaml).unwrap();
+        assert_eq!(
+            doc_def_direct["geox-url"]["geosite"].as_str(),
+            Some("https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat")
+        );
+
+        // GeoIP=1 (Loyalsoldier CN) + GeoSite=1 (MetaCubeX Lite) with mirror=1 (GithubDirect -> raw)
+        let prep_ls = apply_mihomo_overrides(sample, &make_ov(1, 1, 1)).unwrap();
+        let doc_ls: Value = yaml_serde::from_str(&prep_ls.runtime_yaml).unwrap();
+        assert_eq!(
+            doc_ls["geox-url"]["mmdb"].as_str(),
+            Some("https://raw.githubusercontent.com/Loyalsoldier/geoip/release/Country-only-cn-private.mmdb")
+        );
+        assert_eq!(
+            doc_ls["geox-url"]["geoip"].as_str(),
+            Some("https://raw.githubusercontent.com/Loyalsoldier/geoip/release/geoip-only-cn-private.dat")
+        );
+        assert_eq!(
+            doc_ls["geox-url"]["geosite"].as_str(),
+            Some("https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/release/geosite-lite.dat")
+        );
+
+        // GeoIP=2 (MetaCubeX Lite) + GeoSite=2 (MetaCubeX Full) with mirror=0
+        let prep_lite = apply_mihomo_overrides(sample, &make_ov(2, 2, 0)).unwrap();
+        let doc_lite: Value = yaml_serde::from_str(&prep_lite.runtime_yaml).unwrap();
+        assert_eq!(
+            doc_lite["geox-url"]["mmdb"].as_str(),
+            Some("https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip-lite.metadb")
+        );
+        assert_eq!(
+            doc_lite["geox-url"]["geosite"].as_str(),
+            Some("https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat")
+        );
+
+        // GeoIP=3 (MetaCubeX Full) + GeoSite=3 (Loyalsoldier v2ray-rules-dat) with mirror=0
+        let prep_full = apply_mihomo_overrides(sample, &make_ov(3, 3, 0)).unwrap();
+        let doc_full: Value = yaml_serde::from_str(&prep_full.runtime_yaml).unwrap();
+        assert!(doc_full["geox-url"]["mmdb"].as_str().unwrap().contains("MetaCubeX/meta-rules-dat@release/geoip.metadb"));
+        assert!(doc_full["geox-url"]["geoip"].as_str().unwrap().contains("MetaCubeX/meta-rules-dat@release/geoip.dat"));
+        assert_eq!(
+            doc_full["geox-url"]["geosite"].as_str(),
+            Some("https://fastly.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release/geosite.dat")
+        );
+
+        // Custom geox-url in profile is preserved untouched
+        let custom_sample = "mixed-port: 7890\ngeox-url:\n  mmdb: https://custom.example/Country.mmdb\n";
+        let prep_custom = apply_mihomo_overrides(custom_sample, &make_ov(0, 1, 0)).unwrap();
+        let doc_custom: Value = yaml_serde::from_str(&prep_custom.runtime_yaml).unwrap();
+        assert_eq!(doc_custom["geox-url"]["mmdb"].as_str(), Some("https://custom.example/Country.mmdb"));
     }
 }

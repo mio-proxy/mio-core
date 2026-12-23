@@ -21,6 +21,9 @@ use easysub_codec::{
     },
     parser::parse_ssd as codec_parse_ssd,
 };
+use crate::archive::{
+    BUILTIN_MIRROR_FALLBACKS, DownloadMirrorMode, rewrite_github_raw_to_jsdelivr,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as JsonValue, json};
 use yaml_serde::Value as YamlValue;
@@ -109,7 +112,7 @@ pub struct ConvertRuleTemplateSpec {
     #[serde(default)]
     pub final_target: String,
     #[serde(default)]
-    pub download_mirror: String,
+    pub download_mirror: u8,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -126,7 +129,7 @@ pub struct ConvertConfigRequest {
     #[serde(default)]
     pub template: Option<ConvertRuleTemplateSpec>,
     #[serde(default)]
-    pub download_mirror: String,
+    pub download_mirror: u8,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -451,21 +454,18 @@ fn build_auto_region_groups(nodes: &[NodeIr]) -> (Vec<GroupIr>, Vec<String>) {
     (groups, names)
 }
 
-fn apply_mirror_to_url(url: &str, mirror: &str) -> String {
+fn apply_mirror_to_url(url: &str, mode: DownloadMirrorMode) -> String {
     let trimmed = url.trim();
-    let m = mirror.trim();
-    if m.is_empty() {
+    if mode == DownloadMirrorMode::GithubDirect {
         return trimmed.to_owned();
+    }
+    if let Some(cdn) = rewrite_github_raw_to_jsdelivr(trimmed) {
+        return cdn;
     }
     if trimmed.starts_with("https://raw.githubusercontent.com/")
         || trimmed.starts_with("https://github.com/")
     {
-        let prefix = if m.ends_with('/') {
-            m.to_owned()
-        } else {
-            format!("{m}/")
-        };
-        return format!("{prefix}{trimmed}");
+        return format!("{}{trimmed}", BUILTIN_MIRROR_FALLBACKS[0]);
     }
     trimmed.to_owned()
 }
@@ -476,7 +476,7 @@ fn emit_clash_yaml(
     rules: &[RuleIr],
     overwrite_mode: bool,
     template: Option<&ConvertRuleTemplateSpec>,
-    download_mirror: &str,
+    mirror_mode: DownloadMirrorMode,
 ) -> Result<(String, usize, usize), String> {
     let mut root = Map::new();
     root.insert("mixed-port".into(), json!(7890));
@@ -556,7 +556,8 @@ fn emit_clash_yaml(
                 if tag.is_empty() || raw_url.is_empty() {
                     continue;
                 }
-                let final_url = apply_mirror_to_url(raw_url, &tpl.download_mirror);
+                let final_url =
+                    apply_mirror_to_url(raw_url, DownloadMirrorMode::from_code(tpl.download_mirror));
                 let lower_url = raw_url.to_ascii_lowercase();
                 let (ext, fmt) = if lower_url.ends_with(".mrs") {
                     ("mrs", Some("mrs"))
@@ -678,7 +679,7 @@ fn emit_clash_yaml(
         "yaml",
         &mut root,
         &default_converter_anti_leak_dns(),
-        download_mirror,
+        mirror_mode,
     );
 
     let yaml = yaml_serde::to_string(&JsonValue::Object(root))
@@ -852,7 +853,7 @@ fn emit_singbox_json(
     reject_only_groups: &HashSet<String>,
     skipped_rules: &mut Vec<String>,
     template: Option<&ConvertRuleTemplateSpec>,
-    download_mirror: &str,
+    mirror_mode: DownloadMirrorMode,
 ) -> Result<(String, usize, usize), String> {
     let mut outbounds = Vec::new();
     let mut emitted_outbounds: HashSet<String> = HashSet::new();
@@ -964,7 +965,8 @@ fn emit_singbox_json(
                 if tag.is_empty() || raw_url.is_empty() {
                     continue;
                 }
-                let final_url = apply_mirror_to_url(raw_url, &tpl.download_mirror);
+                let final_url =
+                    apply_mirror_to_url(raw_url, DownloadMirrorMode::from_code(tpl.download_mirror));
                 let fmt = if raw_url.to_ascii_lowercase().ends_with(".srs") {
                     "binary"
                 } else {
@@ -1110,7 +1112,7 @@ fn emit_singbox_json(
         "json",
         &mut doc_map,
         &default_converter_anti_leak_dns(),
-        download_mirror,
+        mirror_mode,
     );
     doc_map.insert(
         "experimental".into(),
@@ -1137,13 +1139,12 @@ pub fn convert_subscription_config(req: &ConvertConfigRequest) -> Result<Convert
     }
     let target_yaml = req.target_format.eq_ignore_ascii_case("yaml");
     let overwrite_mode = !req.rule_mode.eq_ignore_ascii_case("preserve");
-    let effective_mirror = if !req.download_mirror.trim().is_empty() {
-        req.download_mirror.trim()
+    let effective_mirror = if req.download_mirror == 1 {
+        DownloadMirrorMode::GithubDirect
+    } else if let Some(tpl) = req.template.as_ref() {
+        DownloadMirrorMode::from_code(tpl.download_mirror)
     } else {
-        req.template
-            .as_ref()
-            .map(|t| t.download_mirror.trim())
-            .unwrap_or("")
+        DownloadMirrorMode::from_code(req.download_mirror)
     };
 
     let mut nodes: Vec<NodeIr> = Vec::new();
@@ -1787,7 +1788,7 @@ mod tests {
         let b64 = STANDARD.encode(uris.as_bytes());
 
         let yaml_res = convert_subscription_config(&ConvertConfigRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             raw_content: b64.clone(),
             target_format: "yaml".into(),
             rule_mode: "overwrite".into(),
@@ -1804,7 +1805,7 @@ mod tests {
         assert!(yaml_res.content.contains("🇯🇵 日本"));
 
         let sb_res = convert_subscription_config(&ConvertConfigRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             raw_content: b64,
             target_format: "json".into(),
             rule_mode: "overwrite".into(),
@@ -1840,7 +1841,7 @@ rules:
   - MATCH,Proxy
 "#;
         let res = convert_subscription_config(&ConvertConfigRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             raw_content: clash.into(),
             target_format: "json".into(),
             rule_mode: "preserve".into(),
@@ -1875,7 +1876,7 @@ rules:
   }
 }"#;
         let res = convert_subscription_config(&ConvertConfigRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             raw_content: sb.into(),
             target_format: "yaml".into(),
             rule_mode: "preserve".into(),
@@ -1916,7 +1917,7 @@ rules:
   - MATCH,节点选择
 "#;
         let res = convert_subscription_config(&ConvertConfigRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             raw_content: clash.into(),
             target_format: "json".into(),
             rule_mode: "preserve".into(),
@@ -1978,7 +1979,7 @@ rules:
 
         let t0 = Instant::now();
         let yaml_preserve = convert_subscription_config(&ConvertConfigRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             raw_content: yaml.clone(),
             target_format: "json".into(),
             rule_mode: "preserve".into(),
@@ -1991,7 +1992,7 @@ rules:
 
         let t1 = Instant::now();
         let yaml_overwrite = convert_subscription_config(&ConvertConfigRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             raw_content: yaml,
             target_format: "json".into(),
             rule_mode: "overwrite".into(),
@@ -2004,7 +2005,7 @@ rules:
 
         let t2 = Instant::now();
         let uri_yaml = convert_subscription_config(&ConvertConfigRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             raw_content: b64.clone(),
             target_format: "yaml".into(),
             rule_mode: "overwrite".into(),
@@ -2017,7 +2018,7 @@ rules:
 
         let t3 = Instant::now();
         let uri_json = convert_subscription_config(&ConvertConfigRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             raw_content: b64,
             target_format: "json".into(),
             rule_mode: "overwrite".into(),
@@ -2076,11 +2077,11 @@ proxies:
                 },
             ],
             final_target: "🐟 漏网之鱼".into(),
-            download_mirror: "https://gh-proxy.com/".into(),
+            download_mirror: 0,
             inline_rules: vec![],
         };
         let yres = convert_subscription_config(&ConvertConfigRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             raw_content: clash.into(),
             target_format: "yaml".into(),
             rule_mode: "overwrite".into(),
@@ -2093,7 +2094,7 @@ proxies:
         let ydoc: JsonValue = yaml_serde::from_str(&yres.content).unwrap();
         assert_eq!(ydoc["profile"]["store-selected"], true);
         assert_eq!(ydoc["profile"]["store-fake-ip"], true);
-        assert!(yres.content.contains("https://gh-proxy.com/https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/BanAD.yaml"));
+        assert!(yres.content.contains("https://fastly.jsdelivr.net/gh/ACL4SSR/ACL4SSR@master/Clash/Providers/BanAD.yaml"));
         assert!(yres.content.contains("RULE-SET,BanAD,REJECT"));
         assert!(yres.content.contains("RULE-SET,AI,🤖 AI"));
         assert!(yres.content.contains("MATCH,🐟 漏网之鱼"));
@@ -2126,11 +2127,11 @@ proxies:
                 },
             ],
             final_target: "🐟 漏网之鱼".into(),
-            download_mirror: "https://gh-proxy.com/".into(),
+            download_mirror: 0,
             inline_rules: vec![],
         };
         let sres = convert_subscription_config(&ConvertConfigRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             raw_content: clash.into(),
             target_format: "json".into(),
             rule_mode: "overwrite".into(),
@@ -2167,7 +2168,7 @@ proxies:
   "route": { "rules": [], "final": "old-group" }
 }"#;
         let sb_res = convert_subscription_config(&ConvertConfigRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             raw_content: sb_native.into(),
             target_format: "json".into(),
             rule_mode: "overwrite".into(),
@@ -2184,7 +2185,7 @@ proxies:
                     target: "REJECT".into(),
                 }],
                 final_target: "PROXY".into(),
-                download_mirror: String::new(),
+                download_mirror: 0,
                 inline_rules: vec![],
             }),
         })
@@ -2207,7 +2208,7 @@ rules:
   - MATCH,Old
 "#;
         let clash_res = convert_subscription_config(&ConvertConfigRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             raw_content: clash_native.into(),
             target_format: "yaml".into(),
             rule_mode: "overwrite".into(),
@@ -2224,7 +2225,7 @@ rules:
                     target: "REJECT".into(),
                 }],
                 final_target: "PROXY".into(),
-                download_mirror: String::new(),
+                download_mirror: 0,
                 inline_rules: vec![],
             }),
         })
@@ -2278,7 +2279,7 @@ proxies:
 
         // Clash YAML: prepend -> rule_set -> append -> MATCH
         let yres = convert_subscription_config(&ConvertConfigRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             raw_content: clash.into(),
             target_format: "yaml".into(),
             rule_mode: "overwrite".into(),
@@ -2299,7 +2300,7 @@ proxies:
                 }],
                 inline_rules: inline_rules.clone(),
                 final_target: "DIRECT".into(),
-                download_mirror: String::new(),
+                download_mirror: 0,
             }),
         })
         .unwrap();
@@ -2335,7 +2336,7 @@ proxies:
 
         // sing-box JSON: leading actions -> prepend -> rule_set -> append (final = DIRECT)
         let sres = convert_subscription_config(&ConvertConfigRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             raw_content: clash.into(),
             target_format: "json".into(),
             rule_mode: "overwrite".into(),
@@ -2356,7 +2357,7 @@ proxies:
                 }],
                 inline_rules: inline_rules.clone(),
                 final_target: "DIRECT".into(),
-                download_mirror: String::new(),
+                download_mirror: 0,
             }),
         })
         .unwrap();
@@ -2387,7 +2388,7 @@ proxies:
 
         // Inline-only template (zero rule_sets) must NOT fall back to hardcoded LAN-only rules
         let y_only = convert_subscription_config(&ConvertConfigRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             raw_content: clash.into(),
             target_format: "yaml".into(),
             rule_mode: "overwrite".into(),
@@ -2403,7 +2404,7 @@ proxies:
                 rule_sets: vec![],
                 inline_rules: inline_rules.clone(),
                 final_target: "🤖 AI".into(),
-                download_mirror: String::new(),
+                download_mirror: 0,
             }),
         })
         .unwrap();
@@ -2428,7 +2429,7 @@ proxies:
         );
 
         let s_only = convert_subscription_config(&ConvertConfigRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             raw_content: clash.into(),
             target_format: "json".into(),
             rule_mode: "overwrite".into(),
@@ -2444,7 +2445,7 @@ proxies:
                 rule_sets: vec![],
                 inline_rules,
                 final_target: "🤖 AI".into(),
-                download_mirror: String::new(),
+                download_mirror: 0,
             }),
         })
         .unwrap();
@@ -2501,7 +2502,7 @@ proxies:
   ]
 }"#;
         let sb_res = convert_subscription_config(&ConvertConfigRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             raw_content: v2ray.into(),
             target_format: "json".into(),
             rule_mode: "overwrite".into(),
@@ -2519,7 +2520,7 @@ proxies:
                 }],
                 inline_rules: vec![],
                 final_target: "Proxy".into(),
-                download_mirror: String::new(),
+                download_mirror: 0,
             }),
         })
         .unwrap();
@@ -2539,7 +2540,7 @@ proxies:
         assert_eq!(trojan["transport"]["type"], "httpupgrade");
 
         let clash_res = convert_subscription_config(&ConvertConfigRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             raw_content: v2ray.into(),
             target_format: "yaml".into(),
             rule_mode: "overwrite".into(),
@@ -2554,7 +2555,7 @@ proxies:
         // Surge `[Proxy]` with Snell (kept in Clash, skipped in sing-box)
         let surge = "[Proxy]\nss = ss, ss.example.com, 8388, encrypt-method=aes-128-gcm, password=pw\nsnell = snell, snell.example.com, 44046, psk=pw, version=3\n";
         let surge_sb = convert_subscription_config(&ConvertConfigRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             raw_content: surge.into(),
             target_format: "json".into(),
             rule_mode: "overwrite".into(),
@@ -2567,7 +2568,7 @@ proxies:
         assert_eq!(surge_sb.node_count, 1);
         assert_eq!(surge_sb.skipped_nodes.len(), 1);
         let surge_clash = convert_subscription_config(&ConvertConfigRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             raw_content: surge.into(),
             target_format: "yaml".into(),
             rule_mode: "overwrite".into(),
@@ -2581,7 +2582,7 @@ proxies:
         // SIP008 JSON
         let sip008 = r#"{"version":1,"servers":[{"remarks":"SIP-HK","server":"hk.example.com","server_port":8388,"method":"aes-256-gcm","password":"pw"}]}"#;
         let sip_res = convert_subscription_config(&ConvertConfigRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             raw_content: sip008.into(),
             target_format: "json".into(),
             rule_mode: "overwrite".into(),
@@ -2602,7 +2603,7 @@ proxies:
             "hy2://pw@hyhop.example.com:443?mport=20000-30000&obfs=salamander&obfs-password=ob&sni=hyhop.example.com#HY2-Hop",
         ].join("\n");
         let mixed_res = convert_subscription_config(&ConvertConfigRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             raw_content: mixed_lines,
             target_format: "json".into(),
             rule_mode: "overwrite".into(),
@@ -2617,7 +2618,7 @@ proxies:
         // Quantumult X `[server_local]`
         let qx_sub = "[server_local]\nshadowsocks=qx.example.com:8388, method=aes-256-gcm, password=pw, tag=QX-1\n";
         let qx_res = convert_subscription_config(&ConvertConfigRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             raw_content: qx_sub.into(),
             target_format: "json".into(),
             rule_mode: "overwrite".into(),
@@ -2639,7 +2640,7 @@ proxies:
         });
         let ssd_uri = format!("ssd://{}", URL_SAFE_NO_PAD.encode(ssd_payload.to_string()));
         let ssd_res = convert_subscription_config(&ConvertConfigRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             raw_content: ssd_uri,
             target_format: "yaml".into(),
             rule_mode: "overwrite".into(),
@@ -2659,7 +2660,7 @@ proxies:
         );
         let ssr_uri = format!("ssr://{}", URL_SAFE_NO_PAD.encode(ssr_inner));
         let ssr_clash = convert_subscription_config(&ConvertConfigRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             raw_content: ssr_uri.clone(),
             target_format: "yaml".into(),
             rule_mode: "overwrite".into(),
@@ -2672,7 +2673,7 @@ proxies:
         assert!(ssr_clash.content.contains("type: ssr"));
         assert!(
             convert_subscription_config(&ConvertConfigRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
                 raw_content: ssr_uri,
                 target_format: "json".into(),
                 rule_mode: "overwrite".into(),
@@ -2716,7 +2717,7 @@ proxies:
   password: secret
 "#;
         let sb_res = convert_subscription_config(&ConvertConfigRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             raw_content: bare.into(),
             target_format: "json".into(),
             rule_mode: "overwrite".into(),
@@ -2734,7 +2735,7 @@ proxies:
         assert!(obs.iter().any(|o| o["tag"] == "Bare-SSH" && o["type"] == "ssh"));
 
         let yaml_res = convert_subscription_config(&ConvertConfigRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             raw_content: bare.into(),
             target_format: "yaml".into(),
             rule_mode: "overwrite".into(),
@@ -2770,7 +2771,7 @@ proxies:
   ]
 }"#;
         let to_yaml = convert_subscription_config(&ConvertConfigRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             raw_content: sb_ep.into(),
             target_format: "yaml".into(),
             rule_mode: "overwrite".into(),
@@ -2788,7 +2789,7 @@ proxies:
         assert_eq!(wg["public-key"], "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=");
 
         let keep_ep = convert_subscription_config(&ConvertConfigRequest {
-            download_mirror: String::new(),
+            download_mirror: 0,
             raw_content: sb_ep.into(),
             target_format: "json".into(),
             rule_mode: "overwrite".into(),
@@ -2812,7 +2813,7 @@ proxies:
             auto_region_groups: false,
             filter_info_nodes: false,
             template: None,
-            download_mirror: String::new(),
+            download_mirror: 0,
         })
         .unwrap();
         let ydoc: YamlValue = yaml_serde::from_str(&yaml_res.content).unwrap();
@@ -2865,7 +2866,7 @@ rules:
             auto_region_groups: false,
             filter_info_nodes: false,
             template: None,
-            download_mirror: "https://edgeone.gh-proxy.org/".into(),
+            download_mirror: 1,
         })
         .unwrap();
         let sdoc: JsonValue = serde_json::from_str(&sb_res.content).unwrap();
@@ -2886,7 +2887,7 @@ rules:
             cn_rs["url"]
                 .as_str()
                 .unwrap()
-                .starts_with("https://edgeone.gh-proxy.org/https://raw.githubusercontent.com/")
+                .starts_with("https://raw.githubusercontent.com/")
         );
         assert!(sdoc["dns"]["rules"].as_array().unwrap().iter().any(|r| {
             r["server"] == "dns-local"
@@ -2901,7 +2902,7 @@ rules:
             auto_region_groups: false,
             filter_info_nodes: false,
             template: None,
-            download_mirror: "https://edgeone.gh-proxy.org/".into(),
+            download_mirror: 1,
         })
         .unwrap();
         let y_pass: YamlValue = yaml_serde::from_str(&clash_pass_injected.content).unwrap();
@@ -2912,7 +2913,7 @@ rules:
             y_pass["rule-providers"]["mio-geosite-cn"]["url"]
                 .as_str()
                 .unwrap()
-                .starts_with("https://edgeone.gh-proxy.org/https://raw.githubusercontent.com/")
+                .starts_with("https://raw.githubusercontent.com/")
         );
 
         // Same-format passthrough: explicit custom dns is preserved untouched
@@ -2926,7 +2927,7 @@ rules:
             auto_region_groups: false,
             filter_info_nodes: false,
             template: None,
-            download_mirror: String::new(),
+            download_mirror: 0,
         })
         .unwrap();
         assert_eq!(clash_pass_keep.content, clash_with_dns.trim());

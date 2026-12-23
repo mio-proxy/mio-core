@@ -9,8 +9,7 @@ import {
   type RunningPackage,
   type UpdateProgress,
 } from "nsh/updater";
-import { DOWNLOAD_MIRROR_OPTIONS } from "./config";
-import type { UpdateSourcePriority } from "./types";
+import type { DownloadMirrorMode } from "./types";
 
 export type { AppUpdate, RunningPackage, UpdateProgress };
 
@@ -49,15 +48,15 @@ export interface UpdateManifestCandidate {
   url: string;
 }
 
-const BUILTIN_APP_MIRRORS: Array<{ label: string; prefix: string }> = DOWNLOAD_MIRROR_OPTIONS.flatMap(
-  (opt) => (opt.value && "label" in opt ? [{ label: opt.label, prefix: opt.value }] : []),
-);
+const BUILTIN_APP_MIRRORS: Array<{ label: string; prefix: string }> = [
+  { label: "gh-proxy.com", prefix: "https://gh-proxy.com/" },
+  { label: "gh-proxy.org", prefix: "https://gh-proxy.org/" },
+];
 
 export function buildAppUpdateManifestCandidates(
   githubUrl: string,
-  priority: UpdateSourcePriority,
+  mode: DownloadMirrorMode,
   directLabel: string,
-  preferredMirror = "",
 ): UpdateManifestCandidate[] {
   const baseRepo = githubUrl.trim().replace(/\/+$/, "");
   const officialUrl = `${baseRepo}/releases/latest/download/latest.json`;
@@ -72,30 +71,14 @@ export function buildAppUpdateManifestCandidates(
     }
   };
 
-  const rawMirror = preferredMirror.trim();
-  const normalizedMirror = rawMirror ? `${rawMirror.replace(/\/+$/, "")}/` : "";
-  const customMirrorCandidate = (): UpdateManifestCandidate | null => {
-    if (!normalizedMirror) return null;
-    const preset = BUILTIN_APP_MIRRORS.find(
-      (m) => m.prefix.toLowerCase() === normalizedMirror.toLowerCase(),
-    );
-    const label = preset
-      ? preset.label
-      : normalizedMirror.replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
-    return { label, url: `${normalizedMirror}${officialUrl}` };
-  };
-
-  const custom = customMirrorCandidate();
-  if (priority === "official") {
+  if (mode === 1) {
     pushUnique(direct);
-    if (custom) pushUnique(custom);
     for (const m of BUILTIN_APP_MIRRORS) {
       pushUnique({ label: m.label, url: `${m.prefix}${officialUrl}` });
     }
     return out;
   }
 
-  if (custom) pushUnique(custom);
   for (const m of BUILTIN_APP_MIRRORS) {
     pushUnique({ label: m.label, url: `${m.prefix}${officialUrl}` });
   }
@@ -146,17 +129,15 @@ function makeAbortError(): Error {
 
 export async function checkAppUpdateWithMirrors(options: {
   githubUrl: string;
-  priority: UpdateSourcePriority;
-  preferredMirror?: string;
+  mirrorMode: DownloadMirrorMode;
   directLabel: string;
   locale: string;
   onSourceAttempt?: (label: string) => void;
 }): Promise<{ update: AppUpdate | null; sourceLabel: string }> {
   const candidates = buildAppUpdateManifestCandidates(
     options.githubUrl,
-    options.priority,
+    options.mirrorMode,
     options.directLabel,
-    options.preferredMirror ?? "",
   );
   let lastErr: unknown = null;
   for (const cand of candidates) {
@@ -176,8 +157,7 @@ export async function checkAppUpdateWithMirrors(options: {
 
 export async function downloadAppUpdateWithMirrors(options: {
   githubUrl: string;
-  priority: UpdateSourcePriority;
-  preferredMirror?: string;
+  mirrorMode: DownloadMirrorMode;
   directLabel: string;
   locale: string;
   expectedVersion: string;
@@ -188,9 +168,8 @@ export async function downloadAppUpdateWithMirrors(options: {
 }): Promise<{ sourceLabel: string }> {
   const candidates = buildAppUpdateManifestCandidates(
     options.githubUrl,
-    options.priority,
+    options.mirrorMode,
     options.directLabel,
-    options.preferredMirror ?? "",
   );
   let boundLabel = options.boundSourceLabel ?? null;
   let lastErr: unknown = null;

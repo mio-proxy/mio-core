@@ -1,6 +1,6 @@
 pub use mio_os::archive::KernelLatestCheckResult;
 use mio_os::archive::{
-    KERNEL_CANCELLED_ERR, KernelProgressGuard, begin_kernel_progress,
+    DownloadMirrorMode, KERNEL_CANCELLED_ERR, KernelProgressGuard, begin_kernel_progress,
     clear_builtin_kernel_marker, copy_adjacent_sidecars, create_staging_dir, current_unix_ms,
     download_with_mirror, extract_to_staging, is_archive_file_name,
     is_kernel_download_cancelled, is_promoted_builtin_kernel, kernel_versions_differ,
@@ -606,14 +606,14 @@ pub fn build_asset_candidates(
 
 fn resolve_latest_asset(
     kind: ClashKernelKind,
-    mirror: Option<&str>,
+    mirror_mode: DownloadMirrorMode,
 ) -> Result<(String, String, String), String> {
     let (os, arch) = host_os_arch();
     let (tag, asset_url, asset_name) = resolve_latest_github_release_asset(
         kind.owner_repo(),
         false,
         "MioCat",
-        mirror,
+        mirror_mode,
         4,
         |tag| build_asset_candidates(kind, tag, os, arch),
     )?;
@@ -628,11 +628,11 @@ fn resolve_latest_asset(
 pub fn check_latest_kernel(
     data_dir: &str,
     kernel_type: &str,
-    mirror: Option<&str>,
+    mirror_mode: DownloadMirrorMode,
 ) -> Result<KernelLatestCheckResult, String> {
     let kind = ClashKernelKind::parse(kernel_type)?;
     let current = detect_kernel(data_dir, kind.id());
-    let (latest_version, _asset_url, asset_name) = resolve_latest_asset(kind, mirror)?;
+    let (latest_version, _asset_url, asset_name) = resolve_latest_asset(kind, mirror_mode)?;
     let has_update = !current.installed || kernel_versions_differ(&current.version, &latest_version);
     Ok(KernelLatestCheckResult {
         kernel_type: kind.id().to_string(),
@@ -647,20 +647,20 @@ pub fn check_latest_kernel(
 pub fn install_latest_kernel(
     data_dir: &str,
     kernel_type: &str,
-    mirror: Option<&str>,
+    mirror_mode: DownloadMirrorMode,
 ) -> Result<KernelInfo, String> {
     let kind = ClashKernelKind::parse(kernel_type)?;
     let _progress_guard = KernelProgressGuard;
     begin_kernel_progress("checking");
 
-    let (latest_version, asset_url, asset_name) = resolve_latest_asset(kind, mirror)?;
+    let (latest_version, asset_url, asset_name) = resolve_latest_asset(kind, mirror_mode)?;
 
     if is_kernel_download_cancelled() {
         return Err(KERNEL_CANCELLED_ERR.to_string());
     }
 
     set_kernel_progress_phase("downloading", Some(&latest_version));
-    let bytes = download_with_mirror(&asset_url, "MioCat", mirror)?;
+    let bytes = download_with_mirror(&asset_url, "MioCat", mirror_mode)?;
 
     if is_kernel_download_cancelled() {
         return Err(KERNEL_CANCELLED_ERR.to_string());

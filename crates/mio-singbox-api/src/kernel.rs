@@ -1,7 +1,7 @@
 use crate::version::validate_singbox_version;
 pub use mio_os::archive::KernelLatestCheckResult;
 use mio_os::archive::{
-    KERNEL_CANCELLED_ERR, KernelProgressGuard, begin_kernel_progress,
+    DownloadMirrorMode, KERNEL_CANCELLED_ERR, KernelProgressGuard, begin_kernel_progress,
     clear_builtin_kernel_marker, copy_adjacent_sidecars, create_staging_dir, current_unix_ms,
     download_with_mirror, extract_to_staging, is_archive_file_name,
     is_kernel_download_cancelled, is_promoted_builtin_kernel, kernel_versions_differ,
@@ -361,7 +361,7 @@ fn install_bytes_staged(
 
 fn resolve_singbox_latest_asset(
     kernel_type: &str,
-    mirror: Option<&str>,
+    mirror_mode: DownloadMirrorMode,
 ) -> Result<(String, String, String), String> {
     let (os, arch, ext) = target_asset_suffix();
     let parsed_type = parse_kernel_type(kernel_type)?;
@@ -378,7 +378,7 @@ fn resolve_singbox_latest_asset(
         owner_repo,
         want_prerelease,
         "MioBox",
-        mirror,
+        mirror_mode,
         4,
         |tag| {
             if is_ref1nd {
@@ -396,10 +396,10 @@ fn resolve_singbox_latest_asset(
 pub fn check_latest_kernel(
     data_dir: &str,
     kernel_type: &str,
-    mirror: Option<&str>,
+    mirror_mode: DownloadMirrorMode,
 ) -> Result<KernelLatestCheckResult, String> {
     let current = detect_kernel(data_dir);
-    let (tag, _asset_url, asset_name) = resolve_singbox_latest_asset(kernel_type, mirror)?;
+    let (tag, _asset_url, asset_name) = resolve_singbox_latest_asset(kernel_type, mirror_mode)?;
     let latest_version = tag.trim_start_matches(['v', 'V']).to_string();
     let has_update = !current.installed || kernel_versions_differ(&current.version, &latest_version);
     Ok(KernelLatestCheckResult {
@@ -415,19 +415,19 @@ pub fn check_latest_kernel(
 pub fn install_latest_kernel(
     data_dir: &str,
     kernel_type: &str,
-    mirror: Option<&str>,
+    mirror_mode: DownloadMirrorMode,
 ) -> Result<KernelInfo, String> {
     let _progress_guard = KernelProgressGuard;
     begin_kernel_progress("checking");
 
-    let (tag, asset_url, asset_name) = resolve_singbox_latest_asset(kernel_type, mirror)?;
+    let (tag, asset_url, asset_name) = resolve_singbox_latest_asset(kernel_type, mirror_mode)?;
 
     if is_kernel_download_cancelled() {
         return Err(KERNEL_CANCELLED_ERR.to_string());
     }
 
     set_kernel_progress_phase("downloading", Some(&tag));
-    let bytes = download_with_mirror(&asset_url, "MioBox", mirror)?;
+    let bytes = download_with_mirror(&asset_url, "MioBox", mirror_mode)?;
 
     if is_kernel_download_cancelled() {
         return Err(KERNEL_CANCELLED_ERR.to_string());
