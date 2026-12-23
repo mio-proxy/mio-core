@@ -40,6 +40,56 @@ const DEFAULT_FAKE_IP_FILTER: &[&str] = &[
     "+.pool.ntp.org",
     "localhost.ptlogin2.qq.com",
 ];
+const DNS_CN_RULESET_TAG: &str = "mio-geosite-cn";
+const DEFAULT_CLASH_CN_MRS_URL: &str =
+    "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/cn.mrs";
+const RAW_CLASH_CN_MRS_URL: &str =
+    "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.mrs";
+const DEFAULT_SINGBOX_CN_SRS_URL: &str =
+    "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geosite/cn.srs";
+const RAW_SINGBOX_CN_SRS_URL: &str =
+    "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/cn.srs";
+
+pub(crate) fn resolve_dns_cn_ruleset_url(format: &str, download_mirror: &str) -> String {
+    let is_yaml = format.eq_ignore_ascii_case("yaml");
+    let default_url = if is_yaml {
+        DEFAULT_CLASH_CN_MRS_URL
+    } else {
+        DEFAULT_SINGBOX_CN_SRS_URL
+    };
+    let raw_url = if is_yaml {
+        RAW_CLASH_CN_MRS_URL
+    } else {
+        RAW_SINGBOX_CN_SRS_URL
+    };
+    let m = download_mirror.trim();
+    if m.is_empty() {
+        return default_url.to_owned();
+    }
+    if m.contains("jsdelivr.net") {
+        let base = if m.starts_with("http://") || m.starts_with("https://") {
+            m.trim_end_matches('/').to_owned()
+        } else {
+            format!("https://{}", m.trim_end_matches('/'))
+        };
+        return default_url.replacen("https://fastly.jsdelivr.net", &base, 1);
+    }
+    let prefix = if m.ends_with('/') {
+        m.to_owned()
+    } else {
+        format!("{m}/")
+    };
+    format!("{prefix}{raw_url}")
+}
+
+fn pin_clash_direct_dns(srv: &str) -> String {
+    let trimmed = srv.trim();
+    if trimmed.contains('#') {
+        trimmed.to_owned()
+    } else {
+        format!("{trimmed}#DIRECT")
+    }
+}
 
 fn default_dns_mode() -> String {
     "follow".to_owned()
@@ -121,6 +171,8 @@ pub struct OverridePipelineRequest {
     pub items: Vec<OverrideStepInput>,
     #[serde(default)]
     pub custom_rules: Vec<CustomRuleInput>,
+    #[serde(default)]
+    pub download_mirror: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -371,7 +423,12 @@ fn parse_singbox_dns_server(
     JsonValue::Object(obj)
 }
 
-pub(crate) fn apply_dns_preset(format: &str, root: &mut Map<String, JsonValue>, dns_cfg: &DnsOverrideConfig) {
+pub(crate) fn apply_dns_preset(
+    format: &str,
+    root: &mut Map<String, JsonValue>,
+    dns_cfg: &DnsOverrideConfig,
+    download_mirror: &str,
+) {
     let mode = dns_cfg.mode.trim().to_ascii_lowercase();
     if mode != "anti-leak" && mode != "custom" {
         return;
@@ -395,6 +452,24 @@ pub(crate) fn apply_dns_preset(format: &str, root: &mut Map<String, JsonValue>, 
     };
 
     if format.eq_ignore_ascii_case("yaml") {
+        let mut providers = root
+            .get("rule-providers")
+            .and_then(JsonValue::as_object)
+            .cloned()
+            .unwrap_or_default();
+        providers.insert(
+            DNS_CN_RULESET_TAG.to_owned(),
+            json!({
+                "type": "http",
+                "behavior": "domain",
+                "format": "mrs",
+                "path": "./ruleset/mio-geosite-cn.mrs",
+                "url": resolve_dns_cn_ruleset_url("yaml", download_mirror),
+                "interval": 86400
+            }),
+        );
+        root.insert("rule-providers".to_owned(), JsonValue::Object(providers));
+
         let mut dns = Map::new();
         dns.insert("enable".to_owned(), JsonValue::Bool(true));
         dns.insert("ipv6".to_owned(), JsonValue::Bool(dns_cfg.ipv6));
@@ -418,21 +493,20 @@ pub(crate) fn apply_dns_preset(format: &str, root: &mut Map<String, JsonValue>, 
             "proxy-server-nameserver".to_owned(),
             JsonValue::Array(domestic.iter().cloned().map(JsonValue::String).collect()),
         );
+        let mut policy = Map::new();
+        policy.insert(
+            format!("rule-set:{DNS_CN_RULESET_TAG}"),
+            JsonValue::Array(
+                domestic
+                    .iter()
+                    .map(|s| JsonValue::String(pin_clash_direct_dns(s)))
+                    .collect(),
+            ),
+        );
+        dns.insert("nameserver-policy".to_owned(), JsonValue::Object(policy));
         dns.insert(
             "nameserver".to_owned(),
-            JsonValue::Array(domestic.into_iter().map(JsonValue::String).collect()),
-        );
-        dns.insert(
-            "fallback".to_owned(),
             JsonValue::Array(overseas.into_iter().map(JsonValue::String).collect()),
-        );
-        dns.insert(
-            "fallback-filter".to_owned(),
-            json!({
-                "geoip": true,
-                "geoip-code": "CN",
-                "ipcidr": ["240.0.0.0/4"]
-            }),
         );
         root.insert("dns".to_owned(), JsonValue::Object(dns));
 
@@ -541,6 +615,12 @@ pub(crate) fn apply_dns_preset(format: &str, root: &mut Map<String, JsonValue>, 
             bypass_rule.insert("server".to_owned(), JsonValue::String("dns-local".to_owned()));
             rules.push(JsonValue::Object(bypass_rule));
         }
+    }
+    rules.push(json!({
+        "rule_set": [DNS_CN_RULESET_TAG],
+        "server": "dns-local"
+    }));
+    if dns_cfg.fake_ip {
         let qtypes = if dns_cfg.ipv6 {
             json!(["A", "AAAA"])
         } else {
@@ -570,6 +650,28 @@ pub(crate) fn apply_dns_preset(format: &str, root: &mut Map<String, JsonValue>, 
             "default_domain_resolver".to_owned(),
             JsonValue::String("dns-local".to_owned()),
         );
+        let cn_srs_url = resolve_dns_cn_ruleset_url("json", download_mirror);
+        let rule_sets = route_map
+            .entry("rule_set".to_owned())
+            .or_insert_with(|| JsonValue::Array(Vec::new()));
+        if let Some(arr) = rule_sets.as_array_mut() {
+            if let Some(existing) = arr.iter_mut().find(|item| {
+                item.get("tag").and_then(JsonValue::as_str) == Some(DNS_CN_RULESET_TAG)
+            }) {
+                if let Some(obj) = existing.as_object_mut() {
+                    obj.insert("type".to_owned(), JsonValue::String("remote".to_owned()));
+                    obj.insert("format".to_owned(), JsonValue::String("binary".to_owned()));
+                    obj.insert("url".to_owned(), JsonValue::String(cn_srs_url));
+                }
+            } else {
+                arr.push(json!({
+                    "tag": DNS_CN_RULESET_TAG,
+                    "type": "remote",
+                    "format": "binary",
+                    "url": cn_srs_url
+                }));
+            }
+        }
     }
 }
 
@@ -1076,7 +1178,7 @@ pub fn apply_override_pipeline(req: &OverridePipelineRequest) -> Result<Override
     let mut logs = Vec::new();
     let mut applied_overrides = 0usize;
 
-    apply_dns_preset(&req.format, &mut root, &req.dns_preset);
+    apply_dns_preset(&req.format, &mut root, &req.dns_preset, &req.download_mirror);
 
     for step in &req.items {
         match step.kind.trim().to_ascii_lowercase().as_str() {
@@ -1162,6 +1264,7 @@ rules:
     #[test]
     fn js_script_transforms_clash_yaml_and_captures_console() {
         let req = OverridePipelineRequest {
+            download_mirror: String::new(),
             format: "yaml".into(),
             raw_content: SAMPLE_YAML.into(),
             profile_name: "TestSub".into(),
@@ -1194,6 +1297,7 @@ rules:
     #[test]
     fn js_script_transforms_singbox_json_in_place() {
         let req = OverridePipelineRequest {
+            download_mirror: String::new(),
             format: "json".into(),
             raw_content: SAMPLE_SINGBOX.into(),
             profile_name: "BoxSub".into(),
@@ -1236,6 +1340,7 @@ rules:
     #[test]
     fn js_script_reports_syntax_error() {
         let req = OverridePipelineRequest {
+            download_mirror: String::new(),
             format: "json".into(),
             raw_content: SAMPLE_SINGBOX.into(),
             profile_name: "BoxSub".into(),
@@ -1263,6 +1368,7 @@ tun:
   mtu: 1400
 "#;
         let req = OverridePipelineRequest {
+            download_mirror: String::new(),
             format: "yaml".into(),
             raw_content: SAMPLE_YAML.into(),
             profile_name: "MergeTest".into(),
@@ -1287,6 +1393,7 @@ tun:
     #[test]
     fn custom_rules_respect_match_and_singbox_sniff_order() {
         let yaml_req = OverridePipelineRequest {
+            download_mirror: String::new(),
             format: "yaml".into(),
             raw_content: SAMPLE_YAML.into(),
             profile_name: "RuleYaml".into(),
@@ -1323,6 +1430,7 @@ tun:
         assert_eq!(yrules.last().unwrap().as_str().unwrap(), "MATCH,Proxy");
 
         let sb_req = OverridePipelineRequest {
+            download_mirror: String::new(),
             format: "json".into(),
             raw_content: SAMPLE_SINGBOX.into(),
             profile_name: "RuleBox".into(),
@@ -1375,12 +1483,35 @@ tun:
             dns_preset: dns_cfg.clone(),
             items: vec![],
             custom_rules: vec![],
+            download_mirror: String::new(),
         })
         .unwrap();
         let yv: YamlValue = yaml_serde::from_str(&yaml_res.content).unwrap();
         assert_eq!(yv["dns"]["enable"].as_bool(), Some(true));
         assert_eq!(yv["dns"]["enhanced-mode"].as_str(), Some("fake-ip"));
         assert_eq!(yv["dns"]["respect-rules"].as_bool(), Some(true));
+        assert!(yv["dns"]["fallback-filter"].is_null());
+        assert_eq!(yv["rule-providers"]["mio-geosite-cn"]["format"].as_str(), Some("mrs"));
+        assert!(
+            yv["rule-providers"]["mio-geosite-cn"]["url"]
+                .as_str()
+                .unwrap()
+                .contains("fastly.jsdelivr.net")
+        );
+        assert!(
+            yv["dns"]["nameserver"]
+                .as_sequence()
+                .unwrap()
+                .iter()
+                .any(|v| v.as_str() == Some("https://1.1.1.1/dns-query"))
+        );
+        assert!(
+            yv["dns"]["nameserver-policy"]["rule-set:mio-geosite-cn"]
+                .as_sequence()
+                .unwrap()
+                .iter()
+                .all(|v| v.as_str().is_some_and(|s| s.ends_with("#DIRECT")))
+        );
         assert!(yv["sniffer"]["enable"].as_bool() == Some(true));
 
         let sb_res = apply_override_pipeline(&OverridePipelineRequest {
@@ -1390,6 +1521,7 @@ tun:
             dns_preset: dns_cfg,
             items: vec![],
             custom_rules: vec![],
+            download_mirror: "https://gh-proxy.org/".into(),
         })
         .unwrap();
         let sv: JsonValue = serde_json::from_str(&sb_res.content).unwrap();
@@ -1399,6 +1531,20 @@ tun:
         assert!(servers.iter().any(|s| s["tag"] == "dns-remote" && s["type"] == "https" && s["detour"] == "proxy"));
         assert!(servers.iter().any(|s| s["tag"] == "dns-fakeip" && s["type"] == "fakeip"));
         assert_eq!(sv["route"]["default_domain_resolver"], "dns-local");
+        let rs = sv["route"]["rule_set"].as_array().unwrap();
+        let cn_rs = rs.iter().find(|r| r["tag"] == "mio-geosite-cn").unwrap();
+        assert_eq!(cn_rs["format"], "binary");
+        assert!(
+            cn_rs["url"]
+                .as_str()
+                .unwrap()
+                .starts_with("https://gh-proxy.org/https://raw.githubusercontent.com/")
+        );
+        let dns_rules = sv["dns"]["rules"].as_array().unwrap();
+        assert!(dns_rules.iter().any(|r| {
+            r["server"] == "dns-local"
+                && r["rule_set"].as_array().is_some_and(|a| a.iter().any(|t| t == "mio-geosite-cn"))
+        }));
     }
 
     #[test]
@@ -1454,6 +1600,7 @@ tun:
 
         let t0 = Instant::now();
         let yaml_res = apply_override_pipeline(&OverridePipelineRequest {
+            download_mirror: String::new(),
             format: "yaml".into(),
             raw_content: yaml,
             profile_name: "PerfYaml".into(),
@@ -1479,6 +1626,7 @@ tun:
 
         let t1 = Instant::now();
         let sb_res = apply_override_pipeline(&OverridePipelineRequest {
+            download_mirror: String::new(),
             format: "json".into(),
             raw_content: sb_raw,
             profile_name: "PerfBox".into(),
@@ -1607,6 +1755,7 @@ append-rules:
 "#;
 
         let res = apply_override_pipeline(&OverridePipelineRequest {
+            download_mirror: String::new(),
             format: "yaml".into(),
             raw_content: clash_raw.into(),
             profile_name: "ClashRealWorld".into(),
@@ -1790,6 +1939,7 @@ module.exports = function(config, profileName) {
 "#;
 
         let res = apply_override_pipeline(&OverridePipelineRequest {
+            download_mirror: String::new(),
             format: "json".into(),
             raw_content: sb_raw.into(),
             profile_name: "BoxRealWorld".into(),
@@ -1882,6 +2032,7 @@ module.exports = function(config, profileName) {
     fn js_script_handles_runtime_errors_and_invalid_returns_cleanly() {
         let mk = |script: &str| {
             apply_override_pipeline(&OverridePipelineRequest {
+            download_mirror: String::new(),
                 format: "yaml".into(),
                 raw_content: SAMPLE_YAML.into(),
                 profile_name: "ErrTest".into(),
@@ -1940,6 +2091,7 @@ module.exports = function(config, profileName) {
         let url = format!("http://{addr}/override.js");
         let f1 = crate::connectivity::fetch_subscription(&url, None, 3000, Some("MioTest/1.0")).unwrap();
         let r1 = apply_override_pipeline(&OverridePipelineRequest {
+            download_mirror: String::new(),
             format: "yaml".into(),
             raw_content: SAMPLE_YAML.into(),
             profile_name: "RemoteTest".into(),
@@ -1959,6 +2111,7 @@ module.exports = function(config, profileName) {
             r#"function main(cfg) { cfg["external-ui-name"] = "v2"; return cfg; }"#.to_owned();
         let f2 = crate::connectivity::fetch_subscription(&url, None, 3000, Some("MioTest/1.0")).unwrap();
         let r2 = apply_override_pipeline(&OverridePipelineRequest {
+            download_mirror: String::new(),
             format: "yaml".into(),
             raw_content: SAMPLE_YAML.into(),
             profile_name: "RemoteTest".into(),

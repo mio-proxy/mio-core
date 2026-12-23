@@ -90,6 +90,7 @@ export interface OverridePipelineRequest {
   dnsPreset: DnsOverrideConfig;
   items: Array<{ id: string; name: string; kind: OverrideKind; content: string }>;
   customRules: CustomRuleItem[];
+  downloadMirror?: string;
 }
 
 export interface OverridePipelineResult {
@@ -157,6 +158,7 @@ export interface ConvertConfigRequest {
   autoRegionGroups: boolean;
   filterInfoNodes: boolean;
   template?: ConvertRuleTemplateSpec;
+  downloadMirror?: string;
 }
 
 export interface ConvertConfigResult {

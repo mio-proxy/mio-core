@@ -1288,6 +1288,7 @@ async function buildEffectiveProfileContent(
     dnsPreset: prefs.dnsOverride,
     items: steps,
     customRules: enabledRules,
+    downloadMirror: prefs.downloadMirror,
   });
 
   if (emitLogs && res.logs.length > 0) {
@@ -2942,6 +2943,7 @@ export async function prepareLocalProfileContent(
       ruleMode,
       autoRegionGroups: convertConfig.autoRegionGroups ?? true,
       filterInfoNodes: convertConfig.filterInfoNodes ?? true,
+      downloadMirror: preferences().downloadMirror,
       ...(templateSpec ? { template: templateSpec } : {}),
     });
     const skippedCount = converted.skippedRules.length;
@@ -3050,6 +3052,7 @@ export async function fetchAndPrepareSubscription(
       ruleMode,
       autoRegionGroups: cfg?.autoRegionGroups ?? true,
       filterInfoNodes: cfg?.filterInfoNodes ?? true,
+      downloadMirror: preferences().downloadMirror,
       ...(templateSpec ? { template: templateSpec } : {}),
     });
     finalContent = converted.content;
