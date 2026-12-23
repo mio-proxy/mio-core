@@ -75,11 +75,65 @@ pub fn mark_macos_tray_icon_template() -> bool {
     }
 }
 
+/// Toggle macOS Dock icon / running dot visibility when hiding to or reopening
+/// from the menu bar status item. No-op off macOS or under `Prohibited` policy.
+pub fn set_macos_dock_visible(visible: bool) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        fn apply(mtm: objc2::MainThreadMarker, visible: bool) -> bool {
+            use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+
+            let app = NSApplication::sharedApplication(mtm);
+            let current = app.activationPolicy();
+            if current == NSApplicationActivationPolicy::Prohibited {
+                return false;
+            }
+            let target = if visible {
+                NSApplicationActivationPolicy::Regular
+            } else {
+                NSApplicationActivationPolicy::Accessory
+            };
+            let ok = if current != target {
+                app.setActivationPolicy(target)
+            } else {
+                true
+            };
+            if visible {
+                #[allow(deprecated)]
+                app.activateIgnoringOtherApps(true);
+            }
+            ok
+        }
+
+        if let Some(mtm) = objc2::MainThreadMarker::new() {
+            return apply(mtm, visible);
+        }
+        dispatch2::DispatchQueue::main().exec_async(move || {
+            if let Some(mtm) = objc2::MainThreadMarker::new() {
+                let _ = apply(mtm, visible);
+            }
+        });
+        return true;
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = visible;
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn mark_macos_tray_icon_template_returns_false_off_macos() {
         assert!(!super::mark_macos_tray_icon_template());
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn set_macos_dock_visible_returns_false_off_macos() {
+        assert!(!super::set_macos_dock_visible(false));
+        assert!(!super::set_macos_dock_visible(true));
     }
 }

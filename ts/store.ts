@@ -920,6 +920,7 @@ export function onWindowVisibilityChanged(visible: boolean): void {
   }
 
   activeAdapter?.setUiActive?.(visible);
+  activeAdapter?.setDockVisible?.(visible);
 
   if (!visible) {
     stopCorePolling();

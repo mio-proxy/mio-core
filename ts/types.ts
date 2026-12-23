@@ -629,6 +629,7 @@ export interface ProxyCoreAdapter {
   openDirectory(path: string): Promise<void>;
   trimWorkingSet(): boolean;
   markTrayIconTemplate?(): boolean;
+  setDockVisible?(visible: boolean): boolean;
   resolveProcessIcons?(paths: string[]): Promise<Record<string, string>>;
   setCrashLogDir?(dataDir: string): void;
   recordGuiCrash?(source: string, message: string, stack: string): string;
