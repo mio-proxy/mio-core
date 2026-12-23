@@ -304,8 +304,8 @@ dependencies = [
 
 [[package]]
 name = "easysub-codec"
-version = "0.1.0"
-source = "git+https://github.com/mio-proxy/easysub?branch=main#106e77aaf319a976ace8a34a15372f988ee1eed0"
+version = "0.2.0"
+source = "git+https://github.com/mio-proxy/easysub?branch=main#d23a19a005c80c353e16a1c9ee7bbb07b7b7074f"
 dependencies = [
  "base64 0.22.1",
  "serde",
