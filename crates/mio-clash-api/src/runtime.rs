@@ -1,16 +1,20 @@
 use crate::kernel::ClashKernelKind;
 use mio_os::crash::{KernelCrashCapture, is_crash_start_line};
-use mio_os::helper::{self, HelperStartRequest};
+use mio_os::helper;
+#[cfg(not(target_os = "android"))]
+use mio_os::helper::HelperStartRequest;
 use mio_os::privilege::is_elevated;
-use mio_os::process::{
-    CoreLogBuffer, CoreStatePoll, JobHandle, attach_kill_on_close_job, cmd_no_window, now_hms,
-    strip_ansi,
-};
+use mio_os::process::{CoreLogBuffer, CoreStatePoll, JobHandle, now_hms, strip_ansi};
+#[cfg(not(target_os = "android"))]
+use mio_os::process::{attach_kill_on_close_job, cmd_no_window};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet, VecDeque};
+#[cfg(not(target_os = "android"))]
 use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::process::{Child, Stdio};
+use std::process::Child;
+#[cfg(not(target_os = "android"))]
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -505,10 +509,14 @@ pub fn stop_core() -> Result<bool, String> {
         ui_cond.1.notify_all();
     }
 
-    let mut stopped = false;
-    if (via_helper || was_attached) && helper::stop_kernel(true).unwrap_or(false) {
-        stopped = true;
-    }
+    #[cfg(target_os = "android")]
+    let mut stopped = {
+        let _ = (via_helper, was_attached);
+        let _ = mio_os::android_vpn::request_vpn_stop();
+        true
+    };
+    #[cfg(not(target_os = "android"))]
+    let mut stopped = (via_helper || was_attached) && helper::stop_kernel(true).unwrap_or(false);
     if let Some(ref mut child) = child_opt {
         let _ = child.kill();
         let _ = child.wait();
@@ -548,7 +556,161 @@ fn ingest_helper_logs(
     Some(status)
 }
 
+#[cfg(target_os = "android")]
+fn start_core_android(req: StartMihomoRequest) -> Result<(), String> {
+    let _ = stop_core();
+
+    let prepared_yaml = crate::android_core::normalize_android_runtime_yaml(&req.runtime_yaml)?;
+    let data_dir = Path::new(&req.data_dir);
+    let runtime_dir = mio_os::storage::local_runtime_dir(data_dir);
+    let _ = std::fs::create_dir_all(&runtime_dir);
+    let _ = std::fs::write(runtime_dir.join("runtime-config.yaml"), &prepared_yaml);
+
+    let _start_code = mio_os::android_vpn::request_vpn_start(&prepared_yaml)?;
+
+    let wait_deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        match mio_os::android_vpn::vpn_status() {
+            Ok(st) if st == "running" => break,
+            Ok(st) if st.starts_with("error:") => {
+                return Err(st.trim_start_matches("error:").trim().to_string());
+            }
+            Ok(st) if st == "stopped" => {
+                return Err("Android VPN was cancelled or stopped".to_string());
+            }
+            Ok(_) | Err(_) => {
+                if Instant::now() >= wait_deadline {
+                    let _ = mio_os::android_vpn::request_vpn_stop();
+                    return Err("Timed out waiting for Android VPN startup".to_string());
+                }
+                std::thread::sleep(Duration::from_millis(150));
+            }
+        }
+    }
+
+    let check_url = format!("{}/version", req.controller_base_url.trim_end_matches('/'));
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .proxy(None)
+        .timeout_global(Some(Duration::from_millis(600)))
+        .http_status_as_error(false)
+        .build()
+        .into();
+
+    let api_deadline = Instant::now() + Duration::from_secs(10);
+    let mut ready = false;
+    while Instant::now() < api_deadline {
+        let mut builder = agent.get(&check_url);
+        if !req.controller_secret.is_empty() {
+            builder = builder.header("Authorization", &format!("Bearer {}", req.controller_secret));
+        }
+        if let Ok(resp) = builder.call() {
+            let code = resp.status().as_u16();
+            if code < 400 || code == 401 {
+                ready = true;
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(120));
+    }
+
+    if !ready {
+        let _ = stop_core();
+        return Err("Embedded Concord Clash API did not become ready within 10s".to_string());
+    }
+
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let running_flag = Arc::new(AtomicBool::new(true));
+    let ws_logs_connected = Arc::new(AtomicBool::new(false));
+    let telemetry = Arc::new(Mutex::new(TelemetryState::default()));
+
+    let (connections_active, connections_cond, ui_active, ui_cond) = {
+        let mut mgr = global_mgr()
+            .lock()
+            .map_err(|_| "mihomo lock poisoned".to_string())?;
+        mgr.child = None;
+        mgr.job = None;
+        mgr.via_helper = false;
+        mgr.attached = false;
+        mgr.pid = std::process::id();
+        mgr.kernel_name = "concord".to_string();
+        mgr.started_at = Some(Instant::now());
+        mgr.controller_base_url = req.controller_base_url.clone();
+        mgr.controller_secret = req.controller_secret.clone();
+        mgr.stop_flag = stop_flag.clone();
+        mgr.running = running_flag.clone();
+        mgr.telemetry = telemetry.clone();
+        (
+            mgr.connections_active.clone(),
+            mgr.connections_cond.clone(),
+            mgr.ui_active.clone(),
+            mgr.ui_cond.clone(),
+        )
+    };
+
+    {
+        let sf = stop_flag.clone();
+        let rf = running_flag.clone();
+        let tel = telemetry.clone();
+        let crash_data_dir = req.data_dir.clone();
+        std::thread::spawn(move || {
+            while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(500));
+                if sf.load(Ordering::Relaxed) || !rf.load(Ordering::Relaxed) {
+                    break;
+                }
+                match mio_os::android_vpn::vpn_status() {
+                    Ok(st) if st == "running" || st == "starting" => {}
+                    Ok(st) => {
+                        if let Ok(mut mgr) = global_mgr().lock() {
+                            mgr.pid = 0;
+                            mgr.started_at = None;
+                            rf.store(false, Ordering::SeqCst);
+                        }
+                        if st.starts_with("error:")
+                            && let Ok(mut guard) = tel.lock()
+                        {
+                            let msg = st.trim_start_matches("error:").trim().to_string();
+                            guard.finalize_and_record_crash(
+                                &crash_data_dir,
+                                "concord",
+                                None,
+                                &msg,
+                                true,
+                            );
+                        }
+                        break;
+                    }
+                    Err(_) => {}
+                }
+            }
+        });
+    }
+
+    spawn_mihomo_collectors(
+        req.controller_ws_base_url,
+        req.controller_secret,
+        req.log_level,
+        "concord".to_string(),
+        stop_flag,
+        running_flag,
+        connections_active,
+        connections_cond,
+        ui_active,
+        ui_cond,
+        telemetry,
+        ws_logs_connected,
+    );
+    Ok(())
+}
+
 pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        return start_core_android(req);
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
     let use_helper = if req.tun_enabled && !is_elevated() {
         if helper::is_helper_available() {
             true
@@ -893,6 +1055,7 @@ pub fn start_core(req: StartMihomoRequest) -> Result<(), String> {
         ws_logs_connected,
     );
     Ok(())
+    }
 }
 
 fn probe_clash_version(base_url: &str, secret: &str, timeout_ms: u64) -> Result<(), String> {
@@ -946,6 +1109,10 @@ pub fn attach_core(req: AttachMihomoRequest) -> Result<(), String> {
         mgr.via_helper = via_helper;
         mgr.attached = true;
         mgr.pid = pid;
+        #[cfg(target_os = "android")]
+        {
+            mgr.kernel_name = "concord".to_string();
+        }
         mgr.started_at = Some(Instant::now());
         mgr.controller_base_url = base.clone();
         mgr.controller_secret = req.controller_secret.clone();
@@ -975,6 +1142,34 @@ pub fn attach_core(req: AttachMihomoRequest) -> Result<(), String> {
                 std::thread::sleep(Duration::from_secs(2));
                 if sf.load(Ordering::Relaxed) || !rf.load(Ordering::Relaxed) {
                     break;
+                }
+                #[cfg(target_os = "android")]
+                match mio_os::android_vpn::vpn_status() {
+                    Ok(st) if st == "running" || st == "starting" => {}
+                    Ok(st) => {
+                        if let Ok(mut mgr) = global_mgr().lock()
+                            && mgr.attached
+                        {
+                            mgr.pid = 0;
+                            mgr.attached = false;
+                            mgr.started_at = None;
+                            rf.store(false, Ordering::SeqCst);
+                        }
+                        if st.starts_with("error:")
+                            && let Ok(mut guard) = tel.lock()
+                        {
+                            let msg = st.trim_start_matches("error:").trim().to_string();
+                            guard.finalize_and_record_crash(
+                                &crash_data_dir,
+                                "concord",
+                                None,
+                                &msg,
+                                true,
+                            );
+                        }
+                        break;
+                    }
+                    Err(_) => {}
                 }
                 if via_helper
                     && let Some(st) = ingest_helper_logs(&tel, &mut helper_seq, !ws_conn.load(Ordering::Relaxed))

@@ -866,3 +866,17 @@ export function FolderIcon(props: IconProps) {
     />
   );
 }
+
+// ellipsis (more horizontal)
+export function MoreHorizontalIcon(props: IconProps) {
+  return (
+    <VectorIcon
+      {...props}
+      shapes={[
+        { kind: "circle", cx: 5.5, cy: 12, r: 1.5 },
+        { kind: "circle", cx: 12, cy: 12, r: 1.5 },
+        { kind: "circle", cx: 18.5, cy: 12, r: 1.5 },
+      ]}
+    />
+  );
+}

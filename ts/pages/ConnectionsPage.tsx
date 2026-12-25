@@ -1,5 +1,6 @@
-import { Image, List, Scroll, Text, View, computed, createMotion, effect, signal } from "nsh";
+import { Image, List, Scroll, Text, View, computed, createMotion, effect, platform, safeArea, signal } from "nsh";
 import { Input } from "nsh/base";
+import { BackHandler } from "nsh/mobile";
 import {
   AppleButton,
   AppleCard,
@@ -41,6 +42,7 @@ function extractSuggestedSuffix(host: string): string {
 }
 
 export function ConnectionsPage() {
+  const isMobile = !platform.desktop;
   const query = signal("");
   const filter = signal<ConnectionFilter>("all");
   const selectedId = signal<string | null>(null);
@@ -56,6 +58,20 @@ export function ConnectionsPage() {
   const modalProcRaw = signal("");
   const dark = () => isDark();
   const drawerMotion = createMotion({ initial: { opacity: 0, translateX: 32 } });
+
+  if (isMobile) {
+    BackHandler.on("press", () => {
+      if (ruleModalOpen()) {
+        ruleModalOpen.set(false);
+        return true;
+      }
+      if (selectedId() !== null) {
+        selectedId.set(null);
+        return true;
+      }
+      return false;
+    });
+  }
 
   const openDetail = (id: string) => {
     const wasOpen = selectedId() !== null;
@@ -172,13 +188,13 @@ export function ConnectionsPage() {
 
   const detailRowReactive = (label: string, getValue: () => string) => (
     <View selectable class="flex-col gap-0.5 py-2 border-b border-black/[0.05] dark:border-white/[0.06]">
-      <Text class="text-[11px] font-medium text-[#5C5C62] dark:text-[#8E8E93]">{label}</Text>
-      <Text class="text-[12.5px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">{getValue() || "—"}</Text>
+      <Text class={`${isMobile ? "text-[13px]" : "text-[11px]"} font-medium text-[#5C5C62] dark:text-[#8E8E93]`}>{label}</Text>
+      <Text class={`${isMobile ? "text-[14.5px]" : "text-[12.5px]"} font-medium text-[#1D1D1F] dark:text-[#F5F5F7]`}>{getValue() || "—"}</Text>
     </View>
   );
 
   return (
-    <View class="flex-1 flex-col min-h-0 p-4 gap-3.5">
+    <View class={isMobile ? "flex-1 flex-col min-h-0 p-3 gap-2.5" : "flex-1 flex-col min-h-0 p-4 gap-3.5"}>
       <View class="flex-row items-center justify-between gap-2.5 shrink-0 flex-wrap">
         <AppleIconButton
           size="md"
@@ -188,20 +204,20 @@ export function ConnectionsPage() {
           onPress={() => void closeAllConnectionsAction()}
         />
 
-        <View class={`flex-1 min-w-[200px] h-[34px] px-3 rounded-[9px] ${inputSurfaceClass()} flex-row items-center gap-2`}>
-          <SearchIcon size={14} color={dark() ? "#8E8E93" : "#5C5C62"} />
+        <View class={`flex-1 min-w-[200px] ${isMobile ? "h-[44px] px-3.5 rounded-[11px]" : "h-[34px] px-3 rounded-[9px]"} ${inputSurfaceClass()} flex-row items-center gap-2`}>
+          <SearchIcon size={isMobile ? 17 : 14} color={dark() ? "#8E8E93" : "#5C5C62"} />
           <Input
             value={query()}
             onChange={({ value }) => query.set(value)}
             placeholder={t("connSearchPlaceholder")}
-            class="flex-1 text-[13px] text-[#1D1D1F] dark:text-[#F5F5F7]"
+            class={`flex-1 ${isMobile ? "text-[15px]" : "text-[13px]"} text-[#1D1D1F] dark:text-[#F5F5F7]`}
           />
         </View>
 
-        <View class="flex-row items-center gap-2.5 shrink-0">
+        <View class={isMobile ? "flex-row items-center gap-2 w-full" : "flex-row items-center gap-2.5 shrink-0"}>
           <AppleSegmented<ConnectionFilter>
             size="sm"
-            class="w-[216px]"
+            class={isMobile ? "flex-1 min-w-[180px]" : "w-[216px]"}
             value={filter()}
             options={[
               { value: "all", label: t("connFilterAll") },
@@ -223,6 +239,7 @@ export function ConnectionsPage() {
           testID="connections-list"
           class="flex-1 min-h-0"
           contentClass="gap-2 pb-2"
+          style={isMobile ? { paddingBottom: Math.max(safeArea().bottom, 22) } : undefined}
           estimatedItemSize={66}
           each={filtered()}
           keyExtractor={(item) => item.id}
@@ -272,11 +289,11 @@ export function ConnectionsPage() {
                   <View class="flex-row items-center justify-between gap-2">
                     <View class="flex-row items-center gap-2 flex-1 min-w-0">
                       <View class="px-1.5 py-0.5 rounded-[5px] bg-black/[0.06] dark:bg-white/[0.10] shrink-0">
-                        <Text class="text-[10.5px] font-bold uppercase text-[#3A3A3C] dark:text-[#D1D1D6]">
+                        <Text class={`${isMobile ? "text-[11.5px]" : "text-[10.5px]"} font-bold uppercase text-[#3A3A3C] dark:text-[#D1D1D6]`}>
                           {item().metadata.network || "TCP"}
                         </Text>
                       </View>
-                      <Text class="text-[13px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] flex-1 truncate">
+                      <Text class={`${isMobile ? "text-[15px]" : "text-[13px]"} font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] flex-1 truncate`}>
                         {hostTitle()}
                       </Text>
                     </View>
@@ -301,12 +318,12 @@ export function ConnectionsPage() {
                   </View>
 
                   <View class="flex-row items-center justify-between gap-2 mt-1.5">
-                    <Text class="text-[11.5px] text-[#515156] dark:text-[#98989D] flex-1 truncate">
+                    <Text class={`${isMobile ? "text-[13px]" : "text-[11.5px]"} text-[#515156] dark:text-[#98989D] flex-1 truncate`}>
                       {procName() ? `${procName()} · ` : ""}
                       {item().metadata.type} · {item().rule || "final"} →{" "}
                       {maskChain(item().chains, privacyMode(), groupNameSet()).join(" / ") || "direct"}
                     </Text>
-                    <Text class="text-[11.5px] font-medium text-[#515156] dark:text-[#AEAEB2] shrink-0" style={TABULAR_NUMS_STYLE}>
+                    <Text class={`${isMobile ? "text-[13px]" : "text-[11.5px]"} font-medium text-[#515156] dark:text-[#AEAEB2] shrink-0`} style={TABULAR_NUMS_STYLE}>
                       ↑ {formatBytes(item().upload)} · ↓ {formatBytes(item().download)}
                     </Text>
                   </View>

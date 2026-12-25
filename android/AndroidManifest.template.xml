@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="{{PACKAGE_ID}}">
+
+    <permission
+        android:name="{{PACKAGE_ID}}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+        android:protectionLevel="signature" />
+
+    <uses-permission android:name="{{PACKAGE_ID}}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.PROCESS_TEXT" />
+            <data android:mimeType="text/plain" />
+        </intent>
+    </queries>
+
+    <application
+        android:name="com.mioproxy.android.MioApplication"
+        android:label="{{APP_NAME}}"
+        android:icon="@mipmap/ic_launcher"
+        android:allowNativeHeapPointerTagging="false"
+        android:usesCleartextTraffic="true"
+        android:extractNativeLibs="true"
+        android:enableOnBackInvokedCallback="true"
+        android:supportsRtl="true"
+        android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+
+        <provider
+            android:name="com.longbridge.nsh.FilesProvider"
+            android:authorities="{{PACKAGE_ID}}.files"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
+        <provider
+            android:name="com.longbridge.nsh.UpdateApkProvider"
+            android:authorities="{{PACKAGE_ID}}.nsh-updater"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
+        <activity
+            android:name="com.longbridge.nsh.AppActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            {{SCHEMES_FILTER}}
+        </activity>
+
+        <service
+            android:name="com.mioproxy.android.MioVpnService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:process=":vpn"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Proxy traffic through the user-approved {{APP_NAME}} VPN." />
+        </service>
+
+        <provider
+            android:name="com.mioproxy.android.MioVpnProvider"
+            android:authorities="{{PACKAGE_ID}}.vpn-ipc"
+            android:exported="false"
+            android:process=":vpn" />
+
+        <activity
+            android:name="com.mioproxy.android.MioVpnPermissionActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+    </application>
+</manifest>

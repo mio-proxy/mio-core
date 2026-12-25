@@ -33,6 +33,8 @@ export function normalizePlatformKey(raw?: string | null): PlatformKey {
     case "darwin":
     case "osx":
       return "macos";
+    case "android":
+      return "android";
     default:
       return "linux";
   }

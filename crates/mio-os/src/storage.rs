@@ -37,6 +37,7 @@ pub struct DataDirInfo {
     pub can_toggle_portable: bool,
 }
 
+#[cfg(not(target_os = "android"))]
 fn is_dev_or_test_exe_dir(dir: &Path) -> bool {
     let norm = dir.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
     norm.contains("\\target\\")
@@ -68,38 +69,51 @@ fn resolve_exe_dir() -> Option<PathBuf> {
 
 pub fn get_data_dir_info(default_data_dir: &str) -> DataDirInfo {
     let default_trimmed = default_data_dir.trim().to_string();
-    let Some(exe_dir) = resolve_exe_dir() else {
-        return DataDirInfo {
+    #[cfg(target_os = "android")]
+    {
+        DataDirInfo {
             active_dir: default_trimmed.clone(),
             default_dir: default_trimmed,
             portable_dir: String::new(),
             is_portable: false,
             can_toggle_portable: false,
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let Some(exe_dir) = resolve_exe_dir() else {
+            return DataDirInfo {
+                active_dir: default_trimmed.clone(),
+                default_dir: default_trimmed,
+                portable_dir: String::new(),
+                is_portable: false,
+                can_toggle_portable: false,
+            };
         };
-    };
 
-    let marker_path = exe_dir.join(PORTABLE_MARKER_FILE);
-    let portable_dir = exe_dir.join("data");
-    let portable_dir_str = portable_dir.to_string_lossy().to_string();
-    let is_portable = marker_path.is_file();
-    let can_toggle_portable = if is_dev_or_test_exe_dir(&exe_dir) {
-        is_portable
-    } else {
-        is_dir_writable(&exe_dir)
-    };
+        let marker_path = exe_dir.join(PORTABLE_MARKER_FILE);
+        let portable_dir = exe_dir.join("data");
+        let portable_dir_str = portable_dir.to_string_lossy().to_string();
+        let is_portable = marker_path.is_file();
+        let can_toggle_portable = if is_dev_or_test_exe_dir(&exe_dir) {
+            is_portable
+        } else {
+            is_dir_writable(&exe_dir)
+        };
 
-    let active_dir = if is_portable {
-        portable_dir_str.clone()
-    } else {
-        default_trimmed.clone()
-    };
+        let active_dir = if is_portable {
+            portable_dir_str.clone()
+        } else {
+            default_trimmed.clone()
+        };
 
-    DataDirInfo {
-        active_dir,
-        default_dir: default_trimmed,
-        portable_dir: portable_dir_str,
-        is_portable,
-        can_toggle_portable,
+        DataDirInfo {
+            active_dir,
+            default_dir: default_trimmed,
+            portable_dir: portable_dir_str,
+            is_portable,
+            can_toggle_portable,
+        }
     }
 }
 

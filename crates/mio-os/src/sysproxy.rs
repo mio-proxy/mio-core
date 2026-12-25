@@ -614,6 +614,7 @@ pub fn set_system_proxy_with_bypass(
 pub fn open_proxy_terminal(port: u16, title: &str, shell: &str) -> Result<(), String> {
     let http_url = format!("http://127.0.0.1:{port}");
     let socks_url = format!("socks5://127.0.0.1:{port}");
+    #[cfg_attr(not(target_os = "windows"), allow(unused_variables))]
     let clean_title = if title.trim().is_empty() {
         "Mio Proxy"
     } else {

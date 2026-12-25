@@ -1,3 +1,8 @@
 /target/
 **/*.rs.bk
 .DS_Store
+/android/rust-concord/.src/
+/android/rust-concord/dist/
+/android/go-singbox/dist/
+/android/mio-vpn-jni/dist/
+/android/mio-vpn-jni/target/

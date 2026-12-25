@@ -79,6 +79,7 @@ pub fn unprotect_secret(protected: &str) -> Result<String, String> {
     if let Some(raw) = protected.strip_prefix(PLAIN_PREFIX) {
         return Ok(raw.to_string());
     }
+    #[cfg_attr(not(target_os = "windows"), allow(unused_variables))]
     let Some(encoded) = protected.strip_prefix(DPAPI_PREFIX) else {
         return Ok(protected.to_string());
     };

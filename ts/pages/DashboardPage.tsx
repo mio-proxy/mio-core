@@ -1,4 +1,4 @@
-import { Scroll, Text, View, signal } from "nsh";
+import { Scroll, Text, View, platform, signal } from "nsh";
 import { Input, Menu, MenuItem, MenuSeparator } from "nsh/base";
 import {
   AppleButton,
@@ -13,16 +13,21 @@ import {
   isDark,
 } from "../components/AppleUI";
 import {
+  ActivityIcon,
   CheckIcon,
+  ChevronRightIcon,
   EditIcon,
   FileCodeIcon,
   GlobeIcon,
+  PauseIcon,
+  PlayIcon,
   RotateCcwIcon,
   TerminalIcon,
+  TerminalSquareIcon,
   XIcon,
   ZapIcon,
 } from "../components/Icons";
-import { formatBytes, formatDateTime, formatSpeed } from "../format";
+import { formatBytes, formatDateTime, formatSpeed, formatUptime } from "../format";
 import {
   activeTab,
   availableModes,
@@ -31,9 +36,11 @@ import {
   copyProxyCommand,
   getAppBrand,
   getCoreCapabilities,
+  groups,
   ioSummary,
   kernelInfo,
   lastStartError,
+  logs,
   openTerminalWithCurrentProxy,
   openWebUIInBrowser,
   preferences,
@@ -47,8 +54,10 @@ import {
   setOutboundModeAction,
   t,
   testConnectivityAll,
+  toggleService,
   trafficStats,
   updatePreferences,
+  uptimeSeconds,
 } from "../store";
 import { useAccentPalette } from "../theme";
 import type { LogLevel, OutboundMode, ProxyScope } from "../types";
@@ -65,6 +74,7 @@ const LOG_LEVEL_ITEMS = [
 
 export function DashboardPage() {
   const brand = getAppBrand();
+  const isMobile = !platform.desktop;
   const editingPort = signal(false);
   const portDraft = signal(String(preferences().mixedPort));
 
@@ -232,10 +242,10 @@ export function DashboardPage() {
 
   const renderMetricsCards = () => (
     <View class="flex-col gap-3 min-w-0">
-      <View class="flex-row gap-3.5 min-w-0">
+      <View class={isMobile ? "flex-col gap-3 min-w-0" : "flex-row gap-3.5 min-w-0"}>
         <AppleCard
           title={t("cardUpload")}
-          class="flex-1 min-w-0"
+          class={isMobile ? "min-w-0" : "flex-1 min-w-0"}
           right={
             <Text
               class="text-[14px] font-semibold text-[#D97706] dark:text-[#FF9F0A] truncate"
@@ -271,7 +281,7 @@ export function DashboardPage() {
 
         <AppleCard
           title={t("cardDownload")}
-          class="flex-1 min-w-0"
+          class={isMobile ? "min-w-0" : "flex-1 min-w-0"}
           right={
             <Text
               class="text-[14px] font-semibold text-[#34C759] dark:text-[#30D158] truncate"
@@ -306,8 +316,8 @@ export function DashboardPage() {
         </AppleCard>
       </View>
 
-      <View class="flex-row gap-3.5 items-stretch min-w-0">
-        <AppleCard title={t("cardStatus")} class="flex-1 min-w-0">
+      <View class={isMobile ? "flex-col gap-3 min-w-0" : "flex-row gap-3.5 items-stretch min-w-0"}>
+        <AppleCard title={t("cardStatus")} class={isMobile ? "min-w-0" : "flex-1 min-w-0"}>
           <View class="flex-col gap-2.5">
             <View class="flex-row items-center justify-between gap-2">
               <Text class="text-[12.5px] text-[#515156] dark:text-[#98989D]">{t("statMemory")}</Text>
@@ -324,7 +334,7 @@ export function DashboardPage() {
           </View>
         </AppleCard>
 
-        <AppleCard title={t("cardConnections")} class="flex-1 min-w-0">
+        <AppleCard title={t("cardConnections")} class={isMobile ? "min-w-0" : "flex-1 min-w-0"}>
           <View class="flex-col gap-2.5">
             <View class="flex-row items-center justify-between gap-2">
               <Text class="text-[12.5px] text-[#515156] dark:text-[#98989D]">{t("statInbound")}</Text>
@@ -345,7 +355,7 @@ export function DashboardPage() {
 
         <AppleCard
           title={t("cardConnectivity")}
-          class="flex-1 min-w-0"
+          class={isMobile ? "min-w-0" : "flex-1 min-w-0"}
           right={
             <AppleIconButton
               size="sm"
@@ -409,79 +419,572 @@ export function DashboardPage() {
     </View>
   );
 
+  const renderMobileHero = () => {
+    const running = isRunning();
+    const busy = isBusy();
+    const accent = useAccentPalette();
+    const statusLabel = running
+      ? t("statusRunning")
+      : serviceStatus() === "starting"
+        ? t("statusStarting")
+        : serviceStatus() === "restarting"
+          ? t("statusRestarting")
+          : serviceStatus() === "stopping"
+            ? t("statusStopping")
+            : t("statusStopped");
+
+    return (
+      <View class="flex-col gap-3 min-w-0">
+        <View
+          class="rounded-[18px] p-4 border flex-row items-center justify-between gap-3"
+          style={{
+            backgroundColor: running
+              ? dark()
+                ? "rgba(48,209,88,0.14)"
+                : "rgba(52,199,89,0.12)"
+              : dark()
+                ? "rgba(43,43,46,0.92)"
+                : "rgba(255,255,255,0.94)",
+            borderColor: running
+              ? dark()
+                ? "rgba(48,209,88,0.34)"
+                : "rgba(52,199,89,0.30)"
+              : dark()
+                ? "rgba(255,255,255,0.10)"
+                : "rgba(0,0,0,0.07)",
+          }}
+        >
+          <View class="flex-1 min-w-0 gap-1">
+            <Text class={`text-[20px] font-bold tracking-[-0.02em] ${running ? "text-[#248A3D] dark:text-[#30D158]" : "text-[#1D1D1F] dark:text-[#F5F5F7]"}`}>
+              {statusLabel}
+            </Text>
+            <Text class="text-[14px] text-[#515156] dark:text-[#AEAEB2] truncate" style={TABULAR_NUMS_STYLE}>
+              {running
+                ? `${formatUptime(uptimeSeconds())} · ${selectedProfile()?.name ?? t("profileNone")}`
+                : selectedProfile()?.name ?? t("profileNone")}
+            </Text>
+          </View>
+          <View
+            role="button"
+            accessible
+            accessibilityLabel={running ? t("actionStop") : t("actionStart")}
+            onPress={() => {
+              if (!busy) void toggleService();
+            }}
+            class="h-[46px] px-5 rounded-full flex-row items-center justify-center gap-2 shrink-0 active:scale-[0.96] transition-transform duration-150"
+            style={{
+              backgroundColor: running ? "#34C759" : busy ? "#FF9500" : accent.solid,
+            }}
+          >
+            {running ? <PauseIcon size={16} color="#FFFFFF" /> : <PlayIcon size={15} color="#FFFFFF" />}
+            <Text class="text-[15px] font-semibold text-white">
+              {running ? t("actionStop") : busy ? statusLabel : t("actionStart")}
+            </Text>
+          </View>
+        </View>
+
+        <View class="flex-row gap-3 min-w-0">
+          <View
+            testID="mobile-open-connections"
+            role="button"
+            accessible
+            accessibilityLabel={t("navConnections")}
+            onPress={() => activeTab.set("connections")}
+            class="flex-1 min-w-0 rounded-[14px] p-3.5 bg-white/92 dark:bg-[#2B2B2E]/88 border border-black/[0.06] dark:border-white/[0.09] flex-row items-center gap-3 active:scale-[0.97] transition-transform duration-150"
+          >
+            <View class="w-10 h-10 rounded-[11px] bg-[#007AFF]/12 dark:bg-[#0A84FF]/20 items-center justify-center shrink-0">
+              <ActivityIcon size={20} color={dark() ? "#64D2FF" : "#007AFF"} />
+            </View>
+            <View class="flex-1 min-w-0 gap-0.5">
+              <Text class="text-[15px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
+                {t("navConnections")}
+              </Text>
+              <Text class="text-[13px] text-[#5C5C62] dark:text-[#98989D]" style={TABULAR_NUMS_STYLE}>
+                {`${activeConns()} ${t("connFilterActive")}`}
+              </Text>
+            </View>
+          </View>
+
+          <View
+            testID="mobile-open-logs"
+            role="button"
+            accessible
+            accessibilityLabel={t("navLogs")}
+            onPress={() => activeTab.set("logs")}
+            class="flex-1 min-w-0 rounded-[14px] p-3.5 bg-white/92 dark:bg-[#2B2B2E]/88 border border-black/[0.06] dark:border-white/[0.09] flex-row items-center gap-3 active:scale-[0.97] transition-transform duration-150"
+          >
+            <View class="w-10 h-10 rounded-[11px] bg-[#FF9500]/12 dark:bg-[#FF9F0A]/20 items-center justify-center shrink-0">
+              <TerminalSquareIcon size={20} color={dark() ? "#FF9F0A" : "#D97706"} />
+            </View>
+            <View class="flex-1 min-w-0 gap-0.5">
+              <Text class="text-[15px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
+                {t("navLogs")}
+              </Text>
+              <Text class="text-[13px] text-[#5C5C62] dark:text-[#98989D]" style={TABULAR_NUMS_STYLE}>
+                {`${logs().length} ${t("logsCountUnit")}`}
+              </Text>
+            </View>
+          </View>
+        </View>
+      </View>
+    );
+  };
+
+  if (isMobile) {
+    const running = () => isRunning();
+    const busy = () => isBusy();
+    const accent = () => useAccentPalette();
+    const statusLabel = () =>
+      running()
+        ? t("statusRunning")
+        : serviceStatus() === "starting"
+          ? t("statusStarting")
+          : serviceStatus() === "restarting"
+            ? t("statusRestarting")
+            : serviceStatus() === "stopping"
+              ? t("statusStopping")
+              : t("statusStopped");
+    const primaryGroup = () =>
+      groups().find((g) => g.selectable && Boolean(g.now)) ?? groups().find((g) => Boolean(g.now)) ?? null;
+    const singleModeLabel = () => {
+      if (availableModes().length !== 1) return "";
+      const m = availableModes()[0]!.toLowerCase();
+      if (m === "rule") return t("modeRule");
+      if (m === "global") return t("modeGlobal");
+      if (m === "direct") return t("modeDirect");
+      return availableModes()[0]!;
+    };
+    const heroSubtitle = () =>
+      `${running() ? `${formatUptime(uptimeSeconds())} · ` : ""}${selectedProfile()?.name ?? t("profileNone")}${
+        singleModeLabel() ? ` · ${singleModeLabel()}` : ""
+      }`;
+
+    return (
+      <Scroll class="flex-1 min-h-0" contentClass="px-4 pt-2 pb-6 flex-col gap-5">
+        {/* Signature iOS Hero Connection Card */}
+        <View class="rounded-[20px] bg-white dark:bg-[#1C1C1E] p-4 flex-row items-center justify-between gap-3">
+          <View class="flex-row items-center gap-3.5 flex-1 min-w-0">
+            <View class="relative w-7 h-7 items-center justify-center shrink-0">
+              {running() && (
+                <View class="absolute w-7 h-7 rounded-full bg-[#34C759]/20 dark:bg-[#30D158]/22" />
+              )}
+              <View
+                class={`w-3 h-3 rounded-full ${
+                  running()
+                    ? "bg-[#1A7F37] dark:bg-[#30D158]"
+                    : busy()
+                      ? "bg-[#C55300] dark:bg-[#FF9F0A] animate-pulse"
+                      : "bg-[#C7C7CC] dark:bg-[#48484A]"
+                }`}
+              />
+            </View>
+            <View class="flex-1 min-w-0 gap-0.5">
+              <Text class="text-[21px] font-bold tracking-[-0.02em] text-[#000000] dark:text-[#FFFFFF] truncate">
+                {statusLabel()}
+              </Text>
+              <Text class="text-[13.5px] text-[#636366] dark:text-[#8E8E93] truncate" style={TABULAR_NUMS_STYLE}>
+                {heroSubtitle()}
+              </Text>
+            </View>
+          </View>
+
+          <View
+            testID="mobile-hero-toggle"
+            role="button"
+            accessible
+            accessibilityLabel={running() ? t("actionStop") : t("actionStart")}
+            onPress={() => {
+              if (!busy()) void toggleService();
+            }}
+            class="h-[44px] px-5 rounded-full flex-row items-center justify-center gap-1.5 shrink-0 active:opacity-80 transition-opacity duration-100"
+            style={{
+              backgroundColor: running()
+                ? "#D70015"
+                : busy()
+                  ? "#C55300"
+                  : accent().id === "blue"
+                    ? "#0066CC"
+                    : accent().id === "orange"
+                      ? "#C55300"
+                      : accent().id === "green"
+                        ? "#1A7F37"
+                        : accent().solid,
+            }}
+          >
+            {running() ? <PauseIcon size={15} color="#FFFFFF" /> : <PlayIcon size={14} color="#FFFFFF" />}
+            <Text class="text-[15px] font-semibold text-white">
+              {running() ? t("actionStop") : busy() ? statusLabel() : t("actionStart")}
+            </Text>
+          </View>
+        </View>
+
+        {/* Above-the-fold Outbound Mode Switcher */}
+        {availableModes().length > 1 && (
+          <AppleSegmented<OutboundMode>
+            value={prefs().outboundMode}
+            options={availableModes().map((mode) => {
+              const lower = mode.toLowerCase();
+              if (lower === "rule") return { value: mode, label: t("modeRule") };
+              if (lower === "global") return { value: mode, label: t("modeGlobal") };
+              if (lower === "direct") return { value: mode, label: t("modeDirect") };
+              return { value: mode, label: mode };
+            })}
+            onChange={(mode) => void setOutboundModeAction(mode)}
+          />
+        )}
+
+        {/* Running: Single Sleek Combined Traffic & Status Card */}
+        {showDashboardMetrics() && (
+          <View class="rounded-[20px] bg-white dark:bg-[#1C1C1E] p-4 flex-col gap-3">
+            <View class="flex-row items-start justify-between gap-4">
+              <View class="flex-1 min-w-0 gap-0.5">
+                <View class="flex-row items-center gap-1.5">
+                  <View class="w-2 h-2 rounded-full bg-[#1A7F37] dark:bg-[#30D158]" />
+                  <Text class="text-[12px] font-medium text-[#636366] dark:text-[#8E8E93]">
+                    {t("cardDownload")}
+                  </Text>
+                </View>
+                <Text
+                  class="text-[20px] font-bold tracking-[-0.02em] text-[#000000] dark:text-[#FFFFFF] truncate"
+                  style={TABULAR_NUMS_STYLE}
+                >
+                  {formatSpeed(stats().downloadSpeed)}
+                </Text>
+                <Text class="text-[11.5px] text-[#636366] dark:text-[#8E8E93]" style={TABULAR_NUMS_STYLE}>
+                  {`${t("statTotal")} ${formatBytes(stats().downloadTotal)}`}
+                </Text>
+              </View>
+
+              <View class="flex-1 min-w-0 gap-0.5">
+                <View class="flex-row items-center gap-1.5">
+                  <View class="w-2 h-2 rounded-full bg-[#D97706] dark:bg-[#FF9F0A]" />
+                  <Text class="text-[12px] font-medium text-[#636366] dark:text-[#8E8E93]">
+                    {t("cardUpload")}
+                  </Text>
+                </View>
+                <Text
+                  class="text-[20px] font-bold tracking-[-0.02em] text-[#000000] dark:text-[#FFFFFF] truncate"
+                  style={TABULAR_NUMS_STYLE}
+                >
+                  {formatSpeed(stats().uploadSpeed)}
+                </Text>
+                <Text class="text-[11.5px] text-[#636366] dark:text-[#8E8E93]" style={TABULAR_NUMS_STYLE}>
+                  {`${t("statTotal")} ${formatBytes(stats().uploadTotal)}`}
+                </Text>
+              </View>
+            </View>
+
+            <TrafficChart
+              height={68}
+              data={stats().downloadHistory}
+              lineColor={dark() ? "#30D158" : "#1A7F37"}
+              fillTopColor={dark() ? "rgba(48,209,88,0.22)" : "rgba(26,127,55,0.18)"}
+              fillBottomColor="rgba(26,127,55,0.0)"
+              secondaryData={stats().uploadHistory}
+              secondaryLineColor={dark() ? "#FF9F0A" : "#D97706"}
+              secondaryFillTopColor={dark() ? "rgba(255,159,10,0.18)" : "rgba(217,119,6,0.14)"}
+              secondaryFillBottomColor="rgba(217,119,6,0.0)"
+            />
+
+            <View class="flex-row items-center justify-between gap-2 pt-3 border-t border-black/[0.06] dark:border-white/[0.08]">
+              <View class="flex-1 min-w-0 gap-0.5">
+                <Text class="text-[11.5px] text-[#636366] dark:text-[#8E8E93]">{t("navSettings") === "设置" ? "内核" : "Core"}</Text>
+                <Text
+                  class="text-[14px] font-semibold text-[#000000] dark:text-[#FFFFFF] truncate"
+                  style={TABULAR_NUMS_STYLE}
+                >
+                  {kernelInfo().installed ? `v${kernelInfo().version}` : "—"}
+                </Text>
+              </View>
+              <View class="flex-1 min-w-0 gap-0.5">
+                <Text class="text-[11.5px] text-[#636366] dark:text-[#8E8E93]">{t("statMemory")}</Text>
+                <Text
+                  class="text-[14px] font-semibold text-[#000000] dark:text-[#FFFFFF] truncate"
+                  style={TABULAR_NUMS_STYLE}
+                >
+                  {stats().memoryBytes > 0 ? formatBytes(stats().memoryBytes) : "—"}
+                </Text>
+              </View>
+              <View
+                role="button"
+                accessible
+                accessibilityLabel={t("navGroups")}
+                onPress={() => activeTab.set("groups")}
+                class="flex-[1.3] min-w-0 gap-0.5 active:opacity-70"
+              >
+                <Text class="text-[11.5px] text-[#636366] dark:text-[#8E8E93]">{t("navSettings") === "设置" ? "当前节点" : "Node"}</Text>
+                <Text
+                  class="text-[14px] font-semibold truncate"
+                  style={{ color: primaryGroup()?.now ? accent().icon : dark() ? "#FFFFFF" : "#000000" }}
+                >
+                  {primaryGroup()?.now ?? `${summary().inboundCount} ${t("statInbound")}`}
+                </Text>
+              </View>
+            </View>
+          </View>
+        )}
+
+        {/* Quick Navigation Row (iOS Settings-style squircle icons) */}
+        <View class="flex-row gap-3 min-w-0">
+          <View
+            testID="mobile-open-connections"
+            role="button"
+            accessible
+            accessibilityLabel={t("navConnections")}
+            onPress={() => activeTab.set("connections")}
+            class="flex-1 min-w-0 rounded-[16px] bg-white dark:bg-[#1C1C1E] px-3.5 py-3.5 flex-row items-center justify-between gap-2 active:opacity-75"
+          >
+            <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
+              <View class="w-[34px] h-[34px] rounded-[9px] bg-[#007AFF] dark:bg-[#0A84FF] items-center justify-center shrink-0">
+                <ActivityIcon size={18} color="#FFFFFF" />
+              </View>
+              <View class="flex-1 min-w-0 gap-0.5">
+                <Text class="text-[15px] font-semibold text-[#000000] dark:text-[#FFFFFF] truncate">
+                  {t("navConnections")}
+                </Text>
+                <Text class="text-[12px] text-[#636366] dark:text-[#8E8E93] truncate" style={TABULAR_NUMS_STYLE}>
+                  {`${activeConns()} ${t("connFilterActive")}`}
+                </Text>
+              </View>
+            </View>
+            <ChevronRightIcon size={15} color={dark() ? "#48484A" : "#C7C7CC"} />
+          </View>
+
+          <View
+            testID="mobile-open-logs"
+            role="button"
+            accessible
+            accessibilityLabel={t("navLogs")}
+            onPress={() => activeTab.set("logs")}
+            class="flex-1 min-w-0 rounded-[16px] bg-white dark:bg-[#1C1C1E] px-3.5 py-3.5 flex-row items-center justify-between gap-2 active:opacity-75"
+          >
+            <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
+              <View class="w-[34px] h-[34px] rounded-[9px] bg-[#FF9500] dark:bg-[#FF9F0A] items-center justify-center shrink-0">
+                <TerminalSquareIcon size={18} color="#FFFFFF" />
+              </View>
+              <View class="flex-1 min-w-0 gap-0.5">
+                <Text class="text-[15px] font-semibold text-[#000000] dark:text-[#FFFFFF] truncate">
+                  {t("navLogs")}
+                </Text>
+                <Text class="text-[12px] text-[#636366] dark:text-[#8E8E93] truncate" style={TABULAR_NUMS_STYLE}>
+                  {`${logs().length} ${t("logsCountUnit")}`}
+                </Text>
+              </View>
+            </View>
+            <ChevronRightIcon size={15} color={dark() ? "#48484A" : "#C7C7CC"} />
+          </View>
+        </View>
+
+        {/* Idle: Clean iOS Inset Grouped Profile Picker */}
+        {showStartupSelector() && (
+          <View class="flex-col min-w-0">
+            <View class="flex-row items-center justify-between px-3 pb-1.5">
+              <Text class="text-[13px] font-medium text-[#636366] dark:text-[#8E8E93]">
+                {t("cardStartupProfile")}
+              </Text>
+              <View
+                role="button"
+                accessible
+                onPress={() => activeTab.set("profiles")}
+                class="active:opacity-65"
+              >
+                <Text class="text-[13px] font-medium" style={{ color: accent().icon }}>
+                  {t("startupGoCreate")}
+                </Text>
+              </View>
+            </View>
+
+            <View class="rounded-[16px] bg-white dark:bg-[#1C1C1E] overflow-hidden">
+              {profiles().length === 0 ? (
+                <View class="py-8 px-4 items-center justify-center gap-3">
+                  <Text class="text-[14px] text-[#636366] dark:text-[#8E8E93] text-center">
+                    {t("startupProfileEmptyHint")}
+                  </Text>
+                  <AppleButton
+                    size="sm"
+                    variant="primary"
+                    label={t("profilesAdd")}
+                    onPress={() => activeTab.set("profiles")}
+                  />
+                </View>
+              ) : (
+                profiles().map((item, idx) => {
+                  const selected = () => selectedProfile()?.id === item.id;
+                  return (
+                    <View
+                      role="button"
+                      accessible
+                      onPress={() => {
+                        if (!busy()) void selectProfile(item.id);
+                      }}
+                      class={`flex-row items-center justify-between gap-3 px-4 py-3.5 active:bg-black/[0.04] dark:active:bg-white/[0.06] ${
+                        idx > 0 ? "border-t border-black/[0.06] dark:border-white/[0.07]" : ""
+                      }`}
+                    >
+                      <View class="flex-1 min-w-0 gap-0.5">
+                        <Text
+                          class={`text-[15.5px] truncate ${
+                            selected()
+                              ? "font-semibold text-[#000000] dark:text-[#FFFFFF]"
+                              : "font-medium text-[#1D1D1F] dark:text-[#E5E5EA]"
+                          }`}
+                        >
+                          {item.name}
+                        </Text>
+                        <Text class="text-[12.5px] text-[#636366] dark:text-[#8E8E93] truncate" style={TABULAR_NUMS_STYLE}>
+                          {`${item.type === "remote" ? t("profilesRemote") : t("profilesLocal")} · ${formatDateTime(item.updatedAt)}`}
+                        </Text>
+                      </View>
+                      {selected() && (
+                        <CheckIcon size={18} color={accent().icon} />
+                      )}
+                    </View>
+                  );
+                })
+              )}
+            </View>
+
+            {Boolean(lastStartError()) && (
+              <View class="mt-3 px-4 py-3 rounded-[14px] bg-[#FF3B30]/10 dark:bg-[#FF453A]/15">
+                <Text class="text-[13px] text-[#D70015] dark:text-[#FF6961] line-clamp-3">
+                  {lastStartError()}
+                </Text>
+              </View>
+            )}
+          </View>
+        )}
+
+        {/* Running: Clean iOS Inset Grouped Connectivity Card */}
+        {showDashboardMetrics() && (
+          <View class="flex-col min-w-0">
+            <View class="flex-row items-center justify-between px-3 pb-1.5">
+              <Text class="text-[13px] font-medium text-[#636366] dark:text-[#8E8E93]">
+                {t("cardConnectivity")}
+              </Text>
+              <View
+                role="button"
+                accessible
+                accessibilityLabel={t("testConnectivity")}
+                onPress={() => void testConnectivityAll()}
+                class="flex-row items-center gap-1 active:opacity-65"
+              >
+                <ZapIcon size={13} color={accent().icon} />
+                <Text class="text-[13px] font-medium" style={{ color: accent().icon }}>
+                  {t("testConnectivity")}
+                </Text>
+              </View>
+            </View>
+
+            <View class="rounded-[16px] bg-white dark:bg-[#1C1C1E] overflow-hidden">
+              {connectivityResults().map((item, idx) => {
+                const label = t(item.labelKey as Parameters<typeof t>[0]);
+                const badgeColor = () => {
+                  if (item.testing) return "text-[#B54B00] dark:text-[#FF9F0A]";
+                  if (item.latencyMs === null) return "text-[#636366] dark:text-[#8E8E93]";
+                  if (item.latencyMs < 180) return "text-[#1A7F37] dark:text-[#30D158]";
+                  if (item.latencyMs < 450) return "text-[#B54B00] dark:text-[#FF9F0A]";
+                  return "text-[#D70015] dark:text-[#FF453A]";
+                };
+                const valText = () => {
+                  if (item.testing) return "...";
+                  if (item.latencyMs === null) return "—";
+                  return `${item.latencyMs} ms`;
+                };
+                return (
+                  <View
+                    class={`flex-row items-center justify-between gap-2 px-4 py-3 ${
+                      idx > 0 ? "border-t border-black/[0.06] dark:border-white/[0.07]" : ""
+                    }`}
+                  >
+                    <Text class="text-[15px] text-[#000000] dark:text-[#FFFFFF] truncate">{label}</Text>
+                    <Text class={`text-[14px] font-semibold ${badgeColor()}`} style={TABULAR_NUMS_STYLE}>
+                      {valText()}
+                    </Text>
+                  </View>
+                );
+              })}
+            </View>
+          </View>
+        )}
+      </Scroll>
+    );
+  }
+
   return (
     <Scroll class="flex-1 min-h-0" contentClass="p-3.5 flex-col gap-3">
       <View class="flex-row gap-3 items-stretch min-w-0">
         <AppleCard
           title={t("cardOverride")}
-          class="flex-[1.6] min-w-0"
+          class={isMobile ? "min-w-0" : "flex-[1.6] min-w-0"}
           right={
             <View class="flex-row items-center gap-1.5">
-              {showDashboardMetrics() ? (
-                <Menu
-                  placement="bottom"
-                  align="end"
-                  popupClass="min-w-[204px] p-1 rounded-[10px] bg-white/96 dark:bg-[#2C2C2E]/96 border border-black/[0.08] dark:border-white/[0.12] shadow-[0_8px_24px_rgba(0,0,0,0.14)] dark:shadow-[0_10px_28px_rgba(0,0,0,0.5)]"
-                  trigger={
-                    <View
-                      role="button"
-                      accessible
-                      accessibilityLabel={t("openTerminal")}
-                      class="w-[30px] h-[30px] rounded-full items-center justify-center transition-all duration-150 active:scale-[0.93] bg-white hover:bg-[#FAFAFC] border border-black/[0.11] shadow-[0_1px_1.5px_rgba(0,0,0,0.05)] dark:bg-white/[0.10] dark:hover:bg-white/[0.15] dark:border-white/[0.12] shrink-0"
+              {!isMobile && (
+                showDashboardMetrics() ? (
+                  <Menu
+                    placement="bottom"
+                    align="end"
+                    popupClass="min-w-[204px] p-1 rounded-[10px] bg-white/96 dark:bg-[#2C2C2E]/96 border border-black/[0.08] dark:border-white/[0.12] shadow-[0_8px_24px_rgba(0,0,0,0.14)] dark:shadow-[0_10px_28px_rgba(0,0,0,0.5)]"
+                    trigger={
+                      <View
+                        role="button"
+                        accessible
+                        accessibilityLabel={t("openTerminal")}
+                        class="w-[30px] h-[30px] rounded-full items-center justify-center transition-all duration-150 active:scale-[0.93] bg-white hover:bg-[#FAFAFC] border border-black/[0.11] shadow-[0_1px_1.5px_rgba(0,0,0,0.05)] dark:bg-white/[0.10] dark:hover:bg-white/[0.15] dark:border-white/[0.12] shrink-0"
+                      >
+                        <TerminalIcon size={14} color={dark() ? "#E5E5EA" : "#1D1D1F"} />
+                      </View>
+                    }
+                  >
+                    <MenuItem
+                      class="px-2.5 py-1.5 rounded-[6px] hover:bg-black/[0.06] dark:hover:bg-white/[0.10]"
+                      onSelect={() => void openTerminalWithCurrentProxy("cmd")}
                     >
-                      <TerminalIcon size={14} color={dark() ? "#E5E5EA" : "#1D1D1F"} />
-                    </View>
-                  }
-                >
-                  <MenuItem
-                    class="px-2.5 py-1.5 rounded-[6px] hover:bg-black/[0.06] dark:hover:bg-white/[0.10]"
-                    onSelect={() => void openTerminalWithCurrentProxy("cmd")}
-                  >
-                    <Text class="text-[12.5px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
-                      {t("openCmdTerminal")}
-                    </Text>
-                  </MenuItem>
-                  <MenuItem
-                    class="px-2.5 py-1.5 rounded-[6px] hover:bg-black/[0.06] dark:hover:bg-white/[0.10]"
-                    onSelect={() => void openTerminalWithCurrentProxy("powershell")}
-                  >
-                    <Text class="text-[12.5px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
-                      {t("openPowerShellTerminal")}
-                    </Text>
-                  </MenuItem>
-                  <MenuSeparator class="my-1 h-[1px] bg-black/[0.06] dark:bg-white/[0.08]" />
-                  <MenuItem
-                    class="px-2.5 py-1.5 rounded-[6px] hover:bg-black/[0.06] dark:hover:bg-white/[0.10]"
-                    onSelect={() => void copyProxyCommand("cmd")}
-                  >
-                    <Text class="text-[12px] text-[#515156] dark:text-[#AEAEB2]">
-                      {t("copyCmdProxy")}
-                    </Text>
-                  </MenuItem>
-                  <MenuItem
-                    class="px-2.5 py-1.5 rounded-[6px] hover:bg-black/[0.06] dark:hover:bg-white/[0.10]"
-                    onSelect={() => void copyProxyCommand("powershell")}
-                  >
-                    <Text class="text-[12px] text-[#515156] dark:text-[#AEAEB2]">
-                      {t("copyPowerShellProxy")}
-                    </Text>
-                  </MenuItem>
-                  <MenuItem
-                    class="px-2.5 py-1.5 rounded-[6px] hover:bg-black/[0.06] dark:hover:bg-white/[0.10]"
-                    onSelect={() => void copyProxyCommand("bash")}
-                  >
-                    <Text class="text-[12px] text-[#515156] dark:text-[#AEAEB2]">
-                      {t("copyBashProxy")}
-                    </Text>
-                  </MenuItem>
-                </Menu>
-              ) : (
-                <CircularIconButton
-                  accessibilityLabel={t("openTerminal")}
-                  disabled
-                  icon={<TerminalIcon size={14} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
-                  onPress={() => undefined}
-                />
+                      <Text class="text-[12.5px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
+                        {t("openCmdTerminal")}
+                      </Text>
+                    </MenuItem>
+                    <MenuItem
+                      class="px-2.5 py-1.5 rounded-[6px] hover:bg-black/[0.06] dark:hover:bg-white/[0.10]"
+                      onSelect={() => void openTerminalWithCurrentProxy("powershell")}
+                    >
+                      <Text class="text-[12.5px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
+                        {t("openPowerShellTerminal")}
+                      </Text>
+                    </MenuItem>
+                    <MenuSeparator class="my-1 h-[1px] bg-black/[0.06] dark:bg-white/[0.08]" />
+                    <MenuItem
+                      class="px-2.5 py-1.5 rounded-[6px] hover:bg-black/[0.06] dark:hover:bg-white/[0.10]"
+                      onSelect={() => void copyProxyCommand("cmd")}
+                    >
+                      <Text class="text-[12px] text-[#515156] dark:text-[#AEAEB2]">
+                        {t("copyCmdProxy")}
+                      </Text>
+                    </MenuItem>
+                    <MenuItem
+                      class="px-2.5 py-1.5 rounded-[6px] hover:bg-black/[0.06] dark:hover:bg-white/[0.10]"
+                      onSelect={() => void copyProxyCommand("powershell")}
+                    >
+                      <Text class="text-[12px] text-[#515156] dark:text-[#AEAEB2]">
+                        {t("copyPowerShellProxy")}
+                      </Text>
+                    </MenuItem>
+                    <MenuItem
+                      class="px-2.5 py-1.5 rounded-[6px] hover:bg-black/[0.06] dark:hover:bg-white/[0.10]"
+                      onSelect={() => void copyProxyCommand("bash")}
+                    >
+                      <Text class="text-[12px] text-[#515156] dark:text-[#AEAEB2]">
+                        {t("copyBashProxy")}
+                      </Text>
+                    </MenuItem>
+                  </Menu>
+                ) : (
+                  <CircularIconButton
+                    accessibilityLabel={t("openTerminal")}
+                    disabled
+                    icon={<TerminalIcon size={14} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                    onPress={() => undefined}
+                  />
+                )
               )}
               <CircularIconButton
                 accessibilityLabel={t("openWebUI")}
@@ -499,8 +1002,8 @@ export function DashboardPage() {
           }
         >
           <View class="flex-col gap-3">
-            <View class="flex-row items-center justify-between gap-3">
-              <Text class="text-[12.5px] text-[#515156] dark:text-[#98989D] shrink-0">
+            <View class={isMobile ? "flex-row items-center justify-between gap-2 flex-wrap" : "flex-row items-center justify-between gap-3"}>
+              <Text class={`${isMobile ? "text-[15px]" : "text-[12.5px]"} text-[#515156] dark:text-[#98989D] shrink-0`}>
                 {t("mixedPort")}
               </Text>
               <View class="flex-row items-center gap-2 shrink-0">
@@ -510,25 +1013,25 @@ export function DashboardPage() {
                       value={portDraft()}
                       onChange={({ value }) => portDraft.set(value)}
                       onSubmit={commitPortEdit}
-                      class="w-[74px] h-[28px] px-2 rounded-[7px] bg-black/[0.04] dark:bg-white/[0.08] border border-black/40 dark:border-white/50 text-[12.5px] text-[#1D1D1F] dark:text-[#F5F5F7]"
+                      class={`${isMobile ? "w-[86px] h-[38px] text-[15px]" : "w-[74px] h-[28px] text-[12.5px]"} px-2.5 rounded-[8px] bg-black/[0.04] dark:bg-white/[0.08] border border-black/40 dark:border-white/50 text-[#1D1D1F] dark:text-[#F5F5F7]`}
                       style={TABULAR_NUMS_STYLE}
                     />
                     <CircularIconButton
                       accessibilityLabel={t("confirm")}
-                      icon={<CheckIcon size={13} color="#34C759" />}
+                      icon={<CheckIcon size={isMobile ? 16 : 13} color="#34C759" />}
                       onPress={commitPortEdit}
                     />
                     <CircularIconButton
                       accessibilityLabel={t("cancel")}
-                      icon={<XIcon size={13} color="#FF3B30" />}
+                      icon={<XIcon size={isMobile ? 16 : 13} color="#FF3B30" />}
                       onPress={() => editingPort.set(false)}
                     />
                   </View>
                 ) : (
                   <View class="flex-row items-center gap-1.5">
-                    <View class="h-[28px] px-2.5 rounded-[7px] bg-black/[0.04] dark:bg-white/[0.07] items-center justify-center">
+                    <View class={`${isMobile ? "h-[38px] px-3" : "h-[28px] px-2.5"} rounded-[8px] bg-black/[0.04] dark:bg-white/[0.07] items-center justify-center`}>
                       <Text
-                        class="text-[13px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]"
+                        class={`${isMobile ? "text-[15.5px]" : "text-[13px]"} font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]`}
                         style={TABULAR_NUMS_STYLE}
                       >
                         {prefs().mixedPort}
@@ -537,7 +1040,7 @@ export function DashboardPage() {
                     <CircularIconButton
                       accessibilityLabel={t("profilesEdit")}
                       disabled={!canEditOverrides()}
-                      icon={<EditIcon size={13} color={dark() ? "#98989D" : "#515156"} />}
+                      icon={<EditIcon size={isMobile ? 16 : 13} color={dark() ? "#98989D" : "#515156"} />}
                       onPress={() => {
                         portDraft.set(String(prefs().mixedPort));
                         editingPort.set(true);
@@ -548,7 +1051,7 @@ export function DashboardPage() {
 
                 <AppleSegmented<ProxyScope>
                   size="sm"
-                  class="w-[158px]"
+                  class={isMobile ? "w-[176px]" : "w-[158px]"}
                   disabled={!canEditOverrides()}
                   value={prefs().allowLan ? "lan" : "local"}
                   options={[
@@ -560,11 +1063,11 @@ export function DashboardPage() {
               </View>
             </View>
 
-            <View class="flex-col gap-2 pt-1 border-t border-black/[0.05] dark:border-white/[0.06]">
+            <View class="flex-col gap-2 pt-2 border-t border-black/[0.05] dark:border-white/[0.06]">
               <View class="flex-row items-center justify-between gap-3">
-                <Text class="text-[12.5px] text-[#515156] dark:text-[#98989D]">{t("logLevel")}</Text>
+                <Text class={`${isMobile ? "text-[15px]" : "text-[12.5px]"} text-[#515156] dark:text-[#98989D]`}>{t("logLevel")}</Text>
                 <AppleSelect
-                  class="w-[116px]"
+                  class={isMobile ? "w-[136px]" : "w-[116px]"}
                   disabled={!canEditOverrides()}
                   value={prefs().coreLogLevel}
                   items={LOG_LEVEL_ITEMS}
@@ -583,42 +1086,46 @@ export function DashboardPage() {
           </View>
         </AppleCard>
 
-        <AppleCard title={t("cardSwitches")} class="flex-1 min-w-0">
-          <View class="flex-col gap-3">
-            <View class="flex-row items-center justify-between gap-2 min-h-[30px]">
-              <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
-                {t("switchSystemProxy")}
-              </Text>
-              <AppleSwitch
-                checked={prefs().systemProxyEnabled}
-                disabled={isBusy()}
-                accessibilityLabel={t("switchSystemProxy")}
-                onChange={(checked) => void updatePreferences({ systemProxyEnabled: checked })}
-              />
-            </View>
+        {!isMobile && (
+          <AppleCard title={t("cardSwitches")} class="flex-1 min-w-0">
+            <View class="flex-col gap-3">
+              {!isMobile && (
+                <View class="flex-row items-center justify-between gap-2 min-h-[30px]">
+                  <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
+                    {t("switchSystemProxy")}
+                  </Text>
+                  <AppleSwitch
+                    checked={prefs().systemProxyEnabled}
+                    disabled={isBusy()}
+                    accessibilityLabel={t("switchSystemProxy")}
+                    onChange={(checked) => void updatePreferences({ systemProxyEnabled: checked })}
+                  />
+                </View>
+              )}
 
-            <View class="flex-row items-center justify-between gap-2 min-h-[30px] pt-2 border-t border-black/[0.05] dark:border-white/[0.06]">
-              <View class="flex-1 min-w-0 flex-row items-center gap-1.5">
-                <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
-                  {t("switchTun")}
-                </Text>
-                {!privilegeStatus().canUseTun && (
-                  <View class="px-1.5 py-0.5 rounded-[5px] bg-[#FF9500]/14 border border-[#FF9500]/28 shrink-0">
-                    <Text class="text-[10px] font-medium text-[#C96400] dark:text-[#FF9F0A]">
-                      {t("privilegeTunBadge")}
-                    </Text>
-                  </View>
-                )}
+              <View class={isMobile ? "flex-row items-center justify-between gap-2 min-h-[38px]" : "flex-row items-center justify-between gap-2 min-h-[30px] pt-2 border-t border-black/[0.05] dark:border-white/[0.06]"}>
+                <View class="flex-1 min-w-0 flex-row items-center gap-1.5">
+                  <Text class={`${isMobile ? "text-[15.5px]" : "text-[13px]"} font-medium text-[#1D1D1F] dark:text-[#F5F5F7] truncate`}>
+                    {t("switchTun")}
+                  </Text>
+                  {!isMobile && !privilegeStatus().canUseTun && (
+                    <View class="px-1.5 py-0.5 rounded-[5px] bg-[#FF9500]/14 border border-[#FF9500]/28 shrink-0">
+                      <Text class="text-[10px] font-medium text-[#C96400] dark:text-[#FF9F0A]">
+                        {t("privilegeTunBadge")}
+                      </Text>
+                    </View>
+                  )}
+                </View>
+                <AppleSwitch
+                  checked={prefs().tunEnabled}
+                  disabled={isBusy()}
+                  accessibilityLabel={t("switchTun")}
+                  onChange={(checked) => void requestTunToggle(checked)}
+                />
               </View>
-              <AppleSwitch
-                checked={prefs().tunEnabled}
-                disabled={isBusy()}
-                accessibilityLabel={t("switchTun")}
-                onChange={(checked) => void requestTunToggle(checked)}
-              />
             </View>
-          </View>
-        </AppleCard>
+          </AppleCard>
+        )}
       </View>
 
       {showStartupSelector() ? renderStartupProfileCard() : renderMetricsCards()}

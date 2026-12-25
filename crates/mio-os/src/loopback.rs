@@ -3,7 +3,9 @@ use crate::privilege;
 #[cfg(target_os = "windows")]
 use crate::process::cmd_no_window;
 use serde::Serialize;
-use std::path::{Path, PathBuf};
+#[cfg(target_os = "windows")]
+use std::path::Path;
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

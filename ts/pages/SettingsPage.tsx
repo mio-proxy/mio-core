@@ -1,4 +1,4 @@
-import { Image, Scroll, Text, View, openUrl, signal } from "nsh";
+import { Image, Scroll, Text, View, openUrl, platform, signal } from "nsh";
 import { AlertDialog, Input } from "nsh/base";
 import {
   AppleButton,
@@ -102,6 +102,8 @@ import type {
   KernelInfo,
   KernelType,
   LanguageCode,
+  LogLevel,
+  ProxyScope,
   SettingsCategory,
   ThemeMode,
   WindowBackdropMode,
@@ -161,8 +163,19 @@ function formatKernelSourceLabel(source: KernelInfo["source"]): string {
 
 export function SettingsPage() {
   const brand = getAppBrand();
+  const isMobile = !platform.desktop;
+  const isAndroidBuiltinKernel = () => platform.os === "android" && kernel().source === "builtin";
   const { appIcon } = getAppAssets();
   const shellMeta = getAppShellMetadata(brand.version);
+
+  const activeCategory = (): SettingsCategory =>
+    isMobile && (settingsActiveTab() === "kernel" || settingsActiveTab() === "ai")
+      ? "general"
+      : settingsActiveTab();
+
+  if (isMobile && (settingsActiveTab() === "ai" || settingsActiveTab() === "kernel")) {
+    settingsActiveTab.set("general");
+  }
 
   const prefs = () => preferences();
   const kernel = () => kernelInfo();
@@ -176,6 +189,7 @@ export function SettingsPage() {
   const showPathInput = signal(false);
   const customPathDraft = signal("");
   const uaDraft = signal(prefs().subscriptionUserAgent || brand.defaultSubscriptionUa);
+  const mobilePortDraft = signal(String(prefs().mixedPort));
   const urlTestUrlDraft = signal(prefs().urlTestUrl || DEFAULT_URL_TEST_URL);
   const urlTestTimeoutDraft = signal(String(prefs().urlTestTimeoutMs || DEFAULT_URL_TEST_TIMEOUT_MS));
   const bypassDraft = signal(
@@ -183,6 +197,14 @@ export function SettingsPage() {
       ? prefs().systemProxyBypass.join("\n")
       : getDefaultSystemProxyBypass().join("\n"),
   );
+
+  const commitMobilePort = () => {
+    const parsed = Number(mobilePortDraft().trim());
+    if (Number.isInteger(parsed) && parsed > 0 && parsed <= 65535) {
+      void updatePreferences({ mixedPort: parsed }, { restartCore: true });
+      addToast("success", t("mixedPort"), `${parsed}`);
+    }
+  };
 
   const commitUrlTestSettings = () => {
     const url = /^https?:\/\//i.test(urlTestUrlDraft().trim())
@@ -262,6 +284,8 @@ export function SettingsPage() {
         return "Windows";
       case "macos":
         return "macOS";
+      case "android":
+        return "Android";
       default:
         return "Linux";
     }
@@ -323,54 +347,90 @@ export function SettingsPage() {
     }
   };
 
+  const mobileCategories: Array<{
+    value: SettingsCategory;
+    label: string;
+    badgeDot?: boolean;
+    badgeLabel?: string;
+    badgeTestId?: string;
+  }> = [
+    { value: "general", label: t("settingsTabGeneral") },
+    { value: "appearance", label: t("settingsTabAppearance") },
+    { value: "data", label: t("settingsTabData") },
+    {
+      value: "about",
+      label: t("settingsTabAbout"),
+      badgeDot: hasAppUpdateBadge(),
+      badgeLabel: t("updateBadgeLabel"),
+      badgeTestId: "about-tab-update-dot",
+    },
+  ];
+
   return (
     <View class="flex-1 flex-col min-h-0">
       {/* Apple-HIG Sticky Segmented Category Bar */}
-      <View class="px-3.5 pt-2.5 pb-2 border-b border-black/[0.06] dark:border-white/[0.08] flex-row items-center gap-3 shrink-0">
-        <AppleSegmented<SettingsCategory>
-          size="sm"
-          class="w-[600px] max-w-full"
-          value={settingsActiveTab()}
-          options={[
-            { value: "kernel", label: t("settingsTabKernel") },
-            { value: "general", label: t("settingsTabGeneral") },
-            { value: "appearance", label: t("settingsTabAppearance") },
-            { value: "data", label: t("settingsTabData") },
-            { value: "ai", label: t("settingsTabAi") },
-            {
-              value: "about",
-              label: t("settingsTabAbout"),
-              badgeDot: hasAppUpdateBadge(),
-              badgeLabel: t("updateBadgeLabel"),
-              badgeTestId: "about-tab-update-dot",
-            },
-          ]}
-          onChange={(tab) => {
-            settingsActiveTab.set(tab);
-            if (tab === "ai") {
-              refreshAgentApiStatus();
-            } else if (tab === "about") {
-              onAboutTabOpened();
-            }
-          }}
-        />
-      </View>
+      {isMobile ? (
+        <View class="px-4 pt-1.5 pb-2 shrink-0">
+          <AppleSegmented<SettingsCategory>
+            size="sm"
+            class="w-full"
+            value={activeCategory()}
+            options={mobileCategories}
+            onChange={(tab) => {
+              settingsActiveTab.set(tab);
+              if (tab === "about") {
+                onAboutTabOpened();
+              }
+            }}
+          />
+        </View>
+      ) : (
+        <View class="px-3.5 pt-2.5 pb-2 border-b border-black/[0.06] dark:border-white/[0.08] flex-row items-center gap-3 shrink-0">
+          <AppleSegmented<SettingsCategory>
+            size="sm"
+            class="w-[600px] max-w-full"
+            value={settingsActiveTab()}
+            options={[
+              { value: "kernel", label: t("settingsTabKernel") },
+              { value: "general", label: t("settingsTabGeneral") },
+              { value: "appearance", label: t("settingsTabAppearance") },
+              { value: "data", label: t("settingsTabData") },
+              { value: "ai", label: t("settingsTabAi") },
+              {
+                value: "about",
+                label: t("settingsTabAbout"),
+                badgeDot: hasAppUpdateBadge(),
+                badgeLabel: t("updateBadgeLabel"),
+                badgeTestId: "about-tab-update-dot",
+              },
+            ]}
+            onChange={(tab) => {
+              settingsActiveTab.set(tab);
+              if (tab === "ai") {
+                refreshAgentApiStatus();
+              } else if (tab === "about") {
+                onAboutTabOpened();
+              }
+            }}
+          />
+        </View>
+      )}
 
-      <Scroll class="flex-1 min-h-0" contentClass="p-3.5 flex-col gap-3 pb-8">
-        {settingsActiveTab() === "kernel" && (
+      <Scroll class="flex-1 min-h-0" contentClass={isMobile ? "px-4 pt-2 flex-col gap-5 pb-6" : "p-3.5 flex-col gap-3 pb-8"}>
+        {!isMobile && activeCategory() === "kernel" && (
           <AppleCard
             title={t("settingsSectionKernel")}
             icon={<ShieldIcon size={15} color={dark() ? "#F5F5F7" : "#1D1D1F"} />}
           >
             <View class="flex-col gap-3">
-              <View class="flex-row items-center justify-between gap-3">
+              <View class={isMobile ? "flex-row items-center justify-between gap-3 flex-wrap" : "flex-row items-center justify-between gap-3"}>
                 <View class="flex-1 min-w-0 gap-0.5">
                   <Text class="text-[12.5px] font-medium text-[#515156] dark:text-[#98989D]">
                     {t("kernelCurrent")}
                   </Text>
                   <View class="flex-row items-center gap-2 flex-wrap">
                     <Text
-                      class={`text-[15px] font-semibold ${
+                      class={`${isMobile ? "text-[17px]" : "text-[15px]"} font-semibold ${
                         kernel().installed && kernel().supported === false
                           ? "text-[#C92A22] dark:text-[#FF6961]"
                           : "text-[#1D1D1F] dark:text-[#F5F5F7]"
@@ -417,33 +477,35 @@ export function SettingsPage() {
                   )}
                 </View>
 
-                <View class="flex-row items-center gap-2 shrink-0">
-                  {progress()?.active && progress()?.source !== "local" ? (
-                    <AppleButton
-                      size="md"
-                      variant="secondary"
-                      disabled={Boolean(progress()?.cancelled)}
-                      label={progress()?.cancelled ? t("kernelPhaseCancelling") : t("kernelDownloadCancel")}
-                      onPress={cancelKernelDownloadAction}
-                    />
-                  ) : (
-                    <>
+                <View class="flex-row items-center gap-2 shrink-0 flex-wrap">
+                  {!(platform.os === "android" && kernel().source === "builtin") && (
+                    progress()?.active && progress()?.source !== "local" ? (
                       <AppleButton
                         size="md"
                         variant="secondary"
-                        disabled={busy() || checking()}
-                        label={checking() ? t("kernelChecking") : t("kernelCheckUpdate")}
-                        onPress={() => void checkLatestKernelAction()}
+                        disabled={Boolean(progress()?.cancelled)}
+                        label={progress()?.cancelled ? t("kernelPhaseCancelling") : t("kernelDownloadCancel")}
+                        onPress={cancelKernelDownloadAction}
                       />
-                      <AppleButton
-                        size="md"
-                        variant="primary"
-                        disabled={busy() || checking()}
-                        label={busy() ? kernelBusyMessage() || t("kernelInstalling") : t("kernelDownloadAndInstall")}
-                        icon={<RefreshCwIcon size={13} color="#FFFFFF" />}
-                        onPress={() => void updateKernelLatest()}
-                      />
-                    </>
+                    ) : (
+                      <>
+                        <AppleButton
+                          size="md"
+                          variant="secondary"
+                          disabled={busy() || checking()}
+                          label={checking() ? t("kernelChecking") : t("kernelCheckUpdate")}
+                          onPress={() => void checkLatestKernelAction()}
+                        />
+                        <AppleButton
+                          size="md"
+                          variant="primary"
+                          disabled={busy() || checking()}
+                          label={busy() ? kernelBusyMessage() || t("kernelInstalling") : t("kernelDownloadAndInstall")}
+                          icon={<RefreshCwIcon size={13} color="#FFFFFF" />}
+                          onPress={() => void updateKernelLatest()}
+                        />
+                      </>
+                    )
                   )}
                 </View>
               </View>
@@ -485,146 +547,72 @@ export function SettingsPage() {
                 );
               })()}
 
-              {/* Kernel Type + Download Mirror + Cache Cleanup Policy */}
-              <View class="flex-row items-center justify-between gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
-                <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
-                  {t("kernelType")}
-                </Text>
-                <AppleSelect
-                  class="w-[190px]"
-                  disabled={busy()}
-                  value={prefs().kernelType}
-                  items={kernelTypeItems()}
-                  accessibilityLabel={t("kernelType")}
-                  onChange={(val) => void updatePreferences({ kernelType: val as KernelType })}
-                />
-              </View>
-
-              <View class="flex-row items-center justify-between gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
-                <View class="flex-1 flex-col gap-0.5 pr-2">
-                  <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
-                    {t("kernelMirror")}
+              {/* Kernel Type + Cache Cleanup Policy */}
+              {!isAndroidBuiltinKernel() && (
+                <View class={isMobile ? "flex-col items-stretch gap-2 pt-3 border-t border-black/[0.05] dark:border-white/[0.06]" : "flex-row items-center justify-between gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]"}>
+                  <Text class={`${isMobile ? "text-[15px]" : "text-[13px]"} font-medium text-[#1D1D1F] dark:text-[#F5F5F7]`}>
+                    {t("kernelType")}
                   </Text>
-                  <Text class="text-[11.5px] text-[#5C5C62] dark:text-[#98989D]">
-                    {t("kernelMirrorDesc")}
-                  </Text>
+                  <AppleSelect
+                    class={isMobile ? "w-full" : "w-[190px]"}
+                    disabled={busy()}
+                    value={prefs().kernelType}
+                    items={kernelTypeItems()}
+                    accessibilityLabel={t("kernelType")}
+                    onChange={(val) => void updatePreferences({ kernelType: val as KernelType })}
+                  />
                 </View>
-                <AppleSelect
-                  class="w-[190px] shrink-0"
-                  disabled={busy()}
-                  value={String(prefs().downloadMirror)}
-                  items={mirrorPresetItems()}
-                  accessibilityLabel={t("kernelMirror")}
-                  onChange={(val) =>
-                    void updatePreferences({ downloadMirror: Number(val) as DownloadMirrorMode })
-                  }
-                />
-              </View>
-
-              <View class="flex-row items-center justify-between gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
-                <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
-                  {t("kernelCacheCleanup")}
-                </Text>
-                <AppleSelect
-                  class="w-[190px]"
-                  disabled={busy()}
-                  value={prefs().kernelCacheCleanupPolicy}
-                  items={cacheCleanupItems()}
-                  accessibilityLabel={t("kernelCacheCleanup")}
-                  onChange={(val) =>
-                    void updatePreferences({ kernelCacheCleanupPolicy: val as KernelCacheCleanupPolicy })
-                  }
-                />
-              </View>
-
-              {brand.configFormat === "yaml" && (
-                <>
-                  <View class="flex-row items-center justify-between gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
-                    <View class="flex-1 flex-col gap-0.5 pr-2">
-                      <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
-                        {t("kernelGeoipSource")}
-                      </Text>
-                      <Text class="text-[11.5px] text-[#5C5C62] dark:text-[#98989D]">
-                        {t("kernelGeoipSourceDesc")}
-                      </Text>
-                    </View>
-                    <AppleSelect
-                      class="w-[270px] shrink-0"
-                      disabled={busy()}
-                      value={String(prefs().geoipDataSource)}
-                      items={geoipSourceItems()}
-                      accessibilityLabel={t("kernelGeoipSource")}
-                      onChange={(val) =>
-                        void updatePreferences(
-                          { geoipDataSource: Number(val) as GeoipDataSourceCode },
-                          { restartCore: true },
-                        )
-                      }
-                    />
-                  </View>
-                  <View class="flex-row items-center justify-between gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
-                    <View class="flex-1 flex-col gap-0.5 pr-2">
-                      <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
-                        {t("kernelGeositeSource")}
-                      </Text>
-                      <Text class="text-[11.5px] text-[#5C5C62] dark:text-[#98989D]">
-                        {t("kernelGeositeSourceDesc")}
-                      </Text>
-                    </View>
-                    <AppleSelect
-                      class="w-[270px] shrink-0"
-                      disabled={busy()}
-                      value={String(prefs().geositeDataSource)}
-                      items={geositeSourceItems()}
-                      accessibilityLabel={t("kernelGeositeSource")}
-                      onChange={(val) =>
-                        void updatePreferences(
-                          { geositeDataSource: Number(val) as GeositeDataSourceCode },
-                          { restartCore: true },
-                        )
-                      }
-                    />
-                  </View>
-                </>
               )}
 
-              <View class="flex-row items-center gap-2 flex-wrap pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
-                <AppleButton
-                  size="sm"
-                  variant="secondary"
-                  disabled={busy()}
-                  label={t("kernelInstallCustom")}
-                  icon={<FolderIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
-                  onPress={() => void installCustomKernelPicked()}
-                />
-                <AppleButton
-                  size="sm"
-                  variant="secondary"
-                  disabled={busy()}
-                  label={t("kernelInstallByPath")}
-                  onPress={() => showPathInput.update((v) => !v)}
-                />
-                {brand.configFormat === "yaml" && (
+              {!isAndroidBuiltinKernel() && (
+                <View class={isMobile ? "flex-col items-stretch gap-2 pt-3 border-t border-black/[0.05] dark:border-white/[0.06]" : "flex-row items-center justify-between gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]"}>
+                  <Text class={`${isMobile ? "text-[15px]" : "text-[13px]"} font-medium text-[#1D1D1F] dark:text-[#F5F5F7]`}>
+                    {t("kernelCacheCleanup")}
+                  </Text>
+                  <AppleSelect
+                    class={isMobile ? "w-full" : "w-[190px]"}
+                    disabled={busy()}
+                    value={prefs().kernelCacheCleanupPolicy}
+                    items={cacheCleanupItems()}
+                    accessibilityLabel={t("kernelCacheCleanup")}
+                    onChange={(val) =>
+                      void updatePreferences({ kernelCacheCleanupPolicy: val as KernelCacheCleanupPolicy })
+                    }
+                  />
+                </View>
+              )}
+
+              {!isAndroidBuiltinKernel() && (
+                <View class="flex-row items-center gap-2 flex-wrap pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
                   <AppleButton
                     size="sm"
                     variant="secondary"
-                    disabled={busy() || geoUpdating() || serviceStatus() !== "running"}
-                    label={geoUpdating() ? t("kernelUpdatingGeo") : t("kernelUpdateGeoBtn")}
-                    icon={<RefreshCwIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
-                    onPress={() => void updateGeoDataAction()}
-                  />
-                )}
-                {(kernel().source === "managed" || kernel().source === "builtin") && (
-                  <AppleButton
-                    size="sm"
-                    variant="destructive"
                     disabled={busy()}
-                    label={t("kernelUninstall")}
-                    icon={<TrashIcon size={12} color="#FF3B30" />}
-                    onPress={() => void confirmUninstallKernel()}
+                    label={t("kernelInstallCustom")}
+                    icon={<FolderIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                    onPress={() => void installCustomKernelPicked()}
                   />
-                )}
-              </View>
+                  {!isMobile && (
+                    <AppleButton
+                      size="sm"
+                      variant="secondary"
+                      disabled={busy()}
+                      label={t("kernelInstallByPath")}
+                      onPress={() => showPathInput.update((v) => !v)}
+                    />
+                  )}
+                  {(kernel().source === "managed" || kernel().source === "builtin") && (
+                    <AppleButton
+                      size="sm"
+                      variant="destructive"
+                      disabled={busy()}
+                      label={t("kernelUninstall")}
+                      icon={<TrashIcon size={12} color="#FF3B30" />}
+                      onPress={() => void confirmUninstallKernel()}
+                    />
+                  )}
+                </View>
+              )}
 
               {showPathInput() && (
                 <View class="flex-row items-center gap-2 pt-2">
@@ -651,133 +639,139 @@ export function SettingsPage() {
                 </View>
               )}
 
-              <View class="flex-row items-center justify-between gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
-                <View class="flex-1 min-w-0 gap-0.5">
-                  <Text class="text-[12.5px] font-medium text-[#515156] dark:text-[#98989D]">
-                    {t("privilegeLabel")}
-                  </Text>
-                  <Text
-                    class={`text-[12.5px] font-medium ${
-                      privilegeStatus().isElevated || privilegeStatus().helperRegistered
-                        ? "text-[#248A3D] dark:text-[#30D158]"
-                        : "text-[#515156] dark:text-[#AEAEB2]"
-                    }`}
-                  >
-                    {privilegeStatus().isElevated
-                      ? t("privilegeAdmin")
-                      : privilegeStatus().helperRegistered
-                        ? privilegeStatus().platform === "windows"
-                          ? t("privilegeHelperTaskReady")
-                          : t("privilegeHelperUnixReady")
-                        : privilegeStatus().helperAvailable
+              {!isMobile && (
+                <View class="flex-row items-center justify-between gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
+                  <View class="flex-1 min-w-0 gap-0.5">
+                    <Text class="text-[12.5px] font-medium text-[#515156] dark:text-[#98989D]">
+                      {t("privilegeLabel")}
+                    </Text>
+                    <Text
+                      class={`text-[12.5px] font-medium ${
+                        privilegeStatus().isElevated || privilegeStatus().helperRegistered
+                          ? "text-[#248A3D] dark:text-[#30D158]"
+                          : "text-[#515156] dark:text-[#AEAEB2]"
+                      }`}
+                    >
+                      {privilegeStatus().isElevated
+                        ? t("privilegeAdmin")
+                        : privilegeStatus().helperRegistered
                           ? privilegeStatus().platform === "windows"
-                            ? t("privilegeHelperTaskAvailable")
-                            : t("privilegeHelperUnixAvailable")
-                          : t("privilegeStandard")}
-                  </Text>
-                </View>
-                {!privilegeStatus().isElevated && (
-                  <View class="flex-row items-center gap-2 shrink-0">
-                    {privilegeStatus().helperAvailable && !privilegeStatus().helperRegistered && (
-                      <AppleButton
-                        size="sm"
-                        variant="secondary"
-                        label={
-                          privilegeStatus().platform === "windows"
-                            ? t("privilegeInstallHelper")
-                            : t("privilegeInstallHelperUnix")
-                        }
-                        icon={<ShieldIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
-                        onPress={() => void installHelperTask()}
-                      />
-                    )}
-                    {privilegeStatus().helperAvailable && privilegeStatus().helperRegistered && (
-                      <AppleButton
-                        size="sm"
-                        variant="ghost"
-                        label={
-                          privilegeStatus().platform === "windows"
-                            ? t("privilegeUninstallHelper")
-                            : t("privilegeUninstallHelperUnix")
-                        }
-                        onPress={() => void uninstallHelperTask()}
-                      />
-                    )}
-                    {privilegeStatus().supportsUacRelaunch && !privilegeStatus().helperRegistered && (
-                      <AppleButton
-                        size="sm"
-                        variant="secondary"
-                        label={t("privilegeRelaunchAdmin")}
-                        icon={<ShieldIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
-                        onPress={() => void relaunchAsAdmin()}
-                      />
-                    )}
+                            ? t("privilegeHelperTaskReady")
+                            : t("privilegeHelperUnixReady")
+                          : privilegeStatus().helperAvailable
+                            ? privilegeStatus().platform === "windows"
+                              ? t("privilegeHelperTaskAvailable")
+                              : t("privilegeHelperUnixAvailable")
+                            : t("privilegeStandard")}
+                    </Text>
                   </View>
-                )}
-              </View>
+                  {!privilegeStatus().isElevated && (
+                    <View class="flex-row items-center gap-2 shrink-0">
+                      {privilegeStatus().helperAvailable && !privilegeStatus().helperRegistered && (
+                        <AppleButton
+                          size="sm"
+                          variant="secondary"
+                          label={
+                            privilegeStatus().platform === "windows"
+                              ? t("privilegeInstallHelper")
+                              : t("privilegeInstallHelperUnix")
+                          }
+                          icon={<ShieldIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                          onPress={() => void installHelperTask()}
+                        />
+                      )}
+                      {privilegeStatus().helperAvailable && privilegeStatus().helperRegistered && (
+                        <AppleButton
+                          size="sm"
+                          variant="ghost"
+                          label={
+                            privilegeStatus().platform === "windows"
+                              ? t("privilegeUninstallHelper")
+                              : t("privilegeUninstallHelperUnix")
+                          }
+                          onPress={() => void uninstallHelperTask()}
+                        />
+                      )}
+                      {privilegeStatus().supportsUacRelaunch && !privilegeStatus().helperRegistered && (
+                        <AppleButton
+                          size="sm"
+                          variant="secondary"
+                          label={t("privilegeRelaunchAdmin")}
+                          icon={<ShieldIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                          onPress={() => void relaunchAsAdmin()}
+                        />
+                      )}
+                    </View>
+                  )}
+                </View>
+              )}
             </View>
           </AppleCard>
         )}
 
-        {settingsActiveTab() === "general" && (
+        {activeCategory() === "general" && (
           <>
           <AppleCard title={t("settingsSectionGeneral")}>
             <View class="flex-col gap-3">
-              <View class="flex-row items-center justify-between gap-3">
-                <View class="flex-1 min-w-0">
-                  <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
-                    {t("generalLaunchAtStartup")}
-                  </Text>
-                  <Text class="text-[11.5px] text-[#5C5C62] dark:text-[#8E8E93]">
-                    {t("generalLaunchAtStartupDesc")}
-                  </Text>
-                </View>
-                <AppleSwitch
-                  checked={prefs().launchAtStartup}
-                  accessibilityLabel={t("generalLaunchAtStartup")}
-                  onChange={(launchAtStartup) => void updatePreferences({ launchAtStartup })}
-                />
-              </View>
+              {!isMobile && (
+                <>
+                  <View class="flex-row items-center justify-between gap-3">
+                    <View class="flex-1 min-w-0">
+                      <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
+                        {t("generalLaunchAtStartup")}
+                      </Text>
+                      <Text class="text-[11.5px] text-[#5C5C62] dark:text-[#8E8E93]">
+                        {t("generalLaunchAtStartupDesc")}
+                      </Text>
+                    </View>
+                    <AppleSwitch
+                      checked={prefs().launchAtStartup}
+                      accessibilityLabel={t("generalLaunchAtStartup")}
+                      onChange={(launchAtStartup) => void updatePreferences({ launchAtStartup })}
+                    />
+                  </View>
 
-              <View class="flex-row items-center justify-between gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
-                <View class="flex-1 min-w-0">
-                  <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
-                    {t("generalSilentStart")}
-                  </Text>
-                  <Text class="text-[11.5px] text-[#5C5C62] dark:text-[#8E8E93]">
-                    {t("generalSilentStartDesc")}
-                  </Text>
-                </View>
-                <AppleSwitch
-                  checked={prefs().silentStart}
-                  disabled={!prefs().launchAtStartup}
-                  accessibilityLabel={t("generalSilentStart")}
-                  onChange={(silentStart) => void updatePreferences({ silentStart })}
-                />
-              </View>
+                  <View class="flex-row items-center justify-between gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
+                    <View class="flex-1 min-w-0">
+                      <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
+                        {t("generalSilentStart")}
+                      </Text>
+                      <Text class="text-[11.5px] text-[#5C5C62] dark:text-[#8E8E93]">
+                        {t("generalSilentStartDesc")}
+                      </Text>
+                    </View>
+                    <AppleSwitch
+                      checked={prefs().silentStart}
+                      disabled={!prefs().launchAtStartup}
+                      accessibilityLabel={t("generalSilentStart")}
+                      onChange={(silentStart) => void updatePreferences({ silentStart })}
+                    />
+                  </View>
 
-              <View class="flex-row items-center justify-between gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
-                <View class="flex-1 min-w-0">
-                  <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
-                    {t("generalMinimizeToTray")}
-                  </Text>
-                  <Text class="text-[11.5px] text-[#5C5C62] dark:text-[#8E8E93]">
-                    {t("generalMinimizeToTrayDesc")}
-                  </Text>
-                </View>
-                <AppleSwitch
-                  checked={prefs().minimizeToTray}
-                  accessibilityLabel={t("generalMinimizeToTray")}
-                  onChange={(minimizeToTray) => void updatePreferences({ minimizeToTray })}
-                />
-              </View>
+                  <View class="flex-row items-center justify-between gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
+                    <View class="flex-1 min-w-0">
+                      <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
+                        {t("generalMinimizeToTray")}
+                      </Text>
+                      <Text class="text-[11.5px] text-[#5C5C62] dark:text-[#8E8E93]">
+                        {t("generalMinimizeToTrayDesc")}
+                      </Text>
+                    </View>
+                    <AppleSwitch
+                      checked={prefs().minimizeToTray}
+                      accessibilityLabel={t("generalMinimizeToTray")}
+                      onChange={(minimizeToTray) => void updatePreferences({ minimizeToTray })}
+                    />
+                  </View>
+                </>
+              )}
 
-              <View class="flex-row items-center justify-between gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
-                <View class="flex-1 min-w-0">
-                  <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
+              <View class={isMobile ? "flex-row items-center justify-between gap-3 py-0.5" : "flex-row items-center justify-between gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]"}>
+                <View class="flex-1 min-w-0 gap-1">
+                  <Text class={`${isMobile ? "text-[15.5px]" : "text-[13px]"} font-medium text-[#1D1D1F] dark:text-[#F5F5F7]`}>
                     {t("generalAutoConnect")}
                   </Text>
-                  <Text class="text-[11.5px] text-[#5C5C62] dark:text-[#8E8E93]">
+                  <Text class={`${isMobile ? "text-[12.5px] leading-[17px]" : "text-[11.5px]"} text-[#6E6E73] dark:text-[#8E8E93]`}>
                     {t("generalAutoConnectDesc")}
                   </Text>
                 </View>
@@ -788,12 +782,12 @@ export function SettingsPage() {
                 />
               </View>
 
-              <View class="flex-row items-center justify-between gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
-                <View class="flex-1 min-w-0">
-                  <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
+              <View class={`flex-row items-center justify-between gap-3 ${isMobile ? "pt-3.5 pb-0.5" : "pt-2.5"} border-t border-black/[0.06] dark:border-white/[0.07]`}>
+                <View class="flex-1 min-w-0 gap-1">
+                  <Text class={`${isMobile ? "text-[15.5px]" : "text-[13px]"} font-medium text-[#1D1D1F] dark:text-[#F5F5F7]`}>
                     {t("generalProxyRemoteUpdate")}
                   </Text>
-                  <Text class="text-[11.5px] text-[#5C5C62] dark:text-[#8E8E93]">
+                  <Text class={`${isMobile ? "text-[12.5px] leading-[17px]" : "text-[11.5px]"} text-[#6E6E73] dark:text-[#8E8E93]`}>
                     {t("generalProxyRemoteUpdateDesc")}
                   </Text>
                 </View>
@@ -804,13 +798,13 @@ export function SettingsPage() {
                 />
               </View>
 
-              <View class="flex-row items-center justify-between gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
-                <View class="flex-1 min-w-0">
-                  <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
+              <View class={`flex-row items-center justify-between gap-3 ${isMobile ? "pt-3.5 pb-0.5" : "pt-2.5"} border-t border-black/[0.06] dark:border-white/[0.07]`}>
+                <View class="flex-1 min-w-0 gap-1">
+                  <Text class={`${isMobile ? "text-[15.5px]" : "text-[13px]"} font-medium text-[#1D1D1F] dark:text-[#F5F5F7]`}>
                     {t("privacyMode")}
                   </Text>
-                  <Text class="text-[11.5px] text-[#5C5C62] dark:text-[#8E8E93]">
-                    {t("privacyModeDesc")}
+                  <Text class={`${isMobile ? "text-[12.5px] leading-[17px]" : "text-[11.5px]"} text-[#6E6E73] dark:text-[#8E8E93]`}>
+                    {t(isMobile ? "privacyModeDescMobile" : "privacyModeDesc")}
                   </Text>
                 </View>
                 <AppleSwitch
@@ -820,11 +814,32 @@ export function SettingsPage() {
                 />
               </View>
 
+              <View class={isMobile ? "flex-col items-stretch gap-2 pt-3.5 border-t border-black/[0.06] dark:border-white/[0.07]" : "flex-row items-center justify-between gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]"}>
+                <View class="flex-1 flex-col gap-1 pr-2">
+                  <Text class={`${isMobile ? "text-[15.5px]" : "text-[13px]"} font-medium text-[#1D1D1F] dark:text-[#F5F5F7]`}>
+                    {t("kernelMirror")}
+                  </Text>
+                  <Text class={`${isMobile ? "text-[12.5px] leading-[17px]" : "text-[11.5px]"} text-[#6E6E73] dark:text-[#8E8E93]`}>
+                    {t(isMobile ? "kernelMirrorDescMobile" : "kernelMirrorDesc")}
+                  </Text>
+                </View>
+                <AppleSelect
+                  class={isMobile ? "w-full" : "w-[190px] shrink-0"}
+                  disabled={busy()}
+                  value={String(prefs().downloadMirror)}
+                  items={mirrorPresetItems()}
+                  accessibilityLabel={t("kernelMirror")}
+                  onChange={(val) =>
+                    void updatePreferences({ downloadMirror: Number(val) as DownloadMirrorMode })
+                  }
+                />
+              </View>
+
               <View class="flex-col gap-1.5 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
-                <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
+                <Text class={`${isMobile ? "text-[15px]" : "text-[13px]"} font-medium text-[#1D1D1F] dark:text-[#F5F5F7]`}>
                   {t("generalSubscriptionUa")}
                 </Text>
-                <Text class="text-[11.5px] text-[#5C5C62] dark:text-[#8E8E93]">
+                <Text class={`${isMobile ? "text-[13px]" : "text-[11.5px]"} text-[#5C5C62] dark:text-[#8E8E93]`}>
                   {t("generalSubscriptionUaDesc")}
                 </Text>
                 <View class="flex-row items-center gap-2 pt-0.5">
@@ -834,7 +849,7 @@ export function SettingsPage() {
                     onChange={({ value }) => uaDraft.set(value)}
                     onSubmit={commitSubscriptionUa}
                     placeholder={brand.defaultSubscriptionUa}
-                    class="flex-1 h-[32px] px-2.5 rounded-[8px] bg-black/[0.04] dark:bg-white/[0.08] border border-black/[0.08] dark:border-white/[0.1] text-[12.5px] text-[#1D1D1F] dark:text-[#F5F5F7]"
+                    class={`flex-1 ${isMobile ? "h-[42px] text-[15px]" : "h-[32px] text-[12.5px]"} px-3 rounded-[9px] bg-black/[0.04] dark:bg-white/[0.08] border border-black/[0.08] dark:border-white/[0.1] text-[#1D1D1F] dark:text-[#F5F5F7]`}
                   />
                   <AppleButton size="sm" variant="secondary" label={t("confirm")} onPress={commitSubscriptionUa} />
                 </View>
@@ -842,62 +857,170 @@ export function SettingsPage() {
             </View>
           </AppleCard>
 
+          {isMobile && (
+            <AppleCard title={t("cardOverride")}>
+              <View class="flex-col gap-3.5">
+                <View class="flex-row items-center justify-between gap-3">
+                  <Text class="text-[15.5px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
+                    {t("mixedPort")}
+                  </Text>
+                  <View class="flex-row items-center gap-2">
+                    <Input
+                      value={mobilePortDraft()}
+                      onChange={({ value }) => mobilePortDraft.set(value)}
+                      onSubmit={commitMobilePort}
+                      class="w-[88px] h-[38px] px-3 rounded-[10px] bg-[#F2F2F7] dark:bg-[#2C2C2E] text-[15px] text-center text-[#000000] dark:text-[#FFFFFF]"
+                      style={TABULAR_NUMS_STYLE}
+                    />
+                    <AppleButton size="sm" variant="secondary" label={t("confirm")} onPress={commitMobilePort} />
+                  </View>
+                </View>
+
+                <View class="flex-row items-center justify-between gap-3 pt-3 border-t border-black/[0.06] dark:border-white/[0.07]">
+                  <Text class="text-[15.5px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
+                    {t("navSettings") === "设置" ? "访问范围" : "Access"}
+                  </Text>
+                  <AppleSegmented<ProxyScope>
+                    size="sm"
+                    class="w-[172px]"
+                    value={prefs().allowLan ? "lan" : "local"}
+                    options={[
+                      { value: "local", label: t("scopeLocal") },
+                      { value: "lan", label: t("scopeLan") },
+                    ]}
+                    onChange={(scope) => void updatePreferences({ allowLan: scope === "lan" }, { restartCore: true })}
+                  />
+                </View>
+
+                <View class="flex-row items-center justify-between gap-3 pt-3 border-t border-black/[0.06] dark:border-white/[0.07]">
+                  <Text class="text-[15.5px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
+                    {t("logLevel")}
+                  </Text>
+                  <AppleSelect
+                    class="w-[126px]"
+                    value={prefs().coreLogLevel}
+                    items={[
+                      { value: "trace", title: "trace" },
+                      { value: "debug", title: "debug" },
+                      { value: "info", title: "info" },
+                      { value: "warn", title: "warn" },
+                      { value: "error", title: "error" },
+                      { value: "fatal", title: "fatal" },
+                      { value: "panic", title: "panic" },
+                    ]}
+                    accessibilityLabel={t("logLevel")}
+                    onChange={(val) => void updatePreferences({ coreLogLevel: val as LogLevel }, { restartCore: true })}
+                  />
+                </View>
+              </View>
+            </AppleCard>
+          )}
+
           <AppleCard title={t("generalUrlTestTitle")}>
             <View class="flex-col gap-2.5">
-              <View class="flex-row items-center gap-2 flex-wrap">
-                <AppleSelect
-                  class="w-[165px]"
-                  value={
-                    URL_TEST_PRESETS.some((p) => p.value === urlTestUrlDraft().trim())
-                      ? urlTestUrlDraft().trim()
-                      : URL_TEST_PRESETS[0].value
-                  }
-                  items={URL_TEST_PRESETS.map((p) => ({ value: p.value, title: p.label }))}
-                  accessibilityLabel={t("generalUrlTestUrl")}
-                  onChange={(val) => {
-                    urlTestUrlDraft.set(val);
-                    void updatePreferences({ urlTestUrl: val });
-                  }}
-                />
-                <Input
-                  value={urlTestUrlDraft()}
-                  onChange={({ value }) => urlTestUrlDraft.set(value)}
-                  onSubmit={commitUrlTestSettings}
-                  placeholder={DEFAULT_URL_TEST_URL}
-                  class="flex-1 min-w-[180px] h-[32px] px-2.5 rounded-[8px] bg-black/[0.04] dark:bg-white/[0.08] border border-black/[0.08] dark:border-white/[0.1] text-[12.5px] text-[#1D1D1F] dark:text-[#F5F5F7]"
-                />
-                <Input
-                  value={urlTestTimeoutDraft()}
-                  onChange={({ value }) => urlTestTimeoutDraft.set(value)}
-                  onSubmit={commitUrlTestSettings}
-                  placeholder="5000"
-                  class="w-[84px] h-[32px] px-2.5 rounded-[8px] bg-black/[0.04] dark:bg-white/[0.08] border border-black/[0.08] dark:border-white/[0.1] text-[12.5px] text-[#1D1D1F] dark:text-[#F5F5F7]"
-                  style={TABULAR_NUMS_STYLE}
-                />
-                <AppleButton size="sm" variant="secondary" label={t("confirm")} onPress={commitUrlTestSettings} />
-              </View>
+              {isMobile ? (
+                <View class="flex-col gap-3">
+                  <View class="flex-col gap-1.5">
+                    <Text class="text-[14px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
+                      {t("generalUrlTestUrl")}
+                    </Text>
+                    <AppleSelect
+                      class="w-full"
+                      value={
+                        URL_TEST_PRESETS.some((p) => p.value === urlTestUrlDraft().trim())
+                          ? urlTestUrlDraft().trim()
+                          : URL_TEST_PRESETS[0].value
+                      }
+                      items={URL_TEST_PRESETS.map((p) => ({ value: p.value, title: p.label }))}
+                      accessibilityLabel={t("generalUrlTestUrl")}
+                      onChange={(val) => {
+                        urlTestUrlDraft.set(val);
+                        void updatePreferences({ urlTestUrl: val });
+                      }}
+                    />
+                    <Input
+                      value={urlTestUrlDraft()}
+                      onChange={({ value }) => urlTestUrlDraft.set(value)}
+                      onSubmit={commitUrlTestSettings}
+                      placeholder={DEFAULT_URL_TEST_URL}
+                      class="w-full h-[40px] px-3 rounded-[10px] bg-[#F2F2F7] dark:bg-[#2C2C2E] text-[14.5px] text-[#000000] dark:text-[#FFFFFF]"
+                    />
+                  </View>
+                  <View class="flex-row items-center justify-between gap-2 pt-3 border-t border-black/[0.06] dark:border-white/[0.07]">
+                    <Text class="text-[14.5px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7] shrink-0">
+                      {t("generalUrlTestTimeout")}
+                    </Text>
+                    <View class="flex-row items-center gap-2 shrink-0">
+                      <Input
+                        value={urlTestTimeoutDraft()}
+                        onChange={({ value }) => urlTestTimeoutDraft.set(value)}
+                        onSubmit={commitUrlTestSettings}
+                        placeholder="5000"
+                        class="w-[88px] h-[38px] px-3 rounded-[10px] bg-[#F2F2F7] dark:bg-[#2C2C2E] text-[15px] text-center text-[#000000] dark:text-[#FFFFFF]"
+                        style={TABULAR_NUMS_STYLE}
+                      />
+                      <AppleButton size="sm" variant="secondary" label={t("confirm")} onPress={commitUrlTestSettings} />
+                    </View>
+                  </View>
+                </View>
+              ) : (
+                <View class="flex-row items-center gap-2 flex-wrap">
+                  <AppleSelect
+                    class="w-[165px]"
+                    value={
+                      URL_TEST_PRESETS.some((p) => p.value === urlTestUrlDraft().trim())
+                        ? urlTestUrlDraft().trim()
+                        : URL_TEST_PRESETS[0].value
+                    }
+                    items={URL_TEST_PRESETS.map((p) => ({ value: p.value, title: p.label }))}
+                    accessibilityLabel={t("generalUrlTestUrl")}
+                    onChange={(val) => {
+                      urlTestUrlDraft.set(val);
+                      void updatePreferences({ urlTestUrl: val });
+                    }}
+                  />
+                  <Input
+                    value={urlTestUrlDraft()}
+                    onChange={({ value }) => urlTestUrlDraft.set(value)}
+                    onSubmit={commitUrlTestSettings}
+                    placeholder={DEFAULT_URL_TEST_URL}
+                    class="flex-1 min-w-[180px] h-[32px] px-2.5 rounded-[8px] bg-black/[0.04] dark:bg-white/[0.08] border border-black/[0.08] dark:border-white/[0.1] text-[12.5px] text-[#1D1D1F] dark:text-[#F5F5F7]"
+                  />
+                  <Input
+                    value={urlTestTimeoutDraft()}
+                    onChange={({ value }) => urlTestTimeoutDraft.set(value)}
+                    onSubmit={commitUrlTestSettings}
+                    placeholder="5000"
+                    class="w-[84px] h-[32px] px-2.5 rounded-[8px] bg-black/[0.04] dark:bg-white/[0.08] border border-black/[0.08] dark:border-white/[0.1] text-[12.5px] text-[#1D1D1F] dark:text-[#F5F5F7]"
+                    style={TABULAR_NUMS_STYLE}
+                  />
+                  <AppleButton size="sm" variant="secondary" label={t("confirm")} onPress={commitUrlTestSettings} />
+                </View>
+              )}
             </View>
           </AppleCard>
 
-          <AppleCard title={t("generalBypassTitle")}>
-            <View class="flex-col gap-2.5">
-              <Text class="text-[11.5px] text-[#5C5C62] dark:text-[#8E8E93]">
-                {t("generalBypassDesc")}
-              </Text>
-              <Input
-                multiline
-                value={bypassDraft()}
-                onChange={({ value }) => bypassDraft.set(value)}
-                class="w-full min-h-[84px] p-2.5 rounded-[8px] bg-black/[0.04] dark:bg-white/[0.08] border border-black/[0.08] dark:border-white/[0.1] text-[12px] font-mono text-[#1D1D1F] dark:text-[#F5F5F7]"
-              />
-              <View class="flex-row items-center justify-end gap-2">
-                <AppleButton size="sm" variant="ghost" label={t("generalBypassReset")} onPress={resetBypassDefaults} />
-                <AppleButton size="sm" variant="secondary" label={t("confirm")} onPress={commitBypassSettings} />
+          {!isMobile && (
+            <AppleCard title={t("generalBypassTitle")}>
+              <View class="flex-col gap-2.5">
+                <Text class="text-[11.5px] text-[#5C5C62] dark:text-[#8E8E93]">
+                  {t("generalBypassDesc")}
+                </Text>
+                <Input
+                  multiline
+                  value={bypassDraft()}
+                  onChange={({ value }) => bypassDraft.set(value)}
+                  class="w-full min-h-[84px] p-2.5 rounded-[8px] bg-black/[0.04] dark:bg-white/[0.08] border border-black/[0.08] dark:border-white/[0.1] text-[12px] font-mono text-[#1D1D1F] dark:text-[#F5F5F7]"
+                />
+                <View class="flex-row items-center justify-end gap-2">
+                  <AppleButton size="sm" variant="ghost" label={t("generalBypassReset")} onPress={resetBypassDefaults} />
+                  <AppleButton size="sm" variant="secondary" label={t("confirm")} onPress={commitBypassSettings} />
+                </View>
               </View>
-            </View>
-          </AppleCard>
+            </AppleCard>
+          )}
 
-          {uwpLoopbackStatus().supported && (
+          {!isMobile && uwpLoopbackStatus().supported && (
             <AppleCard title={t("uwpLoopbackTitle")}>
               <View class="flex-col gap-3">
                 <View class="flex-row items-center justify-between gap-3">
@@ -946,16 +1069,16 @@ export function SettingsPage() {
           </>
         )}
 
-        {settingsActiveTab() === "appearance" && (
+        {activeCategory() === "appearance" && (
           <AppleCard title={t("settingsSectionAppearance")}>
             <View class="flex-col gap-3">
-              <View class="flex-row items-center justify-between gap-4">
+              <View class={isMobile ? "flex-col items-start gap-2" : "flex-row items-center justify-between gap-4"}>
                 <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
                   {t("appearanceTheme")}
                 </Text>
                 <AppleSegmented<ThemeMode>
                   size="sm"
-                  class="w-[250px]"
+                  class={isMobile ? "w-full" : "w-[250px]"}
                   value={prefs().theme}
                   options={[
                     { value: "system", label: t("themeSystem") },
@@ -966,7 +1089,7 @@ export function SettingsPage() {
                 />
               </View>
 
-              {supportsNativeBackdrop(privilegeStatus().platform) && (
+              {!isMobile && supportsNativeBackdrop(privilegeStatus().platform) && (
                 <View class="flex-row items-center justify-between gap-4 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
                   <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
                     {t("appearanceBackdrop")}
@@ -993,7 +1116,7 @@ export function SettingsPage() {
                 </View>
               )}
 
-              <View class="flex-row items-center justify-between gap-4 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
+              <View class={isMobile ? "flex-col items-start gap-2 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]" : "flex-row items-center justify-between gap-4 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]"}>
                 <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
                   {t("appearanceAccent")}
                 </Text>
@@ -1023,13 +1146,13 @@ export function SettingsPage() {
                 </View>
               </View>
 
-              <View class="flex-row items-center justify-between gap-4 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
+              <View class={isMobile ? "flex-col items-start gap-2 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]" : "flex-row items-center justify-between gap-4 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]"}>
                 <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
                   {t("appearanceLanguage")}
                 </Text>
                 <AppleSegmented<LanguageCode>
                   size="sm"
-                  class="w-[210px]"
+                  class={isMobile ? "w-full" : "w-[210px]"}
                   value={prefs().language}
                   options={[
                     { value: "zh-CN", label: "简体中文" },
@@ -1042,7 +1165,7 @@ export function SettingsPage() {
           </AppleCard>
         )}
 
-        {settingsActiveTab() === "data" && (() => {
+        {activeCategory() === "data" && (() => {
           const dirInfo = dataDirInfo();
           const effectiveRoot = dirInfo.activeDir || dataRoot;
 
@@ -1050,30 +1173,32 @@ export function SettingsPage() {
             <>
               <AppleCard title={t("settingsSectionData")}>
                 <View class="flex-col gap-3">
-                  <View class="flex-row items-center justify-between gap-2">
-                    <View class="flex-1 min-w-0">
-                      <Text class="text-[12px] text-[#515156] dark:text-[#98989D]">{t("dataDirLabel")}</Text>
-                      <Text class="text-[12px] font-mono text-[#1D1D1F] dark:text-[#E5E5EA] truncate">
-                        {maskPath(effectiveRoot, privacyMode())}
-                      </Text>
+                  {!isMobile && (
+                    <View class="flex-row items-center justify-between gap-2">
+                      <View class="flex-1 min-w-0">
+                        <Text class="text-[12px] text-[#515156] dark:text-[#98989D]">{t("dataDirLabel")}</Text>
+                        <Text class="text-[12px] font-mono text-[#1D1D1F] dark:text-[#E5E5EA] truncate">
+                          {maskPath(effectiveRoot, privacyMode())}
+                        </Text>
+                      </View>
+                      <View class="flex-row items-center gap-1.5 shrink-0">
+                        <AppleButton
+                          size="sm"
+                          variant="ghost"
+                          label={t("dataOpenDir")}
+                          icon={<FolderIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                          onPress={() => void openDataDirectory()}
+                        />
+                        <AppleButton
+                          size="sm"
+                          variant="ghost"
+                          icon={<CopyIcon size={13} color={dark() ? "#98989D" : "#515156"} />}
+                          accessibilityLabel={t("copied")}
+                          onPress={() => void copyToClipboard(effectiveRoot)}
+                        />
+                      </View>
                     </View>
-                    <View class="flex-row items-center gap-1.5 shrink-0">
-                      <AppleButton
-                        size="sm"
-                        variant="ghost"
-                        label={t("dataOpenDir")}
-                        icon={<FolderIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
-                        onPress={() => void openDataDirectory()}
-                      />
-                      <AppleButton
-                        size="sm"
-                        variant="ghost"
-                        icon={<CopyIcon size={13} color={dark() ? "#98989D" : "#515156"} />}
-                        accessibilityLabel={t("copied")}
-                        onPress={() => void copyToClipboard(effectiveRoot)}
-                      />
-                    </View>
-                  </View>
+                  )}
 
                   {(dirInfo.canTogglePortable || dirInfo.isPortable) && (
                     <View class="flex-row items-center justify-between gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
@@ -1093,38 +1218,136 @@ export function SettingsPage() {
                     </View>
                   )}
 
-                  <View class="flex-row items-center gap-2 flex-wrap pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
-                    <AppleButton
-                      size="sm"
-                      variant="secondary"
-                      label={t("dataClearLogs")}
-                      onPress={() => void clearLogsDataAction()}
-                    />
-                    <AppleButton
-                      size="sm"
-                      variant="secondary"
-                      label={t("dataClearCache")}
-                      onPress={() => void clearKernelCacheAction()}
-                    />
-                    <AppleButton
-                      size="sm"
-                      variant="destructive"
-                      label={t("dataReset")}
-                      icon={<TrashIcon size={12} color="#FF3B30" />}
-                      onPress={() => void confirmResetAll()}
-                    />
-                  </View>
+                  {isMobile ? (
+                    <View class="flex-col -mx-4 -my-1">
+                      <View
+                        role="button"
+                        accessible
+                        onPress={() => void clearLogsDataAction()}
+                        class="px-4 py-3 active:bg-black/[0.04] dark:active:bg-white/[0.06]"
+                      >
+                        <Text class="text-[15.5px] font-medium" style={{ color: useAccentPalette().icon }}>
+                          {t("dataClearLogs")}
+                        </Text>
+                      </View>
+                      <View
+                        role="button"
+                        accessible
+                        onPress={() => void clearKernelCacheAction()}
+                        class="px-4 py-3 border-t border-black/[0.06] dark:border-white/[0.07] active:bg-black/[0.04] dark:active:bg-white/[0.06]"
+                      >
+                        <Text class="text-[15.5px] font-medium" style={{ color: useAccentPalette().icon }}>
+                          {t("dataClearCache")}
+                        </Text>
+                      </View>
+                      <View
+                        role="button"
+                        accessible
+                        onPress={() => void confirmResetAll()}
+                        class="px-4 py-3 border-t border-black/[0.06] dark:border-white/[0.07] active:bg-[#FF3B30]/10"
+                      >
+                        <Text class="text-[15.5px] font-medium text-[#FF3B30] dark:text-[#FF453A]">
+                          {t("dataReset")}
+                        </Text>
+                      </View>
+                    </View>
+                  ) : (
+                    <View class="flex-row items-center gap-2 flex-wrap pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
+                      <AppleButton
+                        size="sm"
+                        variant="secondary"
+                        label={t("dataClearLogs")}
+                        onPress={() => void clearLogsDataAction()}
+                      />
+                      <AppleButton
+                        size="sm"
+                        variant="secondary"
+                        label={t("dataClearCache")}
+                        onPress={() => void clearKernelCacheAction()}
+                      />
+                      <AppleButton
+                        size="sm"
+                        variant="destructive"
+                        label={t("dataReset")}
+                        icon={<TrashIcon size={12} color="#FF3B30" />}
+                        onPress={() => void confirmResetAll()}
+                      />
+                    </View>
+                  )}
                 </View>
               </AppleCard>
+
+              {brand.configFormat === "yaml" && (
+                <AppleCard title={t("settingsSectionGeo")}>
+                  <View class="flex-col gap-3">
+                    <View class={isMobile ? "flex-col items-stretch gap-2" : "flex-row items-center justify-between gap-3"}>
+                      <View class="flex-1 flex-col gap-0.5 pr-2">
+                        <Text class={`${isMobile ? "text-[15px]" : "text-[13px]"} font-medium text-[#1D1D1F] dark:text-[#F5F5F7]`}>
+                          {t("kernelGeoipSource")}
+                        </Text>
+                        <Text class={`${isMobile ? "text-[13px]" : "text-[11.5px]"} text-[#5C5C62] dark:text-[#98989D]`}>
+                          {t("kernelGeoipSourceDesc")}
+                        </Text>
+                      </View>
+                      <AppleSelect
+                        class={isMobile ? "w-full" : "w-[270px] shrink-0"}
+                        disabled={busy()}
+                        value={String(prefs().geoipDataSource)}
+                        items={geoipSourceItems()}
+                        accessibilityLabel={t("kernelGeoipSource")}
+                        onChange={(val) =>
+                          void updatePreferences(
+                            { geoipDataSource: Number(val) as GeoipDataSourceCode },
+                            { restartCore: true },
+                          )
+                        }
+                      />
+                    </View>
+                    <View class={isMobile ? "flex-col items-stretch gap-2 pt-3 border-t border-black/[0.05] dark:border-white/[0.06]" : "flex-row items-center justify-between gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]"}>
+                      <View class="flex-1 flex-col gap-0.5 pr-2">
+                        <Text class={`${isMobile ? "text-[15px]" : "text-[13px]"} font-medium text-[#1D1D1F] dark:text-[#F5F5F7]`}>
+                          {t("kernelGeositeSource")}
+                        </Text>
+                        <Text class={`${isMobile ? "text-[13px]" : "text-[11.5px]"} text-[#5C5C62] dark:text-[#98989D]`}>
+                          {t("kernelGeositeSourceDesc")}
+                        </Text>
+                      </View>
+                      <AppleSelect
+                        class={isMobile ? "w-full" : "w-[270px] shrink-0"}
+                        disabled={busy()}
+                        value={String(prefs().geositeDataSource)}
+                        items={geositeSourceItems()}
+                        accessibilityLabel={t("kernelGeositeSource")}
+                        onChange={(val) =>
+                          void updatePreferences(
+                            { geositeDataSource: Number(val) as GeositeDataSourceCode },
+                            { restartCore: true },
+                          )
+                        }
+                      />
+                    </View>
+                    <View class="flex-row items-center gap-2 flex-wrap pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
+                      <AppleButton
+                        size="sm"
+                        variant="secondary"
+                        disabled={busy() || geoUpdating() || serviceStatus() !== "running"}
+                        label={geoUpdating() ? t("kernelUpdatingGeo") : t("kernelUpdateGeoBtn")}
+                        icon={<RefreshCwIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                        onPress={() => void updateGeoDataAction()}
+                      />
+                    </View>
+                  </View>
+                </AppleCard>
+              )}
 
               <BackupSyncSection />
             </>
           );
         })()}
 
-        {settingsActiveTab() === "ai" && <AgentApiSettingsSection />}
+        {!isMobile && activeCategory() === "ai" && <AgentApiSettingsSection />}
 
-        {settingsActiveTab() === "about" && (() => {
+        {activeCategory() === "about" && (() => {
           const runningPkg = getRunningAppPackage();
           const updSt = appUpdateStatus();
           const availUpd = availableAppUpdate();
@@ -1163,7 +1386,7 @@ export function SettingsPage() {
                             ? t("updateStatusFailed")
                             : t("updateStatusIdle");
           const checkedTimeLabel = lastCheckedAt ? `${t("updateLastChecked")} ${formatCheckTime(lastCheckedAt)}` : "";
-          const sourceStamp = [updSrc, checkedTimeLabel].filter(Boolean).join(" · ");
+          const sourceStamp = [updSt !== "idle" ? updSrc : "", checkedTimeLabel].filter(Boolean).join(" · ");
           const showCheckBtn =
             updSt === "idle" ||
             updSt === "upToDate" ||
@@ -1201,50 +1424,93 @@ export function SettingsPage() {
           return (
             <>
               <AppleCard>
-                <View class="flex-row items-center justify-between gap-3.5 py-1">
-                  <View class="flex-row items-center gap-3.5 flex-1 min-w-0">
+                {isMobile ? (
+                  <View class="flex-col items-center py-4 gap-2.5">
                     {Boolean(appIcon) && (
-                      <View class="w-[52px] h-[52px] rounded-[14px] overflow-hidden shrink-0 shadow-[0_2px_8px_rgba(0,0,0,0.12)]">
-                        <Image src={appIcon} class="w-[52px] h-[52px] object-cover" />
+                      <View class="w-[68px] h-[68px] rounded-[16px] overflow-hidden shadow-[0_4px_14px_rgba(0,0,0,0.16)]">
+                        <Image src={appIcon} class="w-[68px] h-[68px] object-cover" />
                       </View>
                     )}
-                    <View class="flex-1 min-w-0 gap-1">
-                      <Text class="text-[20px] font-semibold tracking-[-0.02em] text-[#1D1D1F] dark:text-[#F5F5F7]">
-                        {brand.appName}
-                      </Text>
-                      <View class="flex-row items-center gap-2 flex-wrap">
-                        <Text class="text-[12.5px] text-[#515156] dark:text-[#98989D]" style={TABULAR_NUMS_STYLE}>
-                          v{shellMeta.version} · {platformDisplayName()}
-                          {shellMeta.build ? ` (build ${shellMeta.build})` : ""}
-                          {shellMeta.nshVersion ? ` · NSH ${shellMeta.nshVersion}` : ""}
+                    <Text class="text-[23px] font-bold tracking-[-0.02em] text-[#000000] dark:text-[#FFFFFF] mt-1">
+                      {brand.appName}
+                    </Text>
+                    <Text class="text-[13px] text-[#6E6E73] dark:text-[#8E8E93] text-center" style={TABULAR_NUMS_STYLE}>
+                      v{shellMeta.version} · {platformDisplayName()}
+                      {shellMeta.build ? ` (${shellMeta.build})` : ""}
+                    </Text>
+                    {kernel().installed && (
+                      <View class="px-3 py-1 rounded-full bg-black/[0.06] dark:bg-[#2C2C2E]">
+                        <Text class="text-[12.5px] font-medium text-[#3A3A3C] dark:text-[#E5E5EA]" style={TABULAR_NUMS_STYLE}>
+                          {`${kernel().path.includes("concord") ? "Concord" : brand.kernelName} v${kernel().version} (${formatKernelSourceLabel(kernel().source)})`}
                         </Text>
-                        {runningPkg && (
-                          <View class="px-2 py-0.5 rounded-full bg-[#34C759]/14 dark:bg-[#30D158]/20">
-                            <Text class="text-[10.5px] font-semibold text-[#248A3D] dark:text-[#30D158]" style={TABULAR_NUMS_STYLE}>
-                              pkg {runningPkg.version} ({runningPkg.build})
-                            </Text>
-                          </View>
-                        )}
                       </View>
-                      <Text class="text-[12px] text-[#5C5C62] dark:text-[#8E8E93] line-clamp-2">
-                        {t("aboutSubtitle")}
-                      </Text>
+                    )}
+                    <Text class="text-[13px] leading-[18px] text-[#8E8E93] text-center px-3 mt-0.5">
+                      {t("aboutSubtitle")}
+                    </Text>
+                    <View class="mt-2">
+                      <AppleButton
+                        size="sm"
+                        variant="secondary"
+                        label={t("aboutOpenGitHub")}
+                        icon={<ExternalLinkIcon size={13} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                        onPress={() => void openUrl(brand.githubUrl)}
+                      />
                     </View>
                   </View>
+                ) : (
+                  <View class="flex-row items-center justify-between gap-3.5 py-1">
+                    <View class="flex-row items-center gap-3.5 flex-1 min-w-0">
+                      {Boolean(appIcon) && (
+                        <View class="w-[52px] h-[52px] rounded-[14px] overflow-hidden shrink-0 shadow-[0_2px_8px_rgba(0,0,0,0.12)]">
+                          <Image src={appIcon} class="w-[52px] h-[52px] object-cover" />
+                        </View>
+                      )}
+                      <View class="flex-1 min-w-0 gap-1">
+                        <Text class="text-[20px] font-semibold tracking-[-0.02em] text-[#1D1D1F] dark:text-[#F5F5F7]">
+                          {brand.appName}
+                        </Text>
+                        <View class="flex-row items-center gap-2 flex-wrap">
+                          <Text class="text-[12.5px] text-[#515156] dark:text-[#98989D]" style={TABULAR_NUMS_STYLE}>
+                            v{shellMeta.version} · {platformDisplayName()}
+                            {shellMeta.build ? ` (build ${shellMeta.build})` : ""}
+                            {shellMeta.nshVersion ? ` · NSH ${shellMeta.nshVersion}` : ""}
+                          </Text>
+                          {runningPkg && (
+                            <View class="px-2 py-0.5 rounded-full bg-[#34C759]/14 dark:bg-[#30D158]/20">
+                              <Text class="text-[10.5px] font-semibold text-[#248A3D] dark:text-[#30D158]" style={TABULAR_NUMS_STYLE}>
+                                pkg {runningPkg.version} ({runningPkg.build})
+                              </Text>
+                            </View>
+                          )}
+                          {kernel().installed && (
+                            <View class="px-2 py-0.5 rounded-full bg-black/[0.06] dark:bg-white/[0.10]">
+                              <Text class="text-[11px] font-medium text-[#515156] dark:text-[#AEAEB2]" style={TABULAR_NUMS_STYLE}>
+                                {`${kernel().path.includes("concord") ? "Concord" : brand.kernelName} v${kernel().version} (${formatKernelSourceLabel(kernel().source)})`}
+                              </Text>
+                            </View>
+                          )}
+                        </View>
+                        <Text class="text-[12px] text-[#5C5C62] dark:text-[#8E8E93] line-clamp-2">
+                          {t("aboutSubtitle")}
+                        </Text>
+                      </View>
+                    </View>
 
-                  <AppleButton
-                    size="sm"
-                    variant="secondary"
-                    label={t("aboutOpenGitHub")}
-                    icon={<ExternalLinkIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
-                    onPress={() => void openUrl(brand.githubUrl)}
-                  />
-                </View>
+                    <AppleButton
+                      size="sm"
+                      variant="secondary"
+                      label={t("aboutOpenGitHub")}
+                      icon={<ExternalLinkIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                      onPress={() => void openUrl(brand.githubUrl)}
+                    />
+                  </View>
+                )}
               </AppleCard>
 
               <AppleCard
                 title={t("settingsSectionUpdate")}
-                icon={<RotateCcwIcon size={15} color={dark() ? "#F5F5F7" : "#1D1D1F"} />}
+                icon={isMobile ? undefined : <RotateCcwIcon size={15} color={dark() ? "#F5F5F7" : "#1D1D1F"} />}
               >
                 <View class="flex-col gap-3">
                   <View class="flex-row items-center justify-between gap-3">

@@ -29,7 +29,7 @@ export type ProxyScope = "local" | "lan";
 export type ConnectionFilter = "all" | "active" | "closed";
 export type ProfileType = "local" | "remote";
 export type ConfigFormat = "json" | "yaml";
-export type PlatformKey = "windows" | "macos" | "linux";
+export type PlatformKey = "windows" | "macos" | "linux" | "android";
 
 export type CloudSyncProviderCode = 0 | 1;
 

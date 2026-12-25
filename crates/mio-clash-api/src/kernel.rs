@@ -3,11 +3,14 @@ use mio_os::archive::{
     DownloadMirrorMode, KERNEL_CANCELLED_ERR, KernelProgressGuard, begin_kernel_progress,
     clear_builtin_kernel_marker, copy_adjacent_sidecars, create_staging_dir, current_unix_ms,
     download_with_mirror, extract_to_staging, is_archive_file_name,
-    is_kernel_download_cancelled, is_promoted_builtin_kernel, kernel_versions_differ,
-    promote_builtin_kernel_if_needed, remove_managed_kernel_and_sidecars,
+    is_kernel_download_cancelled, kernel_versions_differ, remove_managed_kernel_and_sidecars,
     resolve_latest_github_release_asset, set_kernel_progress_phase, swap_staged_kernel,
 };
-use mio_os::process::{ConfigCheckResult, KernelInfo, cmd_no_window, find_in_path};
+#[cfg(not(target_os = "android"))]
+use mio_os::archive::{is_promoted_builtin_kernel, promote_builtin_kernel_if_needed};
+use mio_os::process::{ConfigCheckResult, KernelInfo, cmd_no_window};
+#[cfg(not(target_os = "android"))]
+use mio_os::process::find_in_path;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -244,6 +247,7 @@ pub fn query_binary_version(bin_path: &Path, kind: ClashKernelKind) -> Option<St
     result
 }
 
+#[cfg(not(target_os = "android"))]
 fn sync_builtin_concord_version_marker(bin_dir: &Path, binary_filename: &str) {
     let Some(builtin_bin) = mio_os::archive::resolve_builtin_binary_path(binary_filename) else {
         return;
@@ -269,54 +273,80 @@ fn sync_builtin_concord_version_marker(bin_dir: &Path, binary_filename: &str) {
 }
 
 pub fn detect_kernel(data_dir: &str, kernel_type: &str) -> KernelInfo {
-    let kind = ClashKernelKind::parse(kernel_type).unwrap_or(ClashKernelKind::Concord);
-    let bin_dir = mio_os::storage::local_bin_dir(Path::new(data_dir));
-    let promoted = promote_builtin_kernel_if_needed(&bin_dir, kind.binary_filename()).unwrap_or(false);
-    if kind == ClashKernelKind::Concord
-        && (promoted
-            || (is_promoted_builtin_kernel(&bin_dir, kind.binary_filename())
-                && !concord_version_marker(&bin_dir).is_file()))
+    #[cfg(target_os = "android")]
     {
-        sync_builtin_concord_version_marker(&bin_dir, kind.binary_filename());
-    }
-
-    let managed = managed_binary_path(data_dir, kind);
-    if let Some(version) = query_binary_version(&managed, kind) {
-        let source = if is_promoted_builtin_kernel(&bin_dir, kind.binary_filename()) {
-            "builtin"
-        } else {
-            "managed"
-        };
+        let _ = (data_dir, kernel_type);
+        if let Some(version) = crate::android_core::embedded_version() {
+            return KernelInfo {
+                installed: true,
+                version,
+                path: "libconcord.so".to_string(),
+                source: "builtin".to_string(),
+                supported: true,
+                version_error: None,
+            };
+        }
         return KernelInfo {
-            installed: true,
-            version,
-            path: managed.to_string_lossy().into_owned(),
-            source: source.to_string(),
+            installed: false,
+            version: String::new(),
+            path: String::new(),
+            source: "none".to_string(),
             supported: true,
             version_error: None,
         };
     }
 
-    if let Some(sys_bin) = find_in_path(kind.target_names())
-        && let Some(version) = query_binary_version(&sys_bin, kind)
+    #[cfg(not(target_os = "android"))]
     {
-        return KernelInfo {
-            installed: true,
-            version,
-            path: sys_bin.to_string_lossy().into_owned(),
-            source: "system".to_string(),
+        let kind = ClashKernelKind::parse(kernel_type).unwrap_or(ClashKernelKind::Concord);
+        let bin_dir = mio_os::storage::local_bin_dir(Path::new(data_dir));
+        let promoted = promote_builtin_kernel_if_needed(&bin_dir, kind.binary_filename()).unwrap_or(false);
+        if kind == ClashKernelKind::Concord
+            && (promoted
+                || (is_promoted_builtin_kernel(&bin_dir, kind.binary_filename())
+                    && !concord_version_marker(&bin_dir).is_file()))
+        {
+            sync_builtin_concord_version_marker(&bin_dir, kind.binary_filename());
+        }
+
+        let managed = managed_binary_path(data_dir, kind);
+        if let Some(version) = query_binary_version(&managed, kind) {
+            let source = if is_promoted_builtin_kernel(&bin_dir, kind.binary_filename()) {
+                "builtin"
+            } else {
+                "managed"
+            };
+            return KernelInfo {
+                installed: true,
+                version,
+                path: managed.to_string_lossy().into_owned(),
+                source: source.to_string(),
+                supported: true,
+                version_error: None,
+            };
+        }
+
+        if let Some(sys_bin) = find_in_path(kind.target_names())
+            && let Some(version) = query_binary_version(&sys_bin, kind)
+        {
+            return KernelInfo {
+                installed: true,
+                version,
+                path: sys_bin.to_string_lossy().into_owned(),
+                source: "system".to_string(),
+                supported: true,
+                version_error: None,
+            };
+        }
+
+        KernelInfo {
+            installed: false,
+            version: String::new(),
+            path: String::new(),
+            source: "none".to_string(),
             supported: true,
             version_error: None,
-        };
-    }
-
-    KernelInfo {
-        installed: false,
-        version: String::new(),
-        path: String::new(),
-        source: "none".to_string(),
-        supported: true,
-        version_error: None,
+        }
     }
 }
 
@@ -340,61 +370,76 @@ pub fn build_check_config_args(
 }
 
 pub fn check_config(bin_path: &str, data_dir: &str, config_yaml: &str) -> ConfigCheckResult {
-    let runtime_dir = mio_os::storage::local_runtime_dir(Path::new(data_dir));
-    if let Err(e) = std::fs::create_dir_all(&runtime_dir) {
-        return ConfigCheckResult {
-            ok: false,
-            message: format!("Failed creating runtime directory: {e}"),
+    #[cfg(target_os = "android")]
+    {
+        let _ = bin_path;
+        return match crate::android_core::check_config(config_yaml, data_dir) {
+            Ok(()) => ConfigCheckResult {
+                ok: true,
+                message: "OK".to_string(),
+            },
+            Err(message) => ConfigCheckResult { ok: false, message },
         };
     }
 
-    let bin = Path::new(bin_path);
-    let kind = ClashKernelKind::from_binary_path(bin);
-    let temp_file = runtime_dir.join(format!("validate-clash-{}.yaml", std::process::id()));
-    if let Err(e) = std::fs::write(&temp_file, config_yaml) {
-        return ConfigCheckResult {
-            ok: false,
-            message: format!("Failed writing validation YAML: {e}"),
-        };
-    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let runtime_dir = mio_os::storage::local_runtime_dir(Path::new(data_dir));
+        if let Err(e) = std::fs::create_dir_all(&runtime_dir) {
+            return ConfigCheckResult {
+                ok: false,
+                message: format!("Failed creating runtime directory: {e}"),
+            };
+        }
 
-    let args = build_check_config_args(kind, &runtime_dir, &temp_file);
-    let res = cmd_no_window(bin)
-        .args(&args)
-        .current_dir(&runtime_dir)
-        .output();
+        let bin = Path::new(bin_path);
+        let kind = ClashKernelKind::from_binary_path(bin);
+        let temp_file = runtime_dir.join(format!("validate-clash-{}.yaml", std::process::id()));
+        if let Err(e) = std::fs::write(&temp_file, config_yaml) {
+            return ConfigCheckResult {
+                ok: false,
+                message: format!("Failed writing validation YAML: {e}"),
+            };
+        }
 
-    let _ = std::fs::remove_file(&temp_file);
+        let args = build_check_config_args(kind, &runtime_dir, &temp_file);
+        let res = cmd_no_window(bin)
+            .args(&args)
+            .current_dir(&runtime_dir)
+            .output();
 
-    match res {
-        Ok(out) => {
-            if out.status.success() {
-                ConfigCheckResult {
-                    ok: true,
-                    message: "OK".to_string(),
-                }
-            } else {
-                let err = String::from_utf8_lossy(&out.stderr);
-                let out_s = String::from_utf8_lossy(&out.stdout);
-                let msg = if !err.trim().is_empty() {
-                    err.trim().to_string()
+        let _ = std::fs::remove_file(&temp_file);
+
+        match res {
+            Ok(out) => {
+                if out.status.success() {
+                    ConfigCheckResult {
+                        ok: true,
+                        message: "OK".to_string(),
+                    }
                 } else {
-                    out_s.trim().to_string()
-                };
-                ConfigCheckResult {
-                    ok: false,
-                    message: if msg.is_empty() {
-                        format!("{} configuration check failed", kind.display_name())
+                    let err = String::from_utf8_lossy(&out.stderr);
+                    let out_s = String::from_utf8_lossy(&out.stdout);
+                    let msg = if !err.trim().is_empty() {
+                        err.trim().to_string()
                     } else {
-                        msg
-                    },
+                        out_s.trim().to_string()
+                    };
+                    ConfigCheckResult {
+                        ok: false,
+                        message: if msg.is_empty() {
+                            format!("{} configuration check failed", kind.display_name())
+                        } else {
+                            msg
+                        },
+                    }
                 }
             }
+            Err(e) => ConfigCheckResult {
+                ok: false,
+                message: format!("Failed executing {} -t: {e}", kind.display_name()),
+            },
         }
-        Err(e) => ConfigCheckResult {
-            ok: false,
-            message: format!("Failed executing {} -t: {e}", kind.display_name()),
-        },
     }
 }
 

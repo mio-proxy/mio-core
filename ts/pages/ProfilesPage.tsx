@@ -1,5 +1,6 @@
-import { Clipboard, Picker, Scroll, Text, View, createMotion, openUrl, signal } from "nsh";
-import { AlertDialog, Editor, Input, type EditorRef, type EditorSearchResult } from "nsh/base";
+import { Clipboard, Picker, Scroll, Text, View, createMotion, openUrl, platform, signal } from "nsh";
+import { AlertDialog, Editor, Input, Menu, MenuItem, MenuSeparator, type EditorRef, type EditorSearchResult } from "nsh/base";
+import { BackHandler } from "nsh/mobile";
 import {
   AppleButton,
   AppleCard,
@@ -24,6 +25,7 @@ import {
   EyeIcon,
   FileCodeIcon,
   FolderIcon,
+  MoreHorizontalIcon,
   PlusIcon,
   RefreshCwIcon,
   SearchIcon,
@@ -346,6 +348,7 @@ function ProfileContentEditor(props: {
 
 export function ProfilesPage() {
   const brand = getAppBrand();
+  const isMobile = !platform.desktop;
   const isYaml = brand.configFormat === "yaml";
   const defaultPlaceholderName = isYaml ? "config.yaml" : "config.json";
 
@@ -388,6 +391,24 @@ export function ProfilesPage() {
   const draftConvertFilterInfo = signal(true);
   const pendingRuleProfileId = signal<string | undefined>(undefined);
   const fileDragging = signal(false);
+
+  if (isMobile) {
+    BackHandler.on("press", () => {
+      if (previewOpen()) {
+        previewOpen.set(false);
+        return true;
+      }
+      if (contentOpen()) {
+        contentOpen.set(false);
+        return true;
+      }
+      if (inspectorOpen()) {
+        inspectorOpen.set(false);
+        return true;
+      }
+      return false;
+    });
+  }
   const draftUpdatedAt = signal("");
   // Keep profile text non-reactive so draft updates never unmount or re-mount <Editor>.
   let draftContentText = getSampleProfileText();
@@ -1049,9 +1070,9 @@ export function ProfilesPage() {
 
   const renderMasterDetail = () => (
     <View class="relative flex-1 flex-col min-h-0 min-w-0">
-      <Scroll class="flex-1 min-h-0" contentClass="p-3.5 flex-col gap-3 pb-6">
+      <Scroll class="flex-1 min-h-0" contentClass={isMobile ? "px-4 pt-3 flex-col gap-3 pb-6" : "p-3.5 flex-col gap-3 pb-6"}>
         <View class="flex-row items-center justify-between">
-          <Text class="text-[13px] font-medium text-[#515156] dark:text-[#98989D]">
+          <Text class={`${isMobile ? "text-[14px]" : "text-[13px]"} font-medium text-[#515156] dark:text-[#98989D]`}>
             {preferences().language === "en" ? `${profiles().length} Profiles` : `${profiles().length} 个配置`}
           </Text>
           <AppleButton
@@ -1067,10 +1088,10 @@ export function ProfilesPage() {
           <AppleCard>
             <View class="py-10 items-center justify-center gap-2">
               <FileCodeIcon size={24} color={dark() ? "#98989D" : "#86868B"} />
-              <Text class="text-[14px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] mt-1">
+              <Text class={`${isMobile ? "text-[16px]" : "text-[14px]"} font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] mt-1`}>
                 {t("profilesEmptyTitle")}
               </Text>
-              <Text class="text-[12.5px] text-[#86868B] dark:text-[#98989D] text-center max-w-[360px]">
+              <Text class={`${isMobile ? "text-[14px]" : "text-[12.5px]"} text-[#86868B] dark:text-[#98989D] text-center max-w-[360px]`}>
                 {t("profilesEmptyDesc")}
               </Text>
             </View>
@@ -1090,14 +1111,22 @@ export function ProfilesPage() {
                   : "hover:bg-[#F2F2F7]/92 hover:border-black/[0.12] dark:hover:bg-[#36363A]/88 dark:hover:border-white/[0.16]";
             return (
               <View
-                class={`rounded-[14px] ${cardSurfaceClass()} overflow-hidden min-w-0 flex-row items-center transition-colors duration-150 ${cardStateClass()}`}
+                class={`${
+                  isMobile
+                    ? "rounded-[16px] bg-white dark:bg-[#1C1C1E] flex-row items-center overflow-hidden min-w-0"
+                    : `rounded-[14px] ${cardSurfaceClass()} overflow-hidden min-w-0 flex-row items-center transition-colors duration-150 ${cardStateClass()}`
+                }`}
               >
                 <View
                   role="button"
                   accessible
                   accessibilityLabel={item.name}
                   onPress={() => openEdit(item)}
-                  class="flex-1 flex-row items-center gap-3 min-w-0 pl-4 pr-2 py-3.5"
+                  class={
+                    isMobile
+                      ? "flex-1 flex-row items-center gap-3 min-w-0 pl-3.5 pr-2 py-3.5"
+                      : "flex-1 flex-row items-center gap-3 min-w-0 pl-4 pr-2 py-3.5"
+                  }
                 >
                   <View
                     class="w-9 h-9 rounded-[10px] items-center justify-center shrink-0"
@@ -1115,23 +1144,23 @@ export function ProfilesPage() {
 
                   <View class="flex-1 min-w-0 gap-0.5">
                     <View class="flex-row items-center gap-2 min-w-0">
-                      <Text class="text-[13.5px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
+                      <Text class={`${isMobile ? "text-[15.5px]" : "text-[13.5px]"} font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate`}>
                         {item.name}
                       </Text>
                       <View class="px-2 py-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.08] shrink-0">
-                        <Text class="text-[10.5px] font-medium text-[#515156] dark:text-[#AEAEB2]">
+                        <Text class={`${isMobile ? "text-[12px]" : "text-[10.5px]"} font-medium text-[#515156] dark:text-[#AEAEB2]`}>
                           {item.type === "remote" ? t("profilesRemote") : t("profilesLocal")}
                         </Text>
                       </View>
                       {active() && (
-                        <View class="px-2 py-0.5 rounded-full bg-[#34C759]/14 dark:bg-[#30D158]/20 shrink-0">
-                          <Text class="text-[10.5px] font-semibold text-[#1F7A35] dark:text-[#30D158]">
+                        <View class="px-2 py-0.5 rounded-full bg-[#1A7F37]/12 dark:bg-[#30D158]/20 shrink-0">
+                          <Text class={`${isMobile ? "text-[12px]" : "text-[10.5px]"} font-semibold text-[#146C2E] dark:text-[#30D158]`}>
                             {t("profilesInUse")}
                           </Text>
                         </View>
                       )}
                     </View>
-                    <Text class="text-[11.5px] text-[#5C5C62] dark:text-[#8E8E93] truncate" style={TABULAR_NUMS_STYLE}>
+                    <Text class={`${isMobile ? "text-[12.5px]" : "text-[11.5px]"} text-[#636366] dark:text-[#8E8E93] truncate`} style={TABULAR_NUMS_STYLE}>
                       {t("profilesUpdatedAt")} {formatDateTime(item.updatedAt)}
                     </Text>
                     {(() => {
@@ -1163,7 +1192,7 @@ export function ProfilesPage() {
                                 class={`text-[10.5px] font-medium ${
                                   remainText === t("subInfoExpired")
                                     ? "text-[#C92A22] dark:text-[#FF6961]"
-                                    : "text-[#5C5C62] dark:text-[#8E8E93]"
+                                    : "text-[#636366] dark:text-[#8E8E93]"
                                 }`}
                                 style={TABULAR_NUMS_STYLE}
                               >
@@ -1176,44 +1205,105 @@ export function ProfilesPage() {
                     })()}
                   </View>
 
-                  <ChevronRightIcon size={14} color={dark() ? "#636366" : "#AEAEB2"} />
+                  {!isMobile && <ChevronRightIcon size={14} color={dark() ? "#636366" : "#AEAEB2"} />}
                 </View>
 
-                <View class="flex-row items-center gap-1.5 pr-4 pl-1 py-3.5 shrink-0">
-                  {item.type === "remote" && subscriptionMetaMap()[item.id]?.webPageUrl && (
-                    <AppleIconButton
-                      size="sm"
-                      variant="ghost"
-                      accessibilityLabel={t("subInfoOpenSite")}
-                      icon={<ExternalLinkIcon size={13} color={dark() ? "#AEAEB2" : "#515156"} />}
-                      onPress={() => {
-                        const site = subscriptionMetaMap()[item.id]?.webPageUrl;
-                        if (site) void openUrl(site);
-                      }}
-                    />
-                  )}
-                  {item.type === "remote" && (
-                    <AppleIconButton
-                      size="sm"
-                      variant="secondary"
-                      accessibilityLabel={t("profilesSync")}
-                      icon={
+                {isMobile ? (
+                  <View class="flex-row items-center gap-1 pr-2.5 shrink-0">
+                    {item.type === "remote" && (
+                      <View
+                        role="button"
+                        accessible
+                        accessibilityLabel={t("profilesSync")}
+                        onPress={() => runSyncProfile(item.id)}
+                        class="w-[36px] h-[36px] rounded-[10px] items-center justify-center active:bg-black/[0.06] dark:active:bg-white/[0.10]"
+                      >
                         <View class={syncingProfileId() === item.id ? "animate-spin motion-reduce:animate-none" : ""}>
-                          <RefreshCwIcon size={13} color={dark() ? "#E5E5EA" : "#1D1D1F"} />
+                          <RefreshCwIcon size={16} color={dark() ? "#E5E5EA" : "#1D1D1F"} />
+                        </View>
+                      </View>
+                    )}
+                    <Menu
+                      placement="bottom"
+                      align="end"
+                      popupClass="min-w-[164px] p-1.5 rounded-[14px] bg-white/98 dark:bg-[#2C2C2E]/98 shadow-[0_10px_30px_rgba(0,0,0,0.22)]"
+                      trigger={
+                        <View
+                          role="button"
+                          accessible
+                          accessibilityLabel="More"
+                          class="w-[36px] h-[36px] rounded-[10px] items-center justify-center active:bg-black/[0.06] dark:active:bg-white/[0.10]"
+                        >
+                          <MoreHorizontalIcon size={18} color={dark() ? "#AEAEB2" : "#515156"} />
                         </View>
                       }
-                      onPress={() => runSyncProfile(item.id)}
+                    >
+                      <MenuItem class="px-3 py-2.5 rounded-[9px]" onSelect={() => openEdit(item)}>
+                        <Text class="text-[15px] text-[#1D1D1F] dark:text-[#F5F5F7]">{t("profilesEdit")}</Text>
+                      </MenuItem>
+                      {item.type === "remote" && (
+                        <MenuItem class="px-3 py-2.5 rounded-[9px]" onSelect={() => runSyncProfile(item.id)}>
+                          <Text class="text-[15px] text-[#1D1D1F] dark:text-[#F5F5F7]">{t("profilesUpdateNow")}</Text>
+                        </MenuItem>
+                      )}
+                      {item.type === "remote" && subscriptionMetaMap()[item.id]?.webPageUrl && (
+                        <MenuItem
+                          class="px-3 py-2.5 rounded-[9px]"
+                          onSelect={() => {
+                            const site = subscriptionMetaMap()[item.id]?.webPageUrl;
+                            if (site) void openUrl(site);
+                          }}
+                        >
+                          <Text class="text-[15px] text-[#1D1D1F] dark:text-[#F5F5F7]">{t("subInfoOpenSite")}</Text>
+                        </MenuItem>
+                      )}
+                      {canDelete() && (
+                        <>
+                          <MenuSeparator class="my-1 h-[1px] bg-black/[0.08] dark:bg-white/[0.10]" />
+                          <MenuItem class="px-3 py-2.5 rounded-[9px]" onSelect={() => void confirmDelete(item)}>
+                            <Text class="text-[15px] text-[#D70015] dark:text-[#FF453A]">{t("profilesDelete")}</Text>
+                          </MenuItem>
+                        </>
+                      )}
+                    </Menu>
+                  </View>
+                ) : (
+                  <View class="flex-row items-center gap-1.5 pr-4 pl-1 py-3.5 shrink-0">
+                    {item.type === "remote" && subscriptionMetaMap()[item.id]?.webPageUrl && (
+                      <AppleIconButton
+                        size="sm"
+                        variant="ghost"
+                        accessibilityLabel={t("subInfoOpenSite")}
+                        icon={<ExternalLinkIcon size={13} color={dark() ? "#AEAEB2" : "#515156"} />}
+                        onPress={() => {
+                          const site = subscriptionMetaMap()[item.id]?.webPageUrl;
+                          if (site) void openUrl(site);
+                        }}
+                      />
+                    )}
+                    {item.type === "remote" && (
+                      <AppleIconButton
+                        size="sm"
+                        variant="secondary"
+                        accessibilityLabel={t("profilesSync")}
+                        icon={
+                          <View class={syncingProfileId() === item.id ? "animate-spin motion-reduce:animate-none" : ""}>
+                            <RefreshCwIcon size={13} color={dark() ? "#E5E5EA" : "#1D1D1F"} />
+                          </View>
+                        }
+                        onPress={() => runSyncProfile(item.id)}
+                      />
+                    )}
+                    <AppleIconButton
+                      size="sm"
+                      variant="destructive"
+                      disabled={!canDelete()}
+                      accessibilityLabel={t("profilesDelete")}
+                      icon={<TrashIcon size={13} color="#FF3B30" />}
+                      onPress={() => void confirmDelete(item)}
                     />
-                  )}
-                  <AppleIconButton
-                    size="sm"
-                    variant="destructive"
-                    disabled={!canDelete()}
-                    accessibilityLabel={t("profilesDelete")}
-                    icon={<TrashIcon size={13} color="#FF3B30" />}
-                    onPress={() => void confirmDelete(item)}
-                  />
-                </View>
+                  </View>
+                )}
               </View>
             );
           })
@@ -1332,10 +1422,16 @@ export function ProfilesPage() {
         />
       ) : (
         <View class="flex-1 flex-col min-h-0 min-w-0">
-          <View class="px-3.5 pt-2.5 pb-2 border-b border-black/[0.06] dark:border-white/[0.08] flex-row items-center justify-between gap-3 shrink-0 flex-wrap">
+          <View
+            class={
+              isMobile
+                ? "px-4 pt-1.5 pb-2 flex-col gap-2.5 shrink-0"
+                : "px-3.5 pt-2.5 pb-2 border-b border-black/[0.06] dark:border-white/[0.08] flex-row items-center justify-between gap-3 shrink-0 flex-wrap"
+            }
+          >
             <AppleSegmented<"profiles" | "templates" | "overrides">
               size="sm"
-              class="w-[340px]"
+              class={isMobile ? "w-full" : "w-[340px]"}
               value={subTab()}
               options={[
                 { value: "profiles", label: t("profilesSubTabList") },
@@ -1344,10 +1440,11 @@ export function ProfilesPage() {
               ]}
               onChange={subTab.set}
             />
-            <View class="flex-row items-center gap-2 shrink-0 flex-wrap">
+            <View class={isMobile ? "flex-row items-center gap-2" : "flex-row items-center gap-2 shrink-0 flex-wrap"}>
               <AppleButton
                 size="sm"
                 variant="secondary"
+                class={isMobile ? "flex-1" : undefined}
                 label={t("quickImportClipboard")}
                 icon={<CopyIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
                 onPress={() => {
@@ -1361,6 +1458,7 @@ export function ProfilesPage() {
               <AppleButton
                 size="sm"
                 variant="secondary"
+                class={isMobile ? "flex-1" : undefined}
                 disabled={previewBusy() || !selectedProfile()}
                 label={t("profilesPreviewRuntime")}
                 icon={<EyeIcon size={13} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}

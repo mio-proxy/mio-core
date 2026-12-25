@@ -79,7 +79,7 @@ export function AgentApiHistoryModal(props: { open: boolean; onClose: () => void
   const confirmClear = async () => {
     const res = await AlertDialog.show({
       title: t("aiHistoryClearConfirmTitle"),
-      message: t("aiHistoryClearConfirmDesc", { count: String(items().length) }),
+      description: t("aiHistoryClearConfirmDesc", { count: String(items().length) }),
       actions: [
         { id: "cancel", label: t("cancel"), role: "cancel" },
         { id: "confirm", label: t("aiHistoryClear"), role: "destructive" },

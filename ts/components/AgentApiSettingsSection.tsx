@@ -84,7 +84,7 @@ export function AgentApiSettingsSection() {
   const confirmUninstall = async (target: SkillTargetStatus) => {
     const res = await AlertDialog.show({
       title: t("aiSkillUninstallTitle"),
-      message: t("aiSkillUninstallDesc", { path: target.displayPath }),
+      description: t("aiSkillUninstallDesc", { path: target.displayPath }),
       actions: [
         { id: "cancel", label: t("cancel"), role: "cancel" },
         { id: "confirm", label: t("aiSkillUninstallBtn"), role: "destructive" },

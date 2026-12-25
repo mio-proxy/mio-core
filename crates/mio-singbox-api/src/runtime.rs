@@ -1,3 +1,4 @@
+#[cfg(not(target_os = "android"))]
 use crate::kernel::query_binary_version;
 use crate::proto::{
     ClashMode, ClashModeStatus as ProtoClashModeStatus, CloseConnectionRequest, Connection,
@@ -5,19 +6,27 @@ use crate::proto::{
     SubscribeConnectionsRequest, SubscribeStatusRequest, UrlTestRequest, Version,
     log_level_to_str,
 };
+#[cfg(not(target_os = "android"))]
 use crate::version::validate_singbox_version;
 use mio_os::crash::{KernelCrashCapture, is_crash_start_line};
-use mio_os::helper::{self, HelperStartRequest};
+use mio_os::helper;
+#[cfg(not(target_os = "android"))]
+use mio_os::helper::HelperStartRequest;
 use mio_os::privilege::is_elevated;
 use mio_os::process::{
     ClashModeStatus, CoreLogBuffer, CoreStatePoll, GroupItemSnapshot, GroupSnapshot, JobHandle,
-    attach_kill_on_close_job, cmd_no_window, now_hms, parse_log_line, strip_ansi,
+    now_hms, parse_log_line, strip_ansi,
 };
+#[cfg(not(target_os = "android"))]
+use mio_os::process::{attach_kill_on_close_job, cmd_no_window};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
+#[cfg(not(target_os = "android"))]
 use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::process::{Child, Stdio};
+use std::process::Child;
+#[cfg(not(target_os = "android"))]
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -438,6 +447,12 @@ pub fn stop_core() -> Result<bool, String> {
     groups_notify.notify_waiters();
 
     let mut stopped = false;
+    #[cfg(target_os = "android")]
+    {
+        if mio_os::android_vpn::request_vpn_stop().is_ok() {
+            stopped = true;
+        }
+    }
     if (via_helper || was_attached) && helper::stop_kernel(true).unwrap_or(false) {
         stopped = true;
     }
@@ -505,6 +520,158 @@ async fn fetch_version(channel: Channel, secret: &str) -> Result<Version, String
         .map_err(|e| format!("GetVersion failed: {e}"))
 }
 
+#[cfg(target_os = "android")]
+fn start_core_android(req: StartSingBoxRequest) -> Result<(), String> {
+    let _ = stop_core();
+
+    let prepared_json = crate::android_core::normalize_android_runtime_json(&req.runtime_json)?;
+    let data_dir = Path::new(&req.data_dir);
+    let runtime_dir = mio_os::storage::local_runtime_dir(data_dir);
+    let _ = std::fs::create_dir_all(&runtime_dir);
+    let _ = std::fs::write(runtime_dir.join("runtime-config.json"), &prepared_json);
+
+    let _start_code = mio_os::android_vpn::request_vpn_start(&prepared_json)?;
+
+    // Wait for Android VPN permission approval (if needed) and core startup.
+    let wait_deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        match mio_os::android_vpn::vpn_status() {
+            Ok(st) if st == "running" => break,
+            Ok(st) if st.starts_with("error:") => {
+                return Err(st.trim_start_matches("error:").trim().to_string());
+            }
+            Ok(st) if st == "stopped" => {
+                return Err("Android VPN was cancelled or stopped".to_string());
+            }
+            Ok(_) | Err(_) => {
+                if Instant::now() >= wait_deadline {
+                    let _ = mio_os::android_vpn::request_vpn_stop();
+                    return Err("Timed out waiting for Android VPN startup".to_string());
+                }
+                std::thread::sleep(Duration::from_millis(150));
+            }
+        }
+    }
+
+    let endpoint_uri = format!("http://{}:{}", req.api_host, req.api_port);
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let running_flag = Arc::new(AtomicBool::new(true));
+    let grpc_logs_connected = Arc::new(AtomicBool::new(false));
+    let telemetry = Arc::new(Mutex::new(TelemetryState::default()));
+
+    let (connections_active, connections_notify, ui_active, ui_tx, groups_notify) = {
+        let mut mgr = global_mgr()
+            .lock()
+            .map_err(|_| "sing-box lock poisoned".to_string())?;
+        mgr.child = None;
+        mgr.job = None;
+        mgr.via_helper = false;
+        mgr.attached = false;
+        mgr.pid = std::process::id();
+        mgr.started_at = Some(Instant::now());
+        mgr.endpoint_uri = endpoint_uri.clone();
+        mgr.api_secret = req.api_secret.clone();
+        mgr.stop_flag = stop_flag.clone();
+        mgr.running = running_flag.clone();
+        mgr.telemetry = telemetry.clone();
+        (
+            mgr.connections_active.clone(),
+            mgr.connections_notify.clone(),
+            mgr.ui_active.clone(),
+            mgr.ui_tx.clone(),
+            mgr.groups_notify.clone(),
+        )
+    };
+
+    let rt = tokio_rt();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut ready_channel: Option<Channel> = None;
+    let mut last_err = String::new();
+    while Instant::now() < deadline && !stop_flag.load(Ordering::Relaxed) {
+        let ch = match rt.block_on(connect_channel(&endpoint_uri)) {
+            Ok(c) => c,
+            Err(e) => {
+                last_err = e;
+                std::thread::sleep(Duration::from_millis(120));
+                continue;
+            }
+        };
+        match rt.block_on(fetch_version(ch.clone(), &req.api_secret)) {
+            Ok(_) => {
+                ready_channel = Some(ch);
+                break;
+            }
+            Err(e) => {
+                last_err = e;
+                std::thread::sleep(Duration::from_millis(150));
+            }
+        }
+    }
+
+    let Some(channel) = ready_channel else {
+        let _ = stop_core();
+        return Err(if last_err.is_empty() {
+            "Timed out connecting to embedded sing-box gRPC API".to_string()
+        } else {
+            format!("Embedded sing-box gRPC API unavailable: {last_err}")
+        });
+    };
+
+    if let Ok(mut mgr) = global_mgr().lock() {
+        mgr.channel = Some(channel.clone());
+    }
+
+    // Monitor Android VpnService lifecycle so revoke/stop updates UI state cleanly.
+    {
+        let sf = stop_flag.clone();
+        let rf = running_flag.clone();
+        let ui_tx_mon = ui_tx.clone();
+        let tel_mon = telemetry.clone();
+        std::thread::spawn(move || {
+            while !sf.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(500));
+                if let Ok(st) = mio_os::android_vpn::vpn_status()
+                    && st != "running"
+                    && !sf.load(Ordering::Relaxed)
+                {
+                    rf.store(false, Ordering::SeqCst);
+                    sf.store(true, Ordering::SeqCst);
+                    if st.starts_with("error:")
+                        && let Ok(mut t) = tel_mon.lock()
+                    {
+                        t.unexpected_exit = Some(st);
+                    }
+                    ui_tx_mon.send_modify(|v| *v = v.wrapping_add(1));
+                    break;
+                }
+            }
+        });
+    }
+
+    spawn_singbox_streams(
+        rt,
+        channel,
+        req.api_secret,
+        req.log_level,
+        stop_flag,
+        running_flag,
+        connections_active,
+        connections_notify,
+        ui_active,
+        ui_tx,
+        groups_notify,
+        telemetry,
+        grpc_logs_connected,
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "android")]
+pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
+    start_core_android(req)
+}
+
+#[cfg(not(target_os = "android"))]
 pub fn start_core(req: StartSingBoxRequest) -> Result<(), String> {
     let use_helper = if req.tun_enabled && !is_elevated() {
         if helper::is_helper_available() {
@@ -914,6 +1081,8 @@ pub fn attach_core(req: AttachSingBoxRequest) -> Result<(), String> {
         let secret = req.api_secret.clone();
         let gl = grpc_logs_connected.clone();
         let ua = ui_active.clone();
+        #[cfg(target_os = "android")]
+        let ui_tx_mon = ui_tx.clone();
         let crash_data_dir = req.data_dir.clone();
         std::thread::spawn(move || {
             let mut helper_seq = 0_u64;
@@ -921,6 +1090,28 @@ pub fn attach_core(req: AttachSingBoxRequest) -> Result<(), String> {
             while !sf.load(Ordering::Relaxed) && rf.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_secs(2));
                 if sf.load(Ordering::Relaxed) || !rf.load(Ordering::Relaxed) {
+                    break;
+                }
+                #[cfg(target_os = "android")]
+                if let Ok(st) = mio_os::android_vpn::vpn_status()
+                    && st != "running"
+                    && st != "starting"
+                {
+                    if let Ok(mut mgr) = global_mgr().lock()
+                        && mgr.attached
+                    {
+                        mgr.pid = 0;
+                        mgr.attached = false;
+                        mgr.started_at = None;
+                        rf.store(false, Ordering::SeqCst);
+                        sf.store(true, Ordering::SeqCst);
+                    }
+                    if st.starts_with("error:")
+                        && let Ok(mut guard) = tel.lock()
+                    {
+                        guard.unexpected_exit = Some(st);
+                    }
+                    ui_tx_mon.send_modify(|v| *v = v.wrapping_add(1));
                     break;
                 }
                 if via_helper

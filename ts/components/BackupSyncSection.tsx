@@ -1,4 +1,4 @@
-import { Text, View, linkedSignal } from "nsh";
+import { Text, View, linkedSignal, platform } from "nsh";
 import { AlertDialog, Input } from "nsh/base";
 import { formatBytes } from "../format";
 import {
@@ -26,9 +26,13 @@ import { CheckIcon, DownloadIcon, RefreshCwIcon, TrashIcon, UploadIcon } from ".
 
 const FIELD_CLS =
   "w-full h-[32px] px-2.5 rounded-[8px] bg-black/[0.04] dark:bg-white/[0.08] border border-black/[0.08] dark:border-white/[0.1] text-[12.5px] text-[#1D1D1F] dark:text-[#F5F5F7]";
+const MOBILE_FIELD_CLS =
+  "w-full h-[42px] px-3 rounded-[10px] bg-black/[0.04] dark:bg-white/[0.08] border border-black/[0.08] dark:border-white/[0.1] text-[15px] text-[#1D1D1F] dark:text-[#F5F5F7]";
 
 export function BackupSyncSection() {
   const brand = getAppBrand();
+  const isMobile = !platform.desktop;
+  const fieldCls = isMobile ? MOBILE_FIELD_CLS : FIELD_CLS;
   const dark = isDark;
   const busy = backupBusy;
   const activeProvider = () => preferences().cloudSyncProvider;
@@ -134,7 +138,7 @@ export function BackupSyncSection() {
     <>
       <AppleCard title={t("backupLocalTitle")}>
         <View class="flex-col gap-3">
-          <Text class="text-[11.5px] text-[#5C5C62] dark:text-[#8E8E93]">
+          <Text class={`${isMobile ? "text-[13px]" : "text-[11.5px]"} text-[#5C5C62] dark:text-[#8E8E93]`}>
             {t("backupLocalDesc")}
           </Text>
           <View class="flex-row items-center gap-2 flex-wrap">
@@ -161,30 +165,46 @@ export function BackupSyncSection() {
       <AppleCard
         title={t("cloudSyncTitle")}
         right={
-          <AppleSegmented<CloudSyncProviderCode>
-            size="sm"
-            class="w-[210px]"
-            value={activeProvider()}
-            options={[
-              { value: 0, label: t("cloudProviderWebDav") },
-              { value: 1, label: t("cloudProviderS3") },
-            ]}
-            onChange={(next) => {
-              void updatePreferences({ cloudSyncProvider: next });
-            }}
-          />
+          isMobile ? undefined : (
+            <AppleSegmented<CloudSyncProviderCode>
+              size="sm"
+              class="w-[210px]"
+              value={activeProvider()}
+              options={[
+                { value: 0, label: t("cloudProviderWebDav") },
+                { value: 1, label: t("cloudProviderS3") },
+              ]}
+              onChange={(next) => {
+                void updatePreferences({ cloudSyncProvider: next });
+              }}
+            />
+          )
         }
       >
         <View class="flex-col gap-3">
-          <Text class="text-[11.5px] text-[#5C5C62] dark:text-[#8E8E93]">
+          {isMobile && (
+            <AppleSegmented<CloudSyncProviderCode>
+              size="sm"
+              class="w-full"
+              value={activeProvider()}
+              options={[
+                { value: 0, label: t("cloudProviderWebDav") },
+                { value: 1, label: t("cloudProviderS3") },
+              ]}
+              onChange={(next) => {
+                void updatePreferences({ cloudSyncProvider: next });
+              }}
+            />
+          )}
+          <Text class={`${isMobile ? "text-[13px]" : "text-[11.5px]"} text-[#5C5C62] dark:text-[#8E8E93]`}>
             {t("cloudSyncDesc")}
           </Text>
 
           {activeProvider() === 0 ? (
             <View class="flex-col gap-2.5">
-              <View class="flex-row items-start gap-2.5">
+              <View class={isMobile ? "flex-col gap-2.5" : "flex-row items-start gap-2.5"}>
                 <View class="flex-1 min-w-0 flex-col gap-1">
-                  <Text class="text-[12px] font-medium text-[#1D1D1F] dark:text-[#E5E5EA]">
+                  <Text class={`${isMobile ? "text-[14px]" : "text-[12px]"} font-medium text-[#1D1D1F] dark:text-[#E5E5EA]`}>
                     {t("cloudWebDavServerUrl")}
                   </Text>
                   <Input
@@ -192,24 +212,24 @@ export function BackupSyncSection() {
                     value={webdavServerUrl()}
                     onChange={({ value }) => webdavServerUrl.set(value)}
                     placeholder="https://dav.example.com/dav"
-                    class={FIELD_CLS}
+                    class={fieldCls}
                   />
                 </View>
-                <View class="w-[170px] flex-col gap-1">
-                  <Text class="text-[12px] font-medium text-[#1D1D1F] dark:text-[#E5E5EA]">
+                <View class={isMobile ? "w-full flex-col gap-1" : "w-[170px] flex-col gap-1"}>
+                  <Text class={`${isMobile ? "text-[14px]" : "text-[12px]"} font-medium text-[#1D1D1F] dark:text-[#E5E5EA]`}>
                     {t("cloudWebDavRemoteDir")}
                   </Text>
                   <Input
                     value={webdavRemoteDir()}
                     onChange={({ value }) => webdavRemoteDir.set(value)}
                     placeholder={`/${brand.appName}`}
-                    class={FIELD_CLS}
+                    class={fieldCls}
                   />
                 </View>
               </View>
-              <View class="flex-row items-start gap-2.5">
+              <View class={isMobile ? "flex-col gap-2.5" : "flex-row items-start gap-2.5"}>
                 <View class="flex-1 min-w-0 flex-col gap-1">
-                  <Text class="text-[12px] font-medium text-[#1D1D1F] dark:text-[#E5E5EA]">
+                  <Text class={`${isMobile ? "text-[14px]" : "text-[12px]"} font-medium text-[#1D1D1F] dark:text-[#E5E5EA]`}>
                     {t("cloudWebDavUsername")}
                   </Text>
                   <Input
@@ -217,11 +237,11 @@ export function BackupSyncSection() {
                     value={webdavUsername()}
                     onChange={({ value }) => webdavUsername.set(value)}
                     placeholder="user@example.com"
-                    class={FIELD_CLS}
+                    class={fieldCls}
                   />
                 </View>
                 <View class="flex-1 min-w-0 flex-col gap-1">
-                  <Text class="text-[12px] font-medium text-[#1D1D1F] dark:text-[#E5E5EA]">
+                  <Text class={`${isMobile ? "text-[14px]" : "text-[12px]"} font-medium text-[#1D1D1F] dark:text-[#E5E5EA]`}>
                     {t("cloudWebDavPassword")}
                   </Text>
                   <Input
@@ -229,16 +249,16 @@ export function BackupSyncSection() {
                     value={webdavPassword()}
                     onChange={({ value }) => webdavPassword.set(value)}
                     placeholder={hasSavedPassword() ? t("cloudSecretSavedPlaceholder") : "••••••••"}
-                    class={FIELD_CLS}
+                    class={fieldCls}
                   />
                 </View>
               </View>
             </View>
           ) : (
             <View class="flex-col gap-2.5">
-              <View class="flex-row items-start gap-2.5">
+              <View class={isMobile ? "flex-col gap-2.5" : "flex-row items-start gap-2.5"}>
                 <View class="flex-1 min-w-0 flex-col gap-1">
-                  <Text class="text-[12px] font-medium text-[#1D1D1F] dark:text-[#E5E5EA]">
+                  <Text class={`${isMobile ? "text-[14px]" : "text-[12px]"} font-medium text-[#1D1D1F] dark:text-[#E5E5EA]`}>
                     {t("cloudS3Endpoint")}
                   </Text>
                   <Input
@@ -246,24 +266,24 @@ export function BackupSyncSection() {
                     value={s3Endpoint()}
                     onChange={({ value }) => s3Endpoint.set(value)}
                     placeholder="https://s3.amazonaws.com"
-                    class={FIELD_CLS}
+                    class={fieldCls}
                   />
                 </View>
-                <View class="w-[140px] flex-col gap-1">
-                  <Text class="text-[12px] font-medium text-[#1D1D1F] dark:text-[#E5E5EA]">
+                <View class={isMobile ? "w-full flex-col gap-1" : "w-[140px] flex-col gap-1"}>
+                  <Text class={`${isMobile ? "text-[14px]" : "text-[12px]"} font-medium text-[#1D1D1F] dark:text-[#E5E5EA]`}>
                     {t("cloudS3Region")}
                   </Text>
                   <Input
                     value={s3Region()}
                     onChange={({ value }) => s3Region.set(value)}
                     placeholder="auto"
-                    class={FIELD_CLS}
+                    class={fieldCls}
                   />
                 </View>
               </View>
-              <View class="flex-row items-start gap-2.5">
+              <View class={isMobile ? "flex-col gap-2.5" : "flex-row items-start gap-2.5"}>
                 <View class="flex-1 min-w-0 flex-col gap-1">
-                  <Text class="text-[12px] font-medium text-[#1D1D1F] dark:text-[#E5E5EA]">
+                  <Text class={`${isMobile ? "text-[14px]" : "text-[12px]"} font-medium text-[#1D1D1F] dark:text-[#E5E5EA]`}>
                     {t("cloudS3Bucket")}
                   </Text>
                   <Input
@@ -271,24 +291,24 @@ export function BackupSyncSection() {
                     value={s3Bucket()}
                     onChange={({ value }) => s3Bucket.set(value)}
                     placeholder="my-backups"
-                    class={FIELD_CLS}
+                    class={fieldCls}
                   />
                 </View>
-                <View class="w-[170px] flex-col gap-1">
-                  <Text class="text-[12px] font-medium text-[#1D1D1F] dark:text-[#E5E5EA]">
+                <View class={isMobile ? "w-full flex-col gap-1" : "w-[170px] flex-col gap-1"}>
+                  <Text class={`${isMobile ? "text-[14px]" : "text-[12px]"} font-medium text-[#1D1D1F] dark:text-[#E5E5EA]`}>
                     {t("cloudS3Prefix")}
                   </Text>
                   <Input
                     value={s3Prefix()}
                     onChange={({ value }) => s3Prefix.set(value)}
                     placeholder={brand.appSlug}
-                    class={FIELD_CLS}
+                    class={fieldCls}
                   />
                 </View>
               </View>
-              <View class="flex-row items-start gap-2.5">
+              <View class={isMobile ? "flex-col gap-2.5" : "flex-row items-start gap-2.5"}>
                 <View class="flex-1 min-w-0 flex-col gap-1">
-                  <Text class="text-[12px] font-medium text-[#1D1D1F] dark:text-[#E5E5EA]">
+                  <Text class={`${isMobile ? "text-[14px]" : "text-[12px]"} font-medium text-[#1D1D1F] dark:text-[#E5E5EA]`}>
                     {t("cloudS3AccessKeyId")}
                   </Text>
                   <Input
@@ -296,11 +316,11 @@ export function BackupSyncSection() {
                     value={s3AccessKeyId()}
                     onChange={({ value }) => s3AccessKeyId.set(value)}
                     placeholder="AKIA..."
-                    class={FIELD_CLS}
+                    class={fieldCls}
                   />
                 </View>
                 <View class="flex-1 min-w-0 flex-col gap-1">
-                  <Text class="text-[12px] font-medium text-[#1D1D1F] dark:text-[#E5E5EA]">
+                  <Text class={`${isMobile ? "text-[14px]" : "text-[12px]"} font-medium text-[#1D1D1F] dark:text-[#E5E5EA]`}>
                     {t("cloudS3SecretKey")}
                   </Text>
                   <Input
@@ -308,12 +328,12 @@ export function BackupSyncSection() {
                     value={s3SecretAccessKey()}
                     onChange={({ value }) => s3SecretAccessKey.set(value)}
                     placeholder={hasSavedSecretKey() ? t("cloudSecretSavedPlaceholder") : "••••••••"}
-                    class={FIELD_CLS}
+                    class={fieldCls}
                   />
                 </View>
               </View>
               <View class="flex-row items-center justify-between gap-3 pt-0.5">
-                <Text class="text-[12.5px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
+                <Text class={`${isMobile ? "text-[14.5px]" : "text-[12.5px]"} font-medium text-[#1D1D1F] dark:text-[#F5F5F7]`}>
                   {t("cloudS3PathStyle")}
                 </Text>
                 <AppleSwitch
@@ -325,54 +345,102 @@ export function BackupSyncSection() {
             </View>
           )}
 
-          <Text class="text-[11.5px] text-[#5C5C62] dark:text-[#8E8E93]" style={TABULAR_NUMS_STYLE}>
+          <Text class={`${isMobile ? "text-[13px]" : "text-[11.5px]"} text-[#5C5C62] dark:text-[#8E8E93]`} style={TABULAR_NUMS_STYLE}>
             {activeSyncMeta()
               ? t("cloudLastSynced", activeSyncMeta()!)
               : t("cloudNeverSynced")}
           </Text>
 
-          <View class="flex-row items-center gap-2 flex-wrap pt-2 border-t border-black/[0.05] dark:border-white/[0.06]">
-            <AppleButton
-              size="sm"
-              variant="secondary"
-              disabled={busy()}
-              label={t("cloudTestConn")}
-              icon={<RefreshCwIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
-              onPress={() => void testCloudSyncAction(buildInput())}
-            />
-            <AppleButton
-              size="sm"
-              variant="secondary"
-              disabled={busy()}
-              label={t("cloudSaveConfig")}
-              icon={<CheckIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
-              onPress={() => void saveCloudSyncConfigAction(buildInput())}
-            />
-            <AppleButton
-              size="sm"
-              variant="primary"
-              disabled={busy()}
-              label={t("cloudUploadNow")}
-              icon={<UploadIcon size={12} color="#FFFFFF" />}
-              onPress={() => void uploadCloudSyncAction(buildInput())}
-            />
-            <AppleButton
-              size="sm"
-              variant="secondary"
-              disabled={busy()}
-              label={t("cloudRestoreNow")}
-              icon={<DownloadIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
-              onPress={() => void handleRestoreCloud()}
-            />
-            <AppleButton
-              size="sm"
-              variant="destructive"
-              disabled={busy()}
-              label={t("cloudClearRemote")}
-              icon={<TrashIcon size={12} color="#FF3B30" />}
-              onPress={() => void handleClearCloud()}
-            />
-          </View>
+          {isMobile ? (
+            <View class="flex-col gap-2 pt-2.5 border-t border-black/[0.06] dark:border-white/[0.07]">
+              <View class="grid grid-cols-2 gap-2">
+                <AppleButton
+                  size="sm"
+                  variant="secondary"
+                  disabled={busy()}
+                  label={t("cloudTestConn")}
+                  icon={<RefreshCwIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                  onPress={() => void testCloudSyncAction(buildInput())}
+                />
+                <AppleButton
+                  size="sm"
+                  variant="secondary"
+                  disabled={busy()}
+                  label={t("cloudSaveConfig")}
+                  icon={<CheckIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                  onPress={() => void saveCloudSyncConfigAction(buildInput())}
+                />
+                <AppleButton
+                  size="sm"
+                  variant="primary"
+                  disabled={busy()}
+                  label={t("cloudUploadNow")}
+                  icon={<UploadIcon size={12} color="#FFFFFF" />}
+                  onPress={() => void uploadCloudSyncAction(buildInput())}
+                />
+                <AppleButton
+                  size="sm"
+                  variant="secondary"
+                  disabled={busy()}
+                  label={t("cloudRestoreNow")}
+                  icon={<DownloadIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                  onPress={() => void handleRestoreCloud()}
+                />
+              </View>
+              <AppleButton
+                size="sm"
+                variant="destructive"
+                class="w-full"
+                disabled={busy()}
+                label={t("cloudClearRemote")}
+                icon={<TrashIcon size={12} color="#FF3B30" />}
+                onPress={() => void handleClearCloud()}
+              />
+            </View>
+          ) : (
+            <View class="flex-row items-center gap-2 flex-wrap pt-2 border-t border-black/[0.05] dark:border-white/[0.06]">
+              <AppleButton
+                size="sm"
+                variant="secondary"
+                disabled={busy()}
+                label={t("cloudTestConn")}
+                icon={<RefreshCwIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                onPress={() => void testCloudSyncAction(buildInput())}
+              />
+              <AppleButton
+                size="sm"
+                variant="secondary"
+                disabled={busy()}
+                label={t("cloudSaveConfig")}
+                icon={<CheckIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                onPress={() => void saveCloudSyncConfigAction(buildInput())}
+              />
+              <AppleButton
+                size="sm"
+                variant="primary"
+                disabled={busy()}
+                label={t("cloudUploadNow")}
+                icon={<UploadIcon size={12} color="#FFFFFF" />}
+                onPress={() => void uploadCloudSyncAction(buildInput())}
+              />
+              <AppleButton
+                size="sm"
+                variant="secondary"
+                disabled={busy()}
+                label={t("cloudRestoreNow")}
+                icon={<DownloadIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                onPress={() => void handleRestoreCloud()}
+              />
+              <AppleButton
+                size="sm"
+                variant="destructive"
+                disabled={busy()}
+                label={t("cloudClearRemote")}
+                icon={<TrashIcon size={12} color="#FF3B30" />}
+                onPress={() => void handleClearCloud()}
+              />
+            </View>
+          )}
         </View>
       </AppleCard>
     </>

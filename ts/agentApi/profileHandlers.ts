@@ -396,8 +396,7 @@ export async function dispatchProfileTool(tool: string, args: JsonObj): Promise<
 
     case "preview_runtime_config": {
       const target = resolveProfile(args, { allowSelectedFallback: true });
-      const raw = await readProfileContent(target);
-      const preview = await previewRuntimeConfig(raw, target.name, target.id);
+      const preview = await previewRuntimeConfig(target);
       return { handled: true, value: preview };
     }
 

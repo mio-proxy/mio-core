@@ -6,13 +6,16 @@ import {
   createAnimatedValue,
   createMotion,
   effect,
+  platform,
   reduceMotion,
+  safeArea,
   signal,
   type Signal,
 } from "nsh";
 import type { JSX } from "nsh/jsx-runtime";
 import { Select } from "nsh/base";
 import { isAvailable as desktopAvailable, titleBar } from "nsh/desktop";
+import { BackHandler } from "nsh/mobile";
 import { getKernelDisplayName, resolveEffectiveBackdrop } from "../config";
 import { formatUptime } from "../format";
 import {
@@ -56,6 +59,7 @@ import {
   AnimatedNavIcon,
   CheckIcon,
   ChevronDownIcon,
+  ChevronLeftIcon,
   EyeIcon,
   EyeOffIcon,
   FileCodeIcon,
@@ -74,6 +78,13 @@ const NAV_ITEMS: NavItemDef[] = [
   { id: "profiles", labelKey: "navProfiles" },
   { id: "connections", labelKey: "navConnections" },
   { id: "logs", labelKey: "navLogs" },
+  { id: "settings", labelKey: "navSettings" },
+];
+
+const MOBILE_NAV_ITEMS: NavItemDef[] = [
+  { id: "dashboard", labelKey: "navDashboard" },
+  { id: "groups", labelKey: "navGroups" },
+  { id: "profiles", labelKey: "navProfiles" },
   { id: "settings", labelKey: "navSettings" },
 ];
 
@@ -100,13 +111,24 @@ export function AppShell() {
 function AppShellContent() {
   const brand = getAppBrand();
   const { appIcon } = getAppAssets();
+  const isMobile = !platform.desktop;
   const tab = () => activeTab();
   const status = () => serviceStatus();
   const kernel = () => kernelInfo();
   const prof = () => selectedProfile();
   const activeConnCount = () => connections().filter((c) => c.active).length;
   const backdropMode = () => resolveEffectiveBackdrop(preferences().windowBackdrop, privilegeStatus().platform);
-  const hasNativeBackdrop = () => backdropMode() !== "none";
+  const hasNativeBackdrop = () => !isMobile && backdropMode() !== "none";
+
+  if (isMobile) {
+    BackHandler.on("press", () => {
+      if (activeTab() !== "dashboard") {
+        activeTab.set("dashboard");
+        return true;
+      }
+      return false;
+    });
+  }
 
   const initialIdx = Math.max(
     0,
@@ -184,6 +206,136 @@ function AppShellContent() {
   const isBusy = () => status() === "starting" || status() === "restarting" || status() === "stopping";
   const kernelSupported = () => kernel().installed && kernel().supported !== false;
   const sidebarKernelName = () => getKernelDisplayName(brand, preferences().kernelType);
+
+  if (isMobile) {
+    const isMobileSubPage = () => tab() === "connections" || tab() === "logs";
+    return (
+      <View class="flex-1 flex-col min-h-0 min-w-0 bg-[#F2F2F7] dark:bg-[#000000]">
+        {isMobileSubPage() ? (
+          <View
+            class="shrink-0 bg-[#F2F2F7]/96 dark:bg-[#000000]/96 border-b border-black/[0.06] dark:border-white/[0.08]"
+            style={{ paddingTop: Math.max(safeArea().top, 8) }}
+          >
+            <View class="h-[48px] px-2 flex-row items-center justify-between gap-2">
+              <View
+                testID="mobile-back-btn"
+                role="button"
+                accessible
+                accessibilityLabel={t("navDashboard")}
+                onPress={() => activeTab.set("dashboard")}
+                class="flex-row items-center gap-0.5 px-2 py-1.5 rounded-[10px] active:opacity-65 shrink-0 min-w-[78px]"
+              >
+                <ChevronLeftIcon size={24} color={useAccentPalette().icon} />
+                <Text
+                  class="text-[16px] font-medium"
+                  style={{ color: useAccentPalette().icon }}
+                >
+                  {t("navDashboard")}
+                </Text>
+              </View>
+              <Text class="text-[17px] font-semibold text-[#000000] dark:text-[#FFFFFF] truncate">
+                {pageTitle()}
+              </Text>
+              <View class="w-[78px] shrink-0" />
+            </View>
+          </View>
+        ) : (
+          <View
+            class="shrink-0 bg-[#F2F2F7] dark:bg-[#000000]"
+            style={{ paddingTop: Math.max(safeArea().top, 10) }}
+          >
+            <View class="px-4 pt-5 pb-1.5 flex-row items-end justify-between gap-3">
+              <Text class="text-[30px] font-bold tracking-[-0.03em] text-[#000000] dark:text-[#FFFFFF] truncate">
+                {pageTitle()}
+              </Text>
+              {tab() !== "dashboard" && isRunning() && (
+                <View
+                  role="button"
+                  accessible
+                  accessibilityLabel={t("statusRunning")}
+                  onPress={() => activeTab.set("dashboard")}
+                  class="mb-1 px-2.5 h-[26px] rounded-full bg-[#1A7F37]/12 dark:bg-[#30D158]/18 flex-row items-center gap-1.5 active:opacity-75 shrink-0"
+                >
+                  <View class="w-1.5 h-1.5 rounded-full bg-[#1A7F37] dark:bg-[#30D158]" />
+                  <Text
+                    class="text-[12px] font-semibold text-[#146C2E] dark:text-[#30D158]"
+                    style={TABULAR_NUMS_STYLE}
+                  >
+                    {formatUptime(uptimeSeconds())}
+                  </Text>
+                </View>
+              )}
+            </View>
+          </View>
+        )}
+
+        <View class="relative flex-1 min-w-0 min-h-0">
+          <PageTransition keyId={tab}>{renderPage()}</PageTransition>
+          <ToastStack />
+        </View>
+
+        {!isMobileSubPage() && (
+          <View
+            testID="mobile-bottom-nav"
+            class="shrink-0 bg-[#F9F9FB]/96 dark:bg-[#161618]/96 border-t border-black/[0.08] dark:border-white/[0.10]"
+            style={{ paddingBottom: Math.max(safeArea().bottom, 26) }}
+          >
+            <View class="flex-row items-center px-2 pt-2.5 pb-0.5">
+              {MOBILE_NAV_ITEMS.map((item) => {
+                const selected = () => tab() === item.id;
+                const dark = () => isDark();
+                const iconColor = () => (selected() ? useAccentPalette().icon : dark() ? "#8E8E93" : "#6E6E73");
+
+                return (
+                  <View
+                    testID={`mobile-tab-${item.id}`}
+                    role="tab"
+                    accessible
+                    accessibilityLabel={t(item.labelKey)}
+                    onPress={() => {
+                      if (!reduceMotion()) {
+                        navIconTriggers.get(item.id)?.update((n) => n + 1);
+                      }
+                      if (tab() !== item.id) {
+                        activeTab.set(item.id);
+                      }
+                    }}
+                    class="flex-1 min-w-0 flex-col items-center justify-center gap-1 py-1 active:opacity-70 transition-opacity duration-100 motion-reduce:transition-none"
+                  >
+                    <View class="relative items-center justify-center w-[28px] h-[26px]">
+                      <AnimatedNavIcon
+                        tab={item.id}
+                        size={23}
+                        strokeWidth={selected() ? 2.25 : 1.75}
+                        color={iconColor()}
+                        trigger={() => navIconTriggers.get(item.id)?.() ?? 0}
+                      />
+                      {item.id === "settings" && hasAppUpdateBadge() && (
+                        <View
+                          testID="sidebar-update-dot"
+                          accessible
+                          accessibilityLabel={t("updateBadgeLabel")}
+                          class="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-[#FF3B30]"
+                        />
+                      )}
+                    </View>
+                    <Text
+                      class={`text-[10.5px] truncate ${
+                        selected() ? "font-semibold" : "font-medium text-[#6E6E73] dark:text-[#8E8E93]"
+                      }`}
+                      style={selected() ? { color: useAccentPalette().icon } : undefined}
+                    >
+                      {t(item.labelKey)}
+                    </Text>
+                  </View>
+                );
+              })}
+            </View>
+          </View>
+        )}
+      </View>
+    );
+  }
 
   return (
     <View

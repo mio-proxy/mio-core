@@ -1,0 +1,543 @@
+package com.mioproxy.android;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ServiceInfo;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.VpnService;
+import android.os.Build;
+import android.os.IBinder;
+import android.os.ParcelFileDescriptor;
+import android.os.Process;
+import android.util.Log;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import org.json.JSONObject;
+
+/**
+ * Isolated `:vpn` process service hosting the embedded proxy core (`libmio_vpn.so`).
+ * NEVER loads `libnsh.so` or any UI framework.
+ */
+public class MioVpnService extends VpnService {
+    private static final String TAG = "MioVpnService";
+    public static final String ACTION_START = "com.mioproxy.android.action.START";
+    public static final String ACTION_STOP = "com.mioproxy.android.action.STOP";
+    public static final String EXTRA_START_SEQ = "com.mioproxy.android.extra.START_SEQ";
+    public static final String CONFIG_FILE_NAME = "vpn-last-config";
+    public static final String WANTED_FILE_NAME = "vpn-wanted";
+    public static final String STATE_FILE_NAME = "vpn-state.json";
+
+    private static final String CHANNEL_ID = "mio-proxy-vpn";
+    private static final int NOTIFICATION_ID = 1001;
+
+    private static volatile MioVpnService activeService = null;
+    private static volatile String liveState = "stopped";
+    private static volatile long startedAtMs = 0L;
+    private static volatile long handledStartSeq = 0L;
+
+    private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "mio-vpn-worker");
+        t.setDaemon(false);
+        return t;
+    });
+
+    private volatile ParcelFileDescriptor tunnel = null;
+    private ConnectivityManager.NetworkCallback networkCallback = null;
+    private volatile Network lastUnderlyingNetwork = null;
+
+    static String getLiveState(Context context) {
+        String st = liveState;
+        if (st != null && !st.isEmpty()) {
+            return st;
+        }
+        return readPersistedState(context);
+    }
+
+    static long getStartedAtMs() {
+        return startedAtMs;
+    }
+
+    static long getHandledStartSeq() {
+        return handledStartSeq;
+    }
+
+    static void stopActiveSync(Context context) {
+        clearWanted(context);
+        MioVpnService svc = activeService;
+        if (svc != null) {
+            CountDownLatch latch = new CountDownLatch(1);
+            Runnable task = () -> {
+                try {
+                    svc.unregisterNetworkCallback();
+                    svc.shutdownCoreSync();
+                    svc.writeState("stopped", 0L);
+                    svc.stopForegroundCompat();
+                    svc.stopSelf();
+                } finally {
+                    latch.countDown();
+                }
+            };
+            try {
+                svc.worker.execute(task);
+                try {
+                    latch.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            } catch (RejectedExecutionException ignored) {
+                svc.unregisterNetworkCallback();
+                svc.shutdownCoreSync();
+                svc.writeState("stopped", 0L);
+                svc.stopForegroundCompat();
+                svc.stopSelf();
+            }
+        } else {
+            try {
+                MioVpnCore.nativeStop();
+            } catch (Throwable ignored) {
+            }
+            writeStateStatic(context, "stopped", 0L);
+        }
+    }
+
+    static String readFileUtf8(File file) throws IOException {
+        if (file == null || !file.isFile()) {
+            return "";
+        }
+        try (FileInputStream fis = new FileInputStream(file)) {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = fis.read(buf)) > 0) {
+                bos.write(buf, 0, n);
+            }
+            return new String(bos.toByteArray(), StandardCharsets.UTF_8);
+        }
+    }
+
+    static void writeFileAtomic(File dest, String content) throws IOException {
+        File parent = dest.getParentFile();
+        if (parent != null && !parent.exists()) {
+            parent.mkdirs();
+        }
+        File tmp = new File(parent, dest.getName() + ".tmp");
+        try (FileOutputStream fos = new FileOutputStream(tmp)) {
+            fos.write(content.getBytes(StandardCharsets.UTF_8));
+            fos.getFD().sync();
+        }
+        if (!tmp.renameTo(dest)) {
+            if (dest.exists()) {
+                dest.delete();
+            }
+            if (!tmp.renameTo(dest)) {
+                throw new IOException("Failed to move " + tmp + " -> " + dest);
+            }
+        }
+    }
+
+    static void clearWanted(Context context) {
+        File wanted = new File(context.getFilesDir(), WANTED_FILE_NAME);
+        if (wanted.exists()) {
+            wanted.delete();
+        }
+    }
+
+    static boolean isWanted(Context context) {
+        return new File(context.getFilesDir(), WANTED_FILE_NAME).isFile();
+    }
+
+    static String readPersistedState(Context context) {
+        try {
+            File f = new File(context.getFilesDir(), STATE_FILE_NAME);
+            if (!f.isFile()) {
+                return "stopped";
+            }
+            JSONObject obj = new JSONObject(readFileUtf8(f));
+            return obj.optString("state", "stopped");
+        } catch (Throwable ignored) {
+            return "stopped";
+        }
+    }
+
+    private static void writeStateStatic(Context context, String nextState, long nextStartedAt) {
+        liveState = nextState;
+        startedAtMs = nextStartedAt;
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("state", nextState);
+            obj.put("pid", Process.myPid());
+            obj.put("startedAt", nextStartedAt);
+            writeFileAtomic(new File(context.getFilesDir(), STATE_FILE_NAME), obj.toString());
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed persisting VPN state: " + t.getMessage());
+        }
+    }
+
+    private void writeState(String nextState, long nextStartedAt) {
+        writeStateStatic(this, nextState, nextStartedAt);
+    }
+
+    private String resolveAppLabel() {
+        CharSequence label = getApplicationInfo().loadLabel(getPackageManager());
+        if (label == null || label.length() == 0) {
+            return "Mio Proxy";
+        }
+        return label.toString();
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        activeService = this;
+        createNotificationChannel();
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        String action = intent != null ? intent.getAction() : null;
+        if (ACTION_STOP.equals(action)) {
+            clearWanted(this);
+            requestShutdown(true);
+            return Service.START_NOT_STICKY;
+        }
+
+        // System OOM restart passes intent == null. Only resume if user still wants VPN active.
+        if (intent == null && !isWanted(this)) {
+            writeState("stopped", 0L);
+            stopForegroundCompat();
+            stopSelf(startId);
+            return Service.START_NOT_STICKY;
+        }
+
+        final String config;
+        try {
+            File cfgFile = new File(getFilesDir(), CONFIG_FILE_NAME);
+            config = readFileUtf8(cfgFile);
+        } catch (IOException e) {
+            writeState("error: failed reading VPN config: " + e.getMessage(), 0L);
+            stopSelf(startId);
+            return Service.START_NOT_STICKY;
+        }
+
+        if (config.trim().isEmpty()) {
+            writeState("error: missing VPN configuration", 0L);
+            stopSelf(startId);
+            return Service.START_NOT_STICKY;
+        }
+
+        final long seq = intent != null ? intent.getLongExtra(EXTRA_START_SEQ, 0L) : 0L;
+        if (seq > handledStartSeq) {
+            handledStartSeq = seq;
+        }
+        startVpnForeground();
+        writeState("starting", 0L);
+
+        final String libDir = getApplicationInfo().nativeLibraryDir;
+        final String dataPath = getFilesDir().getAbsolutePath();
+        final MioVpnService self = this;
+
+        worker.execute(() -> {
+            if (seq > 0L && seq < handledStartSeq) {
+                return;
+            }
+            unregisterNetworkCallback();
+            shutdownCoreSync();
+
+            final ParcelFileDescriptor descriptor = establishTunnel();
+            if (descriptor == null) {
+                clearWanted(self);
+                writeState("error: Android rejected the VPN interface", 0L);
+                stopForegroundCompat();
+                stopSelf();
+                return;
+            }
+            tunnel = descriptor;
+
+            String error;
+            try {
+                error = MioVpnCore.nativeStart(self, libDir, config, descriptor.getFd(), dataPath);
+            } catch (Throwable t) {
+                error = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
+            }
+
+            if (seq > 0L && seq < handledStartSeq) {
+                shutdownCoreSync();
+                return;
+            }
+
+            if (error == null || error.trim().isEmpty()) {
+                registerNetworkCallback();
+                writeState("running", System.currentTimeMillis());
+                Log.i(TAG, "VPN core started in isolated :vpn process (pid=" + Process.myPid() + ")");
+            } else {
+                Log.e(TAG, "Embedded VPN core failed to start: " + error);
+                clearWanted(self);
+                shutdownCoreSync();
+                writeState("error: " + error, 0L);
+                stopForegroundCompat();
+                stopSelf();
+            }
+        });
+
+        return Service.START_STICKY;
+    }
+
+    @Override
+    public void onRevoke() {
+        clearWanted(this);
+        requestShutdown(true);
+        super.onRevoke();
+    }
+
+    @Override
+    public void onDestroy() {
+        unregisterNetworkCallback();
+        shutdownCoreSync();
+        if (activeService == this) {
+            activeService = null;
+        }
+        if ("running".equals(liveState) || "starting".equals(liveState)) {
+            writeState("stopped", 0L);
+        }
+        worker.shutdown();
+        super.onDestroy();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return super.onBind(intent);
+    }
+
+    private void requestShutdown(boolean stopService) {
+        worker.execute(() -> {
+            unregisterNetworkCallback();
+            shutdownCoreSync();
+            writeState("stopped", 0L);
+            if (stopService) {
+                stopForegroundCompat();
+                stopSelf();
+            }
+        });
+    }
+
+    private void shutdownCoreSync() {
+        closeTunnel();
+        try {
+            MioVpnCore.nativeStop();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private ParcelFileDescriptor establishTunnel() {
+        Builder builder = new Builder()
+            .setSession(resolveAppLabel())
+            .setMtu(1500)
+            .addAddress("172.19.0.1", 30)
+            .addAddress("fdfe:dcba:9876::1", 126)
+            .addRoute("0.0.0.0", 0)
+            .addRoute("::", 0)
+            .addDnsServer("172.19.0.2");
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            builder.setMetered(false);
+        }
+
+        try {
+            builder.addDisallowedApplication(getPackageName());
+        } catch (PackageManager.NameNotFoundException e) {
+            Log.e(TAG, "Unable to exclude app package from VPN: " + e.getMessage());
+            return null;
+        }
+        return builder.establish();
+    }
+
+    private void closeTunnel() {
+        ParcelFileDescriptor pfd = tunnel;
+        tunnel = null;
+        if (pfd != null) {
+            try {
+                pfd.close();
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
+    private void registerNetworkCallback() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            return;
+        }
+        final ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+        if (cm == null) {
+            return;
+        }
+        unregisterNetworkCallback();
+        lastUnderlyingNetwork = null;
+
+        ConnectivityManager.NetworkCallback cb = new ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onAvailable(Network network) {
+                handleUnderlyingNetwork(cm, network);
+            }
+
+            @Override
+            public void onLinkPropertiesChanged(Network network, LinkProperties linkProperties) {
+                handleNetworkUpdate(network, linkProperties, false);
+            }
+        };
+        try {
+            cm.registerDefaultNetworkCallback(cb);
+            networkCallback = cb;
+        } catch (Throwable t) {
+            Log.w(TAG, "registerDefaultNetworkCallback failed: " + t.getMessage());
+        }
+    }
+
+    private void handleUnderlyingNetwork(ConnectivityManager cm, Network network) {
+        if (network == null) {
+            return;
+        }
+        NetworkCapabilities caps = cm.getNetworkCapabilities(network);
+        if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+            return;
+        }
+        boolean changed = lastUnderlyingNetwork != null && !lastUnderlyingNetwork.equals(network);
+        lastUnderlyingNetwork = network;
+        handleNetworkUpdate(network, cm.getLinkProperties(network), changed);
+    }
+
+    private void handleNetworkUpdate(Network network, LinkProperties lp, boolean interfaceChanged) {
+        if (network == null || !"running".equals(liveState)) {
+            return;
+        }
+        List<String> dnsList = new ArrayList<>();
+        if (lp != null) {
+            for (InetAddress addr : lp.getDnsServers()) {
+                String host = addr.getHostAddress();
+                if (host != null && !host.isEmpty() && !"172.19.0.2".equals(host)) {
+                    dnsList.add(host);
+                }
+            }
+        }
+        final String[] dnsArr = dnsList.toArray(new String[0]);
+        final boolean changed = interfaceChanged;
+        if (!changed && dnsArr.length == 0) {
+            return;
+        }
+        if (!worker.isShutdown()) {
+            worker.execute(() -> {
+                try {
+                    MioVpnCore.nativeNetworkChanged(dnsArr, changed);
+                } catch (Throwable ignored) {
+                }
+            });
+        }
+    }
+
+    private void unregisterNetworkCallback() {
+        ConnectivityManager.NetworkCallback cb = networkCallback;
+        networkCallback = null;
+        lastUnderlyingNetwork = null;
+        if (cb != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+            if (cm != null) {
+                try {
+                    cm.unregisterNetworkCallback(cb);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private void createNotificationChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return;
+        }
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager == null) {
+            return;
+        }
+        manager.createNotificationChannel(
+            new NotificationChannel(
+                CHANNEL_ID,
+                resolveAppLabel() + " VPN",
+                NotificationManager.IMPORTANCE_LOW
+            )
+        );
+    }
+
+    private void stopForegroundCompat() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(Service.STOP_FOREGROUND_REMOVE);
+            } else {
+                stopForeground(true);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void startVpnForeground() {
+        int smallIcon = getResources().getIdentifier("ic_mio_vpn", "drawable", getPackageName());
+        if (smallIcon == 0) {
+            smallIcon = getApplicationInfo().icon;
+        }
+
+        int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            piFlags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+
+        PendingIntent contentIntent = null;
+        Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
+        if (launch != null) {
+            launch.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            contentIntent = PendingIntent.getActivity(this, 0, launch, piFlags);
+        }
+
+        Intent stopIntent = new Intent(this, MioVpnService.class).setAction(ACTION_STOP);
+        PendingIntent stopPi = PendingIntent.getService(this, 1, stopIntent, piFlags);
+
+        Notification.Builder builder = new Notification.Builder(this, CHANNEL_ID)
+            .setContentTitle(resolveAppLabel())
+            .setContentText("VPN 已连接")
+            .setSmallIcon(smallIcon)
+            .setOngoing(true)
+            .addAction(new Notification.Action.Builder(smallIcon, "停止", stopPi).build());
+
+        if (contentIntent != null) {
+            builder.setContentIntent(contentIntent);
+        }
+
+        Notification notification = builder.build();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            );
+        } else {
+            startForeground(NOTIFICATION_ID, notification);
+        }
+    }
+}

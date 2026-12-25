@@ -572,7 +572,6 @@ export async function dispatchSystemTool(tool: string, args: JsonObj): Promise<H
             const hay = [
               c.metadata.host,
               c.metadata.destinationIP,
-              c.metadata.process,
               c.metadata.processPath,
               c.rule,
               c.rulePayload,

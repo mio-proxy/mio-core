@@ -101,9 +101,12 @@ pub fn is_elevated() -> bool {
 fn build_status(helper_registered: bool) -> PrivilegeStatus {
     let elevated = is_elevated();
     let is_windows = cfg!(target_os = "windows");
+    let is_android = cfg!(target_os = "android");
     let helper_available = helper::is_helper_available();
-    let can_use_tun = elevated || helper_available;
-    let elevation_mode = if elevated {
+    let can_use_tun = elevated || helper_available || is_android;
+    let elevation_mode = if is_android {
+        "android_vpn"
+    } else if elevated {
         "elevated"
     } else if helper_available && helper_registered {
         if is_windows {
@@ -333,7 +336,12 @@ pub fn open_directory(path_str: &str) -> Result<(), String> {
             .map_err(|e| format!("Failed opening Finder: {e}"))?;
         Ok(())
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(target_os = "android")]
+    {
+        let _ = normalized;
+        Err("Opening local folders is not supported on Android".to_string())
+    }
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
     {
         if !normalized.exists() {
             return Ok(());

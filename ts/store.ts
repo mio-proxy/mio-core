@@ -2,7 +2,7 @@ import fs from "fs/promises";
 import os from "os";
 import path from "path";
 import process from "process";
-import { Clipboard, Picker, batch, computed, effect, linkedSignal, openUrl, setColorScheme, signal, type ImageAsset } from "nsh";
+import { Clipboard, Picker, batch, computed, effect, linkedSignal, openUrl, platform, setColorScheme, signal, type ImageAsset } from "nsh";
 import { AlertDialog } from "nsh/base";
 import { Application, type WindowProgress } from "nsh/desktop";
 import {
@@ -151,8 +151,8 @@ const DEFAULT_BRAND: AppBrandConfig = {
   minKernelLabel: "1.14.0",
   kernelTypes: ["stable", "prerelease", "ref1nd-stable", "ref1nd-prerelease"],
   githubUrl: "https://github.com/mio-proxy/miobox",
-  subtitleZh: "Mio Proxy · Apple 风格原生桌面客户端",
-  subtitleEn: "Native Apple HIG desktop client by Mio Proxy",
+  subtitleZh: "Mio Proxy · Apple 风格跨平台原生客户端",
+  subtitleEn: "Native Apple HIG cross-platform client by Mio Proxy",
 };
 
 let activeBrand: AppBrandConfig = DEFAULT_BRAND;
@@ -322,7 +322,7 @@ export async function ensureAppDirs(): Promise<AppPaths> {
 
 // Reactive State Signals
 export const activeTab = signal<NavTab>("dashboard");
-export const settingsActiveTab = signal<SettingsCategory>("kernel");
+export const settingsActiveTab = signal<SettingsCategory>(platform.desktop ? "kernel" : "general");
 export const windowVisible = signal<boolean>(true);
 export const serviceStatus = signal<ServiceStatus>("stopped");
 export const uptimeSeconds = signal<number>(0);
@@ -952,6 +952,7 @@ export function onWindowVisibilityChanged(visible: boolean): void {
 let otherPlatformPreferences: Partial<Record<PlatformKey, Partial<PlatformPreferences>>> = {};
 
 function currentPlatformKey(): PlatformKey {
+  if (platform.os === "android") return "android";
   return normalizePlatformKey(process.platform);
 }
 
@@ -1958,6 +1959,9 @@ export async function startService(): Promise<boolean> {
   }
 
   const activeKernelLabel = getKernelDisplayName(activeBrand, preferences().kernelType);
+  if (platform.os === "android") {
+    await adapter.stopCore().catch(() => undefined);
+  }
   const availablePort = await ensureMixedPortAvailable(preferences().mixedPort, activeKernelLabel);
   if (availablePort === null) {
     return false;
@@ -2465,6 +2469,7 @@ export async function updatePreferences(
   }
   if (patch.downloadMirror !== undefined) {
     boundAppUpdateSource = null;
+    appUpdateSource.set("");
   }
 
   const localKeySet = new Set<string>(LOCAL_PREFERENCE_KEYS);
@@ -4454,9 +4459,12 @@ export async function checkAppUpdate(quiet = false): Promise<void> {
       addToast("warning", t("settingsSectionUpdate"), msg);
     } else {
       lastQuietUpdateFailureAt = Date.now();
-      appUpdateStatus.set(
-        prevStatus === "available" ? "available" : prevStatus === "upToDate" ? "upToDate" : "idle",
-      );
+      const restored =
+        prevStatus === "available" ? "available" : prevStatus === "upToDate" ? "upToDate" : "idle";
+      if (restored === "idle") {
+        appUpdateSource.set("");
+      }
+      appUpdateStatus.set(restored);
     }
   } finally {
     appUpdateCheckInFlight = false;

@@ -221,6 +221,7 @@ pub struct CoreStatePoll {
 }
 
 pub fn cmd_no_window(program: &Path) -> std::process::Command {
+    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
     let mut cmd = std::process::Command::new(program);
     #[cfg(target_os = "windows")]
     {
@@ -337,7 +338,21 @@ pub fn now_hms() -> String {
         unsafe { GetLocalTime(&mut st) };
         format!("{:02}:{:02}:{:02}", st.hour, st.minute, st.second)
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(unix)]
+    {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as libc::time_t)
+            .unwrap_or(0);
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        let res = unsafe { libc::localtime_r(&secs, &mut tm) };
+        if !res.is_null() {
+            return format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec);
+        }
+        let tod = (secs as u64) % 86400;
+        format!("{:02}:{:02}:{:02}", tod / 3600, (tod % 3600) / 60, tod % 60)
+    }
+    #[cfg(not(any(target_os = "windows", unix)))]
     {
         let secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

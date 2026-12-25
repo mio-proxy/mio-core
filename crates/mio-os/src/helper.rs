@@ -1,5 +1,6 @@
 //! Carton-style Windows Scheduled Task + elevated loopback `mio-helper.exe` client.
 
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 use crate::net::find_free_loopback_port;
 #[cfg(target_os = "windows")]
 use crate::privilege::is_elevated;
@@ -9,7 +10,9 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(target_os = "windows")]
 const HELPER_EXE_NAME: &str = "mio-helper.exe";
@@ -911,6 +914,7 @@ pub fn delete_task(app_slug: &str, data_dir: &str) -> Result<bool, String> {
     }
 }
 
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 fn generate_token() -> String {
     let mut bytes = [0_u8; 16];
     if getrandom::fill(&mut bytes).is_err() {
@@ -946,6 +950,7 @@ fn ping_helper(port: u16, token: &str) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 fn wait_for_helper_ready(port: u16, token: &str) -> bool {
     for _ in 0..35 {
         if ping_helper(port, token) {
