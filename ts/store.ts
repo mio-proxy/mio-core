@@ -236,6 +236,55 @@ function resolveDefaultDataRoot(): string {
   return root;
 }
 
+let androidVpnMemoryBytes = 0;
+let androidVpnMemoryFetchedAt = 0;
+let androidVpnMemoryInFlight = false;
+
+function refreshAndroidVpnMemoryBytes(): void {
+  if (platform.os !== "android" || androidVpnMemoryInFlight) return;
+  const now = Date.now();
+  if (androidVpnMemoryBytes > 0 && now - androidVpnMemoryFetchedAt < 1800) {
+    return;
+  }
+  androidVpnMemoryFetchedAt = now;
+  androidVpnMemoryInFlight = true;
+  const root = getAppPaths().root;
+  const candidates = Array.from(
+    new Set([
+      path.join(root, "vpn-memory"),
+      path.join(path.dirname(root), "vpn-memory"),
+      path.join(path.dirname(path.dirname(root)), "vpn-memory"),
+      `/data/user/0/${activeBrand.appId}/files/vpn-memory`,
+    ]),
+  );
+  void (async () => {
+    try {
+      for (const file of candidates) {
+        try {
+          const text = activeAdapter?.readDataFile
+            ? await activeAdapter.readDataFile(file)
+            : await fs.readFile(file, "utf8");
+          if (text == null) continue;
+          const parsed = Number(text.trim());
+          if (Number.isFinite(parsed) && parsed > 0) {
+            androidVpnMemoryBytes = parsed;
+            if (serviceStatus() === "running") {
+              trafficStats.update((prev) =>
+                prev.memoryBytes === parsed ? prev : { ...prev, memoryBytes: parsed },
+              );
+            }
+            return;
+          }
+        } catch {
+          // Try next candidate
+        }
+      }
+    } finally {
+      androidVpnMemoryInFlight = false;
+    }
+  })();
+}
+
 export function getAppPaths(): AppPaths {
   const defaultRoot = resolveDefaultDataRoot();
   let root = dataDirInfo().activeDir;
@@ -723,6 +772,8 @@ function pollOnce(forceDrainLogs = false): void {
 
     if (snap.unexpectedExit) {
       runningCoreElevated = false;
+      androidVpnMemoryBytes = 0;
+      androidVpnMemoryFetchedAt = 0;
       resetGroupTestState();
       uptimeBaselineSecs = null;
       activeRuntimeEndpoint = null;
@@ -747,13 +798,19 @@ function pollOnce(forceDrainLogs = false): void {
       uptimeSeconds.set(nextUptime);
     }
 
+    let effectiveMemoryBytes = snap.memoryBytes;
+    if (platform.os === "android") {
+      refreshAndroidVpnMemoryBytes();
+      effectiveMemoryBytes = androidVpnMemoryBytes;
+    }
+
     trafficStats.update((prev) => ({
       ...prev,
       uploadSpeed: snap.uploadSpeed >= 0 ? snap.uploadSpeed : prev.uploadSpeed,
       downloadSpeed: snap.downloadSpeed >= 0 ? snap.downloadSpeed : prev.downloadSpeed,
       uploadTotal: snap.uploadTotal >= 0 ? snap.uploadTotal : prev.uploadTotal,
       downloadTotal: snap.downloadTotal >= 0 ? snap.downloadTotal : prev.downloadTotal,
-      memoryBytes: snap.memoryBytes,
+      memoryBytes: effectiveMemoryBytes,
       goroutines: snap.goroutines,
       uploadHistory:
         snap.uploadSpeed >= 0 ? [...prev.uploadHistory.slice(1), snap.uploadSpeed] : prev.uploadHistory,
@@ -1828,6 +1885,8 @@ export async function shutdownCleanup(): Promise<void> {
   uptimeBaselineSecs = null;
   activeRuntimeEndpoint = null;
   runningCoreElevated = false;
+  androidVpnMemoryBytes = 0;
+  androidVpnMemoryFetchedAt = 0;
   stopCorePolling();
   stopAutoUpdateTimer();
   clearAppUpdateStartupTimer();
@@ -2096,6 +2155,8 @@ export async function stopService(): Promise<void> {
     await persistLastApiEndpoint(null);
     activeRuntimeEndpoint = null;
     runningCoreElevated = false;
+    androidVpnMemoryBytes = 0;
+    androidVpnMemoryFetchedAt = 0;
     batch(() => {
       serviceStatus.set("stopped");
       uptimeSeconds.set(0);
@@ -2134,6 +2195,8 @@ async function cleanupToStoppedState(): Promise<void> {
   uptimeBaselineSecs = null;
   activeRuntimeEndpoint = null;
   runningCoreElevated = false;
+  androidVpnMemoryBytes = 0;
+  androidVpnMemoryFetchedAt = 0;
   stopCorePolling();
   batch(() => {
     serviceStatus.set("stopped");

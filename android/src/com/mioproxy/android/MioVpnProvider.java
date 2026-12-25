@@ -44,7 +44,11 @@ public class MioVpnProvider extends ContentProvider {
 
         switch (method) {
             case METHOD_STATUS: {
-                out.putString(KEY_STATE, MioVpnService.getLiveState(ctx));
+                String st = MioVpnService.getLiveState(ctx);
+                if ("running".equals(st)) {
+                    MioVpnService.refreshMemoryMetric(ctx, false);
+                }
+                out.putString(KEY_STATE, st);
                 out.putInt(KEY_PID, Process.myPid());
                 out.putLong(KEY_STARTED_AT, MioVpnService.getStartedAtMs());
                 out.putLong(KEY_SEQ, MioVpnService.getHandledStartSeq());

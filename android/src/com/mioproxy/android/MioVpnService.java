@@ -15,6 +15,7 @@ import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.VpnService;
 import android.os.Build;
+import android.os.Debug;
 import android.os.IBinder;
 import android.os.ParcelFileDescriptor;
 import android.os.Process;
@@ -47,6 +48,7 @@ public class MioVpnService extends VpnService {
     public static final String CONFIG_FILE_NAME = "vpn-last-config";
     public static final String WANTED_FILE_NAME = "vpn-wanted";
     public static final String STATE_FILE_NAME = "vpn-state.json";
+    public static final String MEMORY_FILE_NAME = "vpn-memory";
 
     private static final String CHANNEL_ID = "mio-proxy-vpn";
     private static final int NOTIFICATION_ID = 1001;
@@ -55,6 +57,7 @@ public class MioVpnService extends VpnService {
     private static volatile String liveState = "stopped";
     private static volatile long startedAtMs = 0L;
     private static volatile long handledStartSeq = 0L;
+    private static volatile long lastMemSampleMs = 0L;
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "mio-vpn-worker");
@@ -180,9 +183,46 @@ public class MioVpnService extends VpnService {
         }
     }
 
+    static void refreshMemoryMetric(Context context, boolean force) {
+        if (context == null) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (!force && now - lastMemSampleMs < 2000L) {
+            return;
+        }
+        lastMemSampleMs = now;
+        try {
+            Debug.MemoryInfo info = new Debug.MemoryInfo();
+            Debug.getMemoryInfo(info);
+            long bytes = Math.max(0L, (long) info.getTotalPrivateDirty() * 1024L);
+            if (force) {
+                Log.i(TAG, "VPN privateDirty=" + (bytes / 1024L) + " KB");
+            }
+            writeFileAtomic(new File(context.getFilesDir(), MEMORY_FILE_NAME), String.valueOf(bytes));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static void clearMemoryMetric(Context context) {
+        lastMemSampleMs = 0L;
+        if (context == null) {
+            return;
+        }
+        try {
+            writeFileAtomic(new File(context.getFilesDir(), MEMORY_FILE_NAME), "0");
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static void writeStateStatic(Context context, String nextState, long nextStartedAt) {
         liveState = nextState;
         startedAtMs = nextStartedAt;
+        if ("running".equals(nextState)) {
+            refreshMemoryMetric(context, true);
+        } else if ("stopped".equals(nextState) || (nextState != null && nextState.startsWith("error:"))) {
+            clearMemoryMetric(context);
+        }
         try {
             JSONObject obj = new JSONObject();
             obj.put("state", nextState);
