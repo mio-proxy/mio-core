@@ -27,7 +27,7 @@ import { CheckIcon, DownloadIcon, RefreshCwIcon, TrashIcon, UploadIcon } from ".
 const FIELD_CLS =
   "w-full h-[32px] px-2.5 rounded-[8px] bg-black/[0.04] dark:bg-white/[0.08] border border-black/[0.08] dark:border-white/[0.1] text-[12.5px] text-[#1D1D1F] dark:text-[#F5F5F7]";
 const MOBILE_FIELD_CLS =
-  "w-full h-[42px] px-3 rounded-[10px] bg-black/[0.04] dark:bg-white/[0.08] border border-black/[0.08] dark:border-white/[0.1] text-[15px] text-[#1D1D1F] dark:text-[#F5F5F7]";
+  "w-full h-[46px] px-3.5 rounded-[11px] bg-black/[0.04] dark:bg-white/[0.08] border border-black/[0.08] dark:border-white/[0.1] text-[16px] text-[#1D1D1F] dark:text-[#F5F5F7]";
 
 export function BackupSyncSection() {
   const brand = getAppBrand();
@@ -138,7 +138,7 @@ export function BackupSyncSection() {
     <>
       <AppleCard title={t("backupLocalTitle")}>
         <View class="flex-col gap-3">
-          <Text class={`${isMobile ? "text-[13px]" : "text-[11.5px]"} text-[#5C5C62] dark:text-[#8E8E93]`}>
+          <Text class={`${isMobile ? "text-[14px]" : "text-[11.5px]"} text-[#636366] dark:text-[#AEAEB2]`}>
             {t("backupLocalDesc")}
           </Text>
           <View class="flex-row items-center gap-2 flex-wrap">
@@ -196,7 +196,7 @@ export function BackupSyncSection() {
               }}
             />
           )}
-          <Text class={`${isMobile ? "text-[13px]" : "text-[11.5px]"} text-[#5C5C62] dark:text-[#8E8E93]`}>
+          <Text class={`${isMobile ? "text-[14px]" : "text-[11.5px]"} text-[#636366] dark:text-[#AEAEB2]`}>
             {t("cloudSyncDesc")}
           </Text>
 
@@ -333,7 +333,7 @@ export function BackupSyncSection() {
                 </View>
               </View>
               <View class="flex-row items-center justify-between gap-3 pt-0.5">
-                <Text class={`${isMobile ? "text-[14.5px]" : "text-[12.5px]"} font-medium text-[#1D1D1F] dark:text-[#F5F5F7]`}>
+                <Text class={`${isMobile ? "text-[16px]" : "text-[12.5px]"} font-medium text-[#1D1D1F] dark:text-[#F5F5F7]`}>
                   {t("cloudS3PathStyle")}
                 </Text>
                 <AppleSwitch
@@ -345,7 +345,7 @@ export function BackupSyncSection() {
             </View>
           )}
 
-          <Text class={`${isMobile ? "text-[13px]" : "text-[11.5px]"} text-[#5C5C62] dark:text-[#8E8E93]`} style={TABULAR_NUMS_STYLE}>
+          <Text class={`${isMobile ? "text-[14px]" : "text-[11.5px]"} text-[#636366] dark:text-[#AEAEB2]`} style={TABULAR_NUMS_STYLE}>
             {activeSyncMeta()
               ? t("cloudLastSynced", activeSyncMeta()!)
               : t("cloudNeverSynced")}

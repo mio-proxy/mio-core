@@ -1,5 +1,7 @@
 import { Image, Scroll, Text, View, openUrl, platform, signal } from "nsh";
+import type { JSX } from "nsh/jsx-runtime";
 import { AlertDialog, Input } from "nsh/base";
+import { BackHandler } from "nsh/mobile";
 import {
   AppleButton,
   AppleCard,
@@ -14,14 +16,20 @@ import { AgentApiSettingsSection } from "../components/AgentApiSettingsSection";
 import { BackupSyncSection } from "../components/BackupSyncSection";
 import { refreshAgentApiStatus } from "../agentApiBridge";
 import {
+  ChevronRightIcon,
   CopyIcon,
   DownloadIcon,
   ExternalLinkIcon,
+  EyeOffIcon,
   FolderIcon,
+  GlobeIcon,
   RefreshCwIcon,
   RotateCcwIcon,
   ShieldIcon,
+  SlidersIcon,
+  TerminalSquareIcon,
   TrashIcon,
+  ZapIcon,
 } from "../components/Icons";
 import {
   DEFAULT_URL_TEST_TIMEOUT_MS,
@@ -161,6 +169,17 @@ function formatKernelSourceLabel(source: KernelInfo["source"]): string {
   }
 }
 
+function MobileSettingIcon(props: { bg: string; icon: JSX.Element }) {
+  return (
+    <View
+      class="w-[32px] h-[32px] rounded-[8px] items-center justify-center shrink-0"
+      style={{ backgroundColor: props.bg }}
+    >
+      {props.icon}
+    </View>
+  );
+}
+
 export function SettingsPage() {
   const brand = getAppBrand();
   const isMobile = !platform.desktop;
@@ -188,10 +207,21 @@ export function SettingsPage() {
 
   const showPathInput = signal(false);
   const customPathDraft = signal("");
+  const mobileEditSheet = signal<null | "ua" | "port" | "urltest">(null);
   const uaDraft = signal(prefs().subscriptionUserAgent || brand.defaultSubscriptionUa);
   const mobilePortDraft = signal(String(prefs().mixedPort));
   const urlTestUrlDraft = signal(prefs().urlTestUrl || DEFAULT_URL_TEST_URL);
   const urlTestTimeoutDraft = signal(String(prefs().urlTestTimeoutMs || DEFAULT_URL_TEST_TIMEOUT_MS));
+
+  if (isMobile) {
+    BackHandler.on("press", () => {
+      if (mobileEditSheet() !== null) {
+        mobileEditSheet.set(null);
+        return true;
+      }
+      return false;
+    });
+  }
   const bypassDraft = signal(
     (prefs().systemProxyBypass ?? []).length > 0
       ? prefs().systemProxyBypass.join("\n")
@@ -367,7 +397,7 @@ export function SettingsPage() {
   ];
 
   return (
-    <View class="flex-1 flex-col min-h-0">
+    <View class="relative flex-1 flex-col min-h-0">
       {/* Apple-HIG Sticky Segmented Category Bar */}
       {isMobile ? (
         <View class="px-4 pt-1.5 pb-2 shrink-0">
@@ -710,6 +740,202 @@ export function SettingsPage() {
         )}
 
         {activeCategory() === "general" && (
+          isMobile ? (
+            <>
+              <AppleCard title={t("settingsSectionGeneral")}>
+                <View class="flex-col -mx-4 -my-4">
+                  <View class="px-4 py-3.5 min-h-[58px] flex-row items-center justify-between gap-3">
+                    <View class="flex-row items-center gap-3 flex-1 min-w-0">
+                      <MobileSettingIcon bg="#34C759" icon={<ZapIcon size={17} color="#FFFFFF" />} />
+                      <Text class="text-[16.5px] font-medium text-[#000000] dark:text-[#FFFFFF] truncate">
+                        {t("generalAutoConnect")}
+                      </Text>
+                    </View>
+                    <AppleSwitch
+                      checked={prefs().autoConnect}
+                      accessibilityLabel={t("generalAutoConnect")}
+                      onChange={(autoConnect) => void updatePreferences({ autoConnect })}
+                    />
+                  </View>
+
+                  <View class="px-4 py-3.5 min-h-[58px] border-t border-black/[0.06] dark:border-white/[0.07] flex-row items-center justify-between gap-3">
+                    <View class="flex-row items-center gap-3 flex-1 min-w-0">
+                      <MobileSettingIcon bg="#007AFF" icon={<RefreshCwIcon size={17} color="#FFFFFF" />} />
+                      <Text class="text-[16.5px] font-medium text-[#000000] dark:text-[#FFFFFF] truncate">
+                        {t("generalProxyRemoteUpdate")}
+                      </Text>
+                    </View>
+                    <AppleSwitch
+                      checked={prefs().useProxyForRemoteUpdates}
+                      accessibilityLabel={t("generalProxyRemoteUpdate")}
+                      onChange={(useProxyForRemoteUpdates) => void updatePreferences({ useProxyForRemoteUpdates })}
+                    />
+                  </View>
+
+                  <View class="px-4 py-3.5 min-h-[58px] border-t border-black/[0.06] dark:border-white/[0.07] flex-row items-center justify-between gap-3">
+                    <View class="flex-row items-center gap-3 flex-1 min-w-0">
+                      <MobileSettingIcon bg="#5856D6" icon={<EyeOffIcon size={17} color="#FFFFFF" />} />
+                      <Text class="text-[16.5px] font-medium text-[#000000] dark:text-[#FFFFFF] truncate">
+                        {t("privacyMode")}
+                      </Text>
+                    </View>
+                    <AppleSwitch
+                      checked={privacyMode()}
+                      accessibilityLabel={t("privacyMode")}
+                      onChange={(next) => void updatePreferences({ privacyMode: next })}
+                    />
+                  </View>
+
+                  <View class="px-4 py-3 min-h-[58px] border-t border-black/[0.06] dark:border-white/[0.07] flex-row items-center justify-between gap-3">
+                    <View class="flex-row items-center gap-3 shrink-0">
+                      <MobileSettingIcon bg="#FF9500" icon={<DownloadIcon size={17} color="#FFFFFF" />} />
+                      <Text class="text-[16.5px] font-medium text-[#000000] dark:text-[#FFFFFF]">
+                        {t("kernelMirror")}
+                      </Text>
+                    </View>
+                    <AppleSelect
+                      class="w-[164px] shrink-0"
+                      disabled={busy()}
+                      value={String(prefs().downloadMirror)}
+                      items={mirrorPresetItems()}
+                      accessibilityLabel={t("kernelMirror")}
+                      onChange={(val) =>
+                        void updatePreferences({ downloadMirror: Number(val) as DownloadMirrorMode })
+                      }
+                    />
+                  </View>
+
+                  <View
+                    role="button"
+                    accessible
+                    accessibilityLabel={t("generalSubscriptionUa")}
+                    onPress={() => {
+                      uaDraft.set(prefs().subscriptionUserAgent || brand.defaultSubscriptionUa);
+                      mobileEditSheet.set("ua");
+                    }}
+                    class="px-4 py-3.5 min-h-[58px] border-t border-black/[0.06] dark:border-white/[0.07] flex-row items-center justify-between gap-3 active:bg-black/[0.04] dark:active:bg-white/[0.06]"
+                  >
+                    <View class="flex-row items-center gap-3 shrink-0">
+                      <MobileSettingIcon bg="#32ADE6" icon={<GlobeIcon size={17} color="#FFFFFF" />} />
+                      <Text class="text-[16.5px] font-medium text-[#000000] dark:text-[#FFFFFF]">
+                        {t("navSettings") === "设置" ? "订阅 UA" : "User-Agent"}
+                      </Text>
+                    </View>
+                    <View class="flex-row items-center gap-1.5 flex-1 min-w-0 justify-end">
+                      <Text class="text-[14.5px] text-[#636366] dark:text-[#AEAEB2] truncate">
+                        {prefs().subscriptionUserAgent || brand.defaultSubscriptionUa}
+                      </Text>
+                      <ChevronRightIcon size={16} color={dark() ? "#8E8E93" : "#AEAEB2"} />
+                    </View>
+                  </View>
+                </View>
+              </AppleCard>
+
+              <Text class="px-3 -mt-2.5 text-[13px] leading-[19px] text-[#636366] dark:text-[#AEAEB2]">
+                {`${t("kernelMirrorDescMobile")} · ${t("privacyModeDescMobile")}`}
+              </Text>
+
+              <AppleCard title={t("cardOverride")}>
+                <View class="flex-col -mx-4 -my-4">
+                  <View
+                    role="button"
+                    accessible
+                    accessibilityLabel={t("mixedPort")}
+                    onPress={() => {
+                      mobilePortDraft.set(String(prefs().mixedPort));
+                      mobileEditSheet.set("port");
+                    }}
+                    class="px-4 py-3.5 min-h-[58px] flex-row items-center justify-between gap-3 active:bg-black/[0.04] dark:active:bg-white/[0.06]"
+                  >
+                    <View class="flex-row items-center gap-3 flex-1 min-w-0">
+                      <MobileSettingIcon bg="#007AFF" icon={<SlidersIcon size={17} color="#FFFFFF" />} />
+                      <Text class="text-[16.5px] font-medium text-[#000000] dark:text-[#FFFFFF] truncate">
+                        {t("mixedPort")}
+                      </Text>
+                    </View>
+                    <View class="flex-row items-center gap-1.5 shrink-0">
+                      <Text class="text-[15.5px] text-[#636366] dark:text-[#AEAEB2]" style={TABULAR_NUMS_STYLE}>
+                        {String(prefs().mixedPort)}
+                      </Text>
+                      <ChevronRightIcon size={16} color={dark() ? "#8E8E93" : "#AEAEB2"} />
+                    </View>
+                  </View>
+
+                  <View class="px-4 py-3 min-h-[58px] border-t border-black/[0.06] dark:border-white/[0.07] flex-row items-center justify-between gap-3">
+                    <View class="flex-row items-center gap-3 shrink-0">
+                      <MobileSettingIcon bg="#34C759" icon={<GlobeIcon size={17} color="#FFFFFF" />} />
+                      <Text class="text-[16.5px] font-medium text-[#000000] dark:text-[#FFFFFF]">
+                        {t("navSettings") === "设置" ? "访问范围" : "Access"}
+                      </Text>
+                    </View>
+                    <AppleSegmented<ProxyScope>
+                      size="sm"
+                      class="w-[176px] shrink-0"
+                      value={prefs().allowLan ? "lan" : "local"}
+                      options={[
+                        { value: "local", label: t("scopeLocal") },
+                        { value: "lan", label: t("scopeLan") },
+                      ]}
+                      onChange={(scope) => void updatePreferences({ allowLan: scope === "lan" }, { restartCore: true })}
+                    />
+                  </View>
+
+                  <View class="px-4 py-3 min-h-[58px] border-t border-black/[0.06] dark:border-white/[0.07] flex-row items-center justify-between gap-3">
+                    <View class="flex-row items-center gap-3 shrink-0">
+                      <MobileSettingIcon bg="#8E8E93" icon={<TerminalSquareIcon size={17} color="#FFFFFF" />} />
+                      <Text class="text-[16.5px] font-medium text-[#000000] dark:text-[#FFFFFF]">
+                        {t("logLevel")}
+                      </Text>
+                    </View>
+                    <AppleSelect
+                      class="w-[116px] shrink-0"
+                      value={prefs().coreLogLevel}
+                      items={[
+                        { value: "trace", title: "TRACE" },
+                        { value: "debug", title: "DEBUG" },
+                        { value: "info", title: "INFO" },
+                        { value: "warn", title: "WARN" },
+                        { value: "error", title: "ERROR" },
+                        { value: "fatal", title: "FATAL" },
+                        { value: "panic", title: "PANIC" },
+                      ]}
+                      accessibilityLabel={t("logLevel")}
+                      onChange={(val) => void updatePreferences({ coreLogLevel: val as LogLevel }, { restartCore: true })}
+                    />
+                  </View>
+                </View>
+              </AppleCard>
+
+              <AppleCard title={t("generalUrlTestTitle")}>
+                <View
+                  role="button"
+                  accessible
+                  accessibilityLabel={t("generalUrlTestTitle")}
+                  onPress={() => {
+                    urlTestUrlDraft.set(prefs().urlTestUrl || DEFAULT_URL_TEST_URL);
+                    urlTestTimeoutDraft.set(String(prefs().urlTestTimeoutMs || DEFAULT_URL_TEST_TIMEOUT_MS));
+                    mobileEditSheet.set("urltest");
+                  }}
+                  class="-mx-4 -my-4 px-4 py-3.5 min-h-[58px] flex-row items-center justify-between gap-3 active:bg-black/[0.04] dark:active:bg-white/[0.06]"
+                >
+                  <View class="flex-row items-center gap-3 shrink-0">
+                    <MobileSettingIcon bg="#FF9500" icon={<ZapIcon size={17} color="#FFFFFF" />} />
+                    <Text class="text-[16.5px] font-medium text-[#000000] dark:text-[#FFFFFF]">
+                      {t("generalUrlTestTitle")}
+                    </Text>
+                  </View>
+                  <View class="flex-row items-center gap-1.5 flex-1 min-w-0 justify-end">
+                    <Text class="text-[14.5px] text-[#636366] dark:text-[#AEAEB2] truncate" style={TABULAR_NUMS_STYLE}>
+                      {`${
+                        (URL_TEST_PRESETS.find((p) => p.value === (prefs().urlTestUrl || DEFAULT_URL_TEST_URL))?.label ?? "Custom").split(" ")[0]
+                      } · ${prefs().urlTestTimeoutMs || DEFAULT_URL_TEST_TIMEOUT_MS}ms`}
+                    </Text>
+                    <ChevronRightIcon size={16} color={dark() ? "#8E8E93" : "#AEAEB2"} />
+                  </View>
+                </View>
+              </AppleCard>
+            </>
+          ) : (
           <>
           <AppleCard title={t("settingsSectionGeneral")}>
             <View class="flex-col gap-3">
@@ -1067,13 +1293,14 @@ export function SettingsPage() {
             </AppleCard>
           )}
           </>
+          )
         )}
 
         {activeCategory() === "appearance" && (
           <AppleCard title={t("settingsSectionAppearance")}>
             <View class="flex-col gap-3">
-              <View class={isMobile ? "flex-col items-start gap-2" : "flex-row items-center justify-between gap-4"}>
-                <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
+              <View class={isMobile ? "flex-col items-start gap-2.5" : "flex-row items-center justify-between gap-4"}>
+                <Text class={`${isMobile ? "text-[16.5px]" : "text-[13px]"} font-medium text-[#1D1D1F] dark:text-[#F5F5F7]`}>
                   {t("appearanceTheme")}
                 </Text>
                 <AppleSegmented<ThemeMode>
@@ -1116,11 +1343,11 @@ export function SettingsPage() {
                 </View>
               )}
 
-              <View class={isMobile ? "flex-col items-start gap-2 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]" : "flex-row items-center justify-between gap-4 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]"}>
-                <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
+              <View class={isMobile ? "flex-col items-start gap-2.5 pt-3 border-t border-black/[0.06] dark:border-white/[0.07]" : "flex-row items-center justify-between gap-4 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]"}>
+                <Text class={`${isMobile ? "text-[16.5px]" : "text-[13px]"} font-medium text-[#1D1D1F] dark:text-[#F5F5F7]`}>
                   {t("appearanceAccent")}
                 </Text>
-                <View class="flex-row items-center gap-2.5">
+                <View class={`flex-row items-center ${isMobile ? "gap-3.5" : "gap-2.5"}`}>
                   {ACCENT_PRESETS.map((preset) => {
                     const selected = () => (prefs().accentColor ?? "blue") === preset.id;
                     const hex = () => (dark() ? preset.swatchDark : preset.swatchLight);
@@ -1130,15 +1357,15 @@ export function SettingsPage() {
                         accessible
                         accessibilityLabel={t(preset.labelKey)}
                         onPress={() => void updatePreferences({ accentColor: preset.id })}
-                        class={`w-[24px] h-[24px] rounded-full items-center justify-center transition-transform duration-150 active:scale-[0.9] ${
+                        class={`${isMobile ? "w-[32px] h-[32px]" : "w-[24px] h-[24px]"} rounded-full items-center justify-center transition-transform duration-150 active:scale-[0.9] ${
                           selected() ? "border-[1.5px] border-black/[0.28] dark:border-white/[0.55] p-[2px]" : ""
                         }`}
                       >
                         <View
-                          class="w-[18px] h-[18px] rounded-full items-center justify-center shadow-[0_1px_2px_rgba(0,0,0,0.2)]"
+                          class={`${isMobile ? "w-[24px] h-[24px]" : "w-[18px] h-[18px]"} rounded-full items-center justify-center shadow-[0_1px_2px_rgba(0,0,0,0.2)]`}
                           style={{ backgroundColor: hex() }}
                         >
-                          {selected() && <View class="w-[6px] h-[6px] rounded-full bg-white" />}
+                          {selected() && <View class={`${isMobile ? "w-[8px] h-[8px]" : "w-[6px] h-[6px]"} rounded-full bg-white`} />}
                         </View>
                       </View>
                     );
@@ -1146,8 +1373,8 @@ export function SettingsPage() {
                 </View>
               </View>
 
-              <View class={isMobile ? "flex-col items-start gap-2 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]" : "flex-row items-center justify-between gap-4 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]"}>
-                <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
+              <View class={isMobile ? "flex-col items-start gap-2.5 pt-3 border-t border-black/[0.06] dark:border-white/[0.07]" : "flex-row items-center justify-between gap-4 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]"}>
+                <Text class={`${isMobile ? "text-[16.5px]" : "text-[13px]"} font-medium text-[#1D1D1F] dark:text-[#F5F5F7]`}>
                   {t("appearanceLanguage")}
                 </Text>
                 <AppleSegmented<LanguageCode>
@@ -1219,14 +1446,14 @@ export function SettingsPage() {
                   )}
 
                   {isMobile ? (
-                    <View class="flex-col -mx-4 -my-1">
+                    <View class="flex-col -mx-4 -my-4">
                       <View
                         role="button"
                         accessible
                         onPress={() => void clearLogsDataAction()}
-                        class="px-4 py-3 active:bg-black/[0.04] dark:active:bg-white/[0.06]"
+                        class="px-4 py-3.5 min-h-[54px] justify-center active:bg-black/[0.04] dark:active:bg-white/[0.06]"
                       >
-                        <Text class="text-[15.5px] font-medium" style={{ color: useAccentPalette().icon }}>
+                        <Text class="text-[16.5px] font-medium" style={{ color: useAccentPalette().icon }}>
                           {t("dataClearLogs")}
                         </Text>
                       </View>
@@ -1234,9 +1461,9 @@ export function SettingsPage() {
                         role="button"
                         accessible
                         onPress={() => void clearKernelCacheAction()}
-                        class="px-4 py-3 border-t border-black/[0.06] dark:border-white/[0.07] active:bg-black/[0.04] dark:active:bg-white/[0.06]"
+                        class="px-4 py-3.5 min-h-[54px] justify-center border-t border-black/[0.06] dark:border-white/[0.07] active:bg-black/[0.04] dark:active:bg-white/[0.06]"
                       >
-                        <Text class="text-[15.5px] font-medium" style={{ color: useAccentPalette().icon }}>
+                        <Text class="text-[16.5px] font-medium" style={{ color: useAccentPalette().icon }}>
                           {t("dataClearCache")}
                         </Text>
                       </View>
@@ -1244,9 +1471,9 @@ export function SettingsPage() {
                         role="button"
                         accessible
                         onPress={() => void confirmResetAll()}
-                        class="px-4 py-3 border-t border-black/[0.06] dark:border-white/[0.07] active:bg-[#FF3B30]/10"
+                        class="px-4 py-3.5 min-h-[54px] justify-center border-t border-black/[0.06] dark:border-white/[0.07] active:bg-[#FF3B30]/10"
                       >
-                        <Text class="text-[15.5px] font-medium text-[#FF3B30] dark:text-[#FF453A]">
+                        <Text class="text-[16.5px] font-medium text-[#D70015] dark:text-[#FF453A]">
                           {t("dataReset")}
                         </Text>
                       </View>
@@ -1282,10 +1509,10 @@ export function SettingsPage() {
                   <View class="flex-col gap-3">
                     <View class={isMobile ? "flex-col items-stretch gap-2" : "flex-row items-center justify-between gap-3"}>
                       <View class="flex-1 flex-col gap-0.5 pr-2">
-                        <Text class={`${isMobile ? "text-[15px]" : "text-[13px]"} font-medium text-[#1D1D1F] dark:text-[#F5F5F7]`}>
+                        <Text class={`${isMobile ? "text-[16.5px]" : "text-[13px]"} font-medium text-[#1D1D1F] dark:text-[#F5F5F7]`}>
                           {t("kernelGeoipSource")}
                         </Text>
-                        <Text class={`${isMobile ? "text-[13px]" : "text-[11.5px]"} text-[#5C5C62] dark:text-[#98989D]`}>
+                        <Text class={`${isMobile ? "text-[14px]" : "text-[11.5px]"} text-[#636366] dark:text-[#AEAEB2]`}>
                           {t("kernelGeoipSourceDesc")}
                         </Text>
                       </View>
@@ -1305,10 +1532,10 @@ export function SettingsPage() {
                     </View>
                     <View class={isMobile ? "flex-col items-stretch gap-2 pt-3 border-t border-black/[0.05] dark:border-white/[0.06]" : "flex-row items-center justify-between gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]"}>
                       <View class="flex-1 flex-col gap-0.5 pr-2">
-                        <Text class={`${isMobile ? "text-[15px]" : "text-[13px]"} font-medium text-[#1D1D1F] dark:text-[#F5F5F7]`}>
+                        <Text class={`${isMobile ? "text-[16.5px]" : "text-[13px]"} font-medium text-[#1D1D1F] dark:text-[#F5F5F7]`}>
                           {t("kernelGeositeSource")}
                         </Text>
-                        <Text class={`${isMobile ? "text-[13px]" : "text-[11.5px]"} text-[#5C5C62] dark:text-[#98989D]`}>
+                        <Text class={`${isMobile ? "text-[14px]" : "text-[11.5px]"} text-[#636366] dark:text-[#AEAEB2]`}>
                           {t("kernelGeositeSourceDesc")}
                         </Text>
                       </View>
@@ -1431,21 +1658,21 @@ export function SettingsPage() {
                         <Image src={appIcon} class="w-[68px] h-[68px] object-cover" />
                       </View>
                     )}
-                    <Text class="text-[23px] font-bold tracking-[-0.02em] text-[#000000] dark:text-[#FFFFFF] mt-1">
+                    <Text class="text-[24px] font-bold tracking-[-0.02em] text-[#000000] dark:text-[#FFFFFF] mt-1">
                       {brand.appName}
                     </Text>
-                    <Text class="text-[13px] text-[#6E6E73] dark:text-[#8E8E93] text-center" style={TABULAR_NUMS_STYLE}>
+                    <Text class="text-[14.5px] text-[#636366] dark:text-[#AEAEB2] text-center" style={TABULAR_NUMS_STYLE}>
                       v{shellMeta.version} · {platformDisplayName()}
                       {shellMeta.build ? ` (${shellMeta.build})` : ""}
                     </Text>
                     {kernel().installed && (
-                      <View class="px-3 py-1 rounded-full bg-black/[0.06] dark:bg-[#2C2C2E]">
-                        <Text class="text-[12.5px] font-medium text-[#3A3A3C] dark:text-[#E5E5EA]" style={TABULAR_NUMS_STYLE}>
+                      <View class="px-3.5 py-1 rounded-full bg-black/[0.06] dark:bg-[#2C2C2E]">
+                        <Text class="text-[13.5px] font-medium text-[#3A3A3C] dark:text-[#E5E5EA]" style={TABULAR_NUMS_STYLE}>
                           {`${kernel().path.includes("concord") ? "Concord" : brand.kernelName} v${kernel().version} (${formatKernelSourceLabel(kernel().source)})`}
                         </Text>
                       </View>
                     )}
-                    <Text class="text-[13px] leading-[18px] text-[#8E8E93] text-center px-3 mt-0.5">
+                    <Text class="text-[14px] leading-[20px] text-[#636366] dark:text-[#AEAEB2] text-center px-3 mt-0.5">
                       {t("aboutSubtitle")}
                     </Text>
                     <View class="mt-2">
@@ -1514,7 +1741,7 @@ export function SettingsPage() {
               >
                 <View class="flex-col gap-3">
                   <View class="flex-row items-center justify-between gap-3">
-                    <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
+                    <Text class={`${isMobile ? "text-[16px]" : "text-[13px]"} font-medium text-[#1D1D1F] dark:text-[#F5F5F7]`}>
                       {t("updateSourceLabel")}
                     </Text>
                     <AppleSelect
@@ -1670,10 +1897,10 @@ export function SettingsPage() {
 
                   <View class="flex-row items-center justify-between gap-3 pt-2.5 border-t border-black/[0.05] dark:border-white/[0.06]">
                     <View class="flex-1 min-w-0">
-                      <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
+                      <Text class={`${isMobile ? "text-[16px]" : "text-[13px]"} font-medium text-[#1D1D1F] dark:text-[#F5F5F7]`}>
                         {t("updateAutoCheck")}
                       </Text>
-                      <Text class="text-[11.5px] text-[#5C5C62] dark:text-[#8E8E93]">
+                      <Text class={`${isMobile ? "text-[13.5px]" : "text-[11.5px]"} text-[#636366] dark:text-[#AEAEB2]`}>
                         {t("updateAutoCheckDesc")}
                       </Text>
                     </View>
@@ -1689,6 +1916,161 @@ export function SettingsPage() {
           );
         })()}
       </Scroll>
+
+      {isMobile && mobileEditSheet() !== null && (
+        <View class="absolute inset-0 items-center justify-center p-5">
+          <View
+            accessible
+            accessibilityLabel={t("cancel")}
+            onPress={() => mobileEditSheet.set(null)}
+            class="absolute inset-0 bg-black/[0.45]"
+          />
+          <View class="relative w-full max-w-[420px] rounded-[20px] bg-white dark:bg-[#1C1C1E] p-5 flex-col gap-4 shadow-[0_14px_40px_rgba(0,0,0,0.42)]">
+            {mobileEditSheet() === "ua" && (
+              <>
+                <View class="flex-col gap-1">
+                  <Text class="text-[18px] font-semibold text-[#000000] dark:text-[#FFFFFF]">
+                    {t("generalSubscriptionUa")}
+                  </Text>
+                  <Text class="text-[13.5px] text-[#636366] dark:text-[#AEAEB2]">
+                    {t("generalSubscriptionUaDesc")}
+                  </Text>
+                </View>
+                <Input
+                  value={uaDraft()}
+                  onChange={({ value }) => uaDraft.set(value)}
+                  onSubmit={() => {
+                    commitSubscriptionUa();
+                    mobileEditSheet.set(null);
+                  }}
+                  placeholder={brand.defaultSubscriptionUa}
+                  class="w-full h-[46px] px-3.5 rounded-[11px] bg-[#F2F2F7] dark:bg-[#2C2C2E] text-[16px] text-[#000000] dark:text-[#FFFFFF]"
+                />
+                <View class="flex-row items-center gap-2.5 pt-1">
+                  <AppleButton
+                    size="md"
+                    variant="secondary"
+                    class="flex-1"
+                    label={t("cancel")}
+                    onPress={() => mobileEditSheet.set(null)}
+                  />
+                  <AppleButton
+                    size="md"
+                    variant="primary"
+                    class="flex-1"
+                    label={t("confirm")}
+                    onPress={() => {
+                      commitSubscriptionUa();
+                      mobileEditSheet.set(null);
+                    }}
+                  />
+                </View>
+              </>
+            )}
+
+            {mobileEditSheet() === "port" && (
+              <>
+                <Text class="text-[18px] font-semibold text-[#000000] dark:text-[#FFFFFF]">
+                  {t("mixedPort")}
+                </Text>
+                <Input
+                  value={mobilePortDraft()}
+                  onChange={({ value }) => mobilePortDraft.set(value)}
+                  onSubmit={() => {
+                    commitMobilePort();
+                    mobileEditSheet.set(null);
+                  }}
+                  placeholder="7890"
+                  class="w-full h-[46px] px-3.5 rounded-[11px] bg-[#F2F2F7] dark:bg-[#2C2C2E] text-[17px] text-[#000000] dark:text-[#FFFFFF]"
+                  style={TABULAR_NUMS_STYLE}
+                />
+                <View class="flex-row items-center gap-2.5 pt-1">
+                  <AppleButton
+                    size="md"
+                    variant="secondary"
+                    class="flex-1"
+                    label={t("cancel")}
+                    onPress={() => mobileEditSheet.set(null)}
+                  />
+                  <AppleButton
+                    size="md"
+                    variant="primary"
+                    class="flex-1"
+                    label={t("confirm")}
+                    onPress={() => {
+                      commitMobilePort();
+                      mobileEditSheet.set(null);
+                    }}
+                  />
+                </View>
+              </>
+            )}
+
+            {mobileEditSheet() === "urltest" && (
+              <>
+                <Text class="text-[18px] font-semibold text-[#000000] dark:text-[#FFFFFF]">
+                  {t("generalUrlTestTitle")}
+                </Text>
+                <View class="flex-col gap-2">
+                  <Text class="text-[14px] font-medium text-[#636366] dark:text-[#AEAEB2]">
+                    {t("generalUrlTestUrl")}
+                  </Text>
+                  <AppleSelect
+                    class="w-full"
+                    value={
+                      URL_TEST_PRESETS.some((p) => p.value === urlTestUrlDraft().trim())
+                        ? urlTestUrlDraft().trim()
+                        : URL_TEST_PRESETS[0].value
+                    }
+                    items={URL_TEST_PRESETS.map((p) => ({ value: p.value, title: p.label }))}
+                    accessibilityLabel={t("generalUrlTestUrl")}
+                    onChange={(val) => {
+                      urlTestUrlDraft.set(val);
+                    }}
+                  />
+                  <Input
+                    value={urlTestUrlDraft()}
+                    onChange={({ value }) => urlTestUrlDraft.set(value)}
+                    placeholder={DEFAULT_URL_TEST_URL}
+                    class="w-full h-[46px] px-3.5 rounded-[11px] bg-[#F2F2F7] dark:bg-[#2C2C2E] text-[15.5px] text-[#000000] dark:text-[#FFFFFF]"
+                  />
+                </View>
+                <View class="flex-col gap-2">
+                  <Text class="text-[14px] font-medium text-[#636366] dark:text-[#AEAEB2]">
+                    {t("generalUrlTestTimeout")}
+                  </Text>
+                  <Input
+                    value={urlTestTimeoutDraft()}
+                    onChange={({ value }) => urlTestTimeoutDraft.set(value)}
+                    placeholder="5000"
+                    class="w-full h-[46px] px-3.5 rounded-[11px] bg-[#F2F2F7] dark:bg-[#2C2C2E] text-[16px] text-[#000000] dark:text-[#FFFFFF]"
+                    style={TABULAR_NUMS_STYLE}
+                  />
+                </View>
+                <View class="flex-row items-center gap-2.5 pt-1">
+                  <AppleButton
+                    size="md"
+                    variant="secondary"
+                    class="flex-1"
+                    label={t("cancel")}
+                    onPress={() => mobileEditSheet.set(null)}
+                  />
+                  <AppleButton
+                    size="md"
+                    variant="primary"
+                    class="flex-1"
+                    label={t("confirm")}
+                    onPress={() => {
+                      commitUrlTestSettings();
+                      mobileEditSheet.set(null);
+                    }}
+                  />
+                </View>
+              </>
+            )}
+          </View>
+        </View>
+      )}
     </View>
   );
 }

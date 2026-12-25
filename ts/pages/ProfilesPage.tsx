@@ -1072,7 +1072,7 @@ export function ProfilesPage() {
     <View class="relative flex-1 flex-col min-h-0 min-w-0">
       <Scroll class="flex-1 min-h-0" contentClass={isMobile ? "px-4 pt-3 flex-col gap-3 pb-6" : "p-3.5 flex-col gap-3 pb-6"}>
         <View class="flex-row items-center justify-between">
-          <Text class={`${isMobile ? "text-[14px]" : "text-[13px]"} font-medium text-[#515156] dark:text-[#98989D]`}>
+          <Text class={`${isMobile ? "text-[15px]" : "text-[13px]"} font-medium text-[#636366] dark:text-[#AEAEB2]`}>
             {preferences().language === "en" ? `${profiles().length} Profiles` : `${profiles().length} 个配置`}
           </Text>
           <AppleButton
@@ -1088,10 +1088,10 @@ export function ProfilesPage() {
           <AppleCard>
             <View class="py-10 items-center justify-center gap-2">
               <FileCodeIcon size={24} color={dark() ? "#98989D" : "#86868B"} />
-              <Text class={`${isMobile ? "text-[16px]" : "text-[14px]"} font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] mt-1`}>
+              <Text class={`${isMobile ? "text-[17px]" : "text-[14px]"} font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] mt-1`}>
                 {t("profilesEmptyTitle")}
               </Text>
-              <Text class={`${isMobile ? "text-[14px]" : "text-[12.5px]"} text-[#86868B] dark:text-[#98989D] text-center max-w-[360px]`}>
+              <Text class={`${isMobile ? "text-[14.5px]" : "text-[12.5px]"} text-[#636366] dark:text-[#AEAEB2] text-center max-w-[360px]`}>
                 {t("profilesEmptyDesc")}
               </Text>
             </View>
@@ -1144,23 +1144,23 @@ export function ProfilesPage() {
 
                   <View class="flex-1 min-w-0 gap-0.5">
                     <View class="flex-row items-center gap-2 min-w-0">
-                      <Text class={`${isMobile ? "text-[15.5px]" : "text-[13.5px]"} font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate`}>
+                      <Text class={`${isMobile ? "text-[16.5px]" : "text-[13.5px]"} font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate`}>
                         {item.name}
                       </Text>
                       <View class="px-2 py-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.08] shrink-0">
-                        <Text class={`${isMobile ? "text-[12px]" : "text-[10.5px]"} font-medium text-[#515156] dark:text-[#AEAEB2]`}>
+                        <Text class={`${isMobile ? "text-[13px]" : "text-[10.5px]"} font-medium text-[#515156] dark:text-[#AEAEB2]`}>
                           {item.type === "remote" ? t("profilesRemote") : t("profilesLocal")}
                         </Text>
                       </View>
                       {active() && (
                         <View class="px-2 py-0.5 rounded-full bg-[#1A7F37]/12 dark:bg-[#30D158]/20 shrink-0">
-                          <Text class={`${isMobile ? "text-[12px]" : "text-[10.5px]"} font-semibold text-[#146C2E] dark:text-[#30D158]`}>
+                          <Text class={`${isMobile ? "text-[13px]" : "text-[10.5px]"} font-semibold text-[#146C2E] dark:text-[#30D158]`}>
                             {t("profilesInUse")}
                           </Text>
                         </View>
                       )}
                     </View>
-                    <Text class={`${isMobile ? "text-[12.5px]" : "text-[11.5px]"} text-[#636366] dark:text-[#8E8E93] truncate`} style={TABULAR_NUMS_STYLE}>
+                    <Text class={`${isMobile ? "text-[13.5px]" : "text-[11.5px]"} text-[#636366] dark:text-[#AEAEB2] truncate`} style={TABULAR_NUMS_STYLE}>
                       {t("profilesUpdatedAt")} {formatDateTime(item.updatedAt)}
                     </Text>
                     {(() => {
@@ -1238,30 +1238,30 @@ export function ProfilesPage() {
                         </View>
                       }
                     >
-                      <MenuItem class="px-3 py-2.5 rounded-[9px]" onSelect={() => openEdit(item)}>
-                        <Text class="text-[15px] text-[#1D1D1F] dark:text-[#F5F5F7]">{t("profilesEdit")}</Text>
+                      <MenuItem class="px-3.5 py-3 rounded-[9px]" onSelect={() => openEdit(item)}>
+                        <Text class="text-[16px] text-[#1D1D1F] dark:text-[#F5F5F7]">{t("profilesEdit")}</Text>
                       </MenuItem>
                       {item.type === "remote" && (
-                        <MenuItem class="px-3 py-2.5 rounded-[9px]" onSelect={() => runSyncProfile(item.id)}>
-                          <Text class="text-[15px] text-[#1D1D1F] dark:text-[#F5F5F7]">{t("profilesUpdateNow")}</Text>
+                        <MenuItem class="px-3.5 py-3 rounded-[9px]" onSelect={() => runSyncProfile(item.id)}>
+                          <Text class="text-[16px] text-[#1D1D1F] dark:text-[#F5F5F7]">{t("profilesUpdateNow")}</Text>
                         </MenuItem>
                       )}
                       {item.type === "remote" && subscriptionMetaMap()[item.id]?.webPageUrl && (
                         <MenuItem
-                          class="px-3 py-2.5 rounded-[9px]"
+                          class="px-3.5 py-3 rounded-[9px]"
                           onSelect={() => {
                             const site = subscriptionMetaMap()[item.id]?.webPageUrl;
                             if (site) void openUrl(site);
                           }}
                         >
-                          <Text class="text-[15px] text-[#1D1D1F] dark:text-[#F5F5F7]">{t("subInfoOpenSite")}</Text>
+                          <Text class="text-[16px] text-[#1D1D1F] dark:text-[#F5F5F7]">{t("subInfoOpenSite")}</Text>
                         </MenuItem>
                       )}
                       {canDelete() && (
                         <>
                           <MenuSeparator class="my-1 h-[1px] bg-black/[0.08] dark:bg-white/[0.10]" />
-                          <MenuItem class="px-3 py-2.5 rounded-[9px]" onSelect={() => void confirmDelete(item)}>
-                            <Text class="text-[15px] text-[#D70015] dark:text-[#FF453A]">{t("profilesDelete")}</Text>
+                          <MenuItem class="px-3.5 py-3 rounded-[9px]" onSelect={() => void confirmDelete(item)}>
+                            <Text class="text-[16px] text-[#D70015] dark:text-[#FF453A]">{t("profilesDelete")}</Text>
                           </MenuItem>
                         </>
                       )}

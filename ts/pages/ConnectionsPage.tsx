@@ -210,7 +210,8 @@ export function ConnectionsPage() {
             value={query()}
             onChange={({ value }) => query.set(value)}
             placeholder={t("connSearchPlaceholder")}
-            class={`flex-1 ${isMobile ? "text-[15px]" : "text-[13px]"} text-[#1D1D1F] dark:text-[#F5F5F7]`}
+            style={isMobile ? { placeholderColor: dark() ? "#AEAEB2" : "#5A5A60" } : undefined}
+            class={`flex-1 ${isMobile ? "text-[16px]" : "text-[13px]"} text-[#1D1D1F] dark:text-[#F5F5F7]`}
           />
         </View>
 
@@ -226,8 +227,8 @@ export function ConnectionsPage() {
             ]}
             onChange={filter.set}
           />
-          <View class="px-2.5 h-[30px] rounded-full bg-black/[0.05] dark:bg-white/[0.08] items-center justify-center">
-            <Text class="text-[12px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]" style={TABULAR_NUMS_STYLE}>
+          <View class={`${isMobile ? "px-3 h-[40px]" : "px-2.5 h-[30px]"} rounded-full bg-black/[0.05] dark:bg-white/[0.08] items-center justify-center`}>
+            <Text class={`${isMobile ? "text-[14px]" : "text-[12px]"} font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]`} style={TABULAR_NUMS_STYLE}>
               {filtered().length}
             </Text>
           </View>
@@ -289,11 +290,11 @@ export function ConnectionsPage() {
                   <View class="flex-row items-center justify-between gap-2">
                     <View class="flex-row items-center gap-2 flex-1 min-w-0">
                       <View class="px-1.5 py-0.5 rounded-[5px] bg-black/[0.06] dark:bg-white/[0.10] shrink-0">
-                        <Text class={`${isMobile ? "text-[11.5px]" : "text-[10.5px]"} font-bold uppercase text-[#3A3A3C] dark:text-[#D1D1D6]`}>
+                        <Text class={`${isMobile ? "text-[12px]" : "text-[10.5px]"} font-bold uppercase text-[#3A3A3C] dark:text-[#D1D1D6]`}>
                           {item().metadata.network || "TCP"}
                         </Text>
                       </View>
-                      <Text class={`${isMobile ? "text-[15px]" : "text-[13px]"} font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] flex-1 truncate`}>
+                      <Text class={`${isMobile ? "text-[16px]" : "text-[13px]"} font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] flex-1 truncate`}>
                         {hostTitle()}
                       </Text>
                     </View>
@@ -307,8 +308,8 @@ export function ConnectionsPage() {
                         }`}
                       >
                         <Text
-                          class={`text-[10.5px] font-semibold ${
-                            item().active ? "text-[#248A3D] dark:text-[#30D158]" : "text-[#5C5C62] dark:text-[#8E8E93]"
+                          class={`${isMobile ? "text-[12px]" : "text-[10.5px]"} font-semibold ${
+                            item().active ? "text-[#146C2E] dark:text-[#30D158]" : "text-[#636366] dark:text-[#AEAEB2]"
                           }`}
                         >
                           {item().active ? t("connFilterActive") : t("connFilterClosed")}
@@ -318,12 +319,12 @@ export function ConnectionsPage() {
                   </View>
 
                   <View class="flex-row items-center justify-between gap-2 mt-1.5">
-                    <Text class={`${isMobile ? "text-[13px]" : "text-[11.5px]"} text-[#515156] dark:text-[#98989D] flex-1 truncate`}>
+                    <Text class={`${isMobile ? "text-[13.5px]" : "text-[11.5px]"} text-[#636366] dark:text-[#AEAEB2] flex-1 truncate`}>
                       {procName() ? `${procName()} · ` : ""}
                       {item().metadata.type} · {item().rule || "final"} →{" "}
                       {maskChain(item().chains, privacyMode(), groupNameSet()).join(" / ") || "direct"}
                     </Text>
-                    <Text class={`${isMobile ? "text-[13px]" : "text-[11.5px]"} font-medium text-[#515156] dark:text-[#AEAEB2] shrink-0`} style={TABULAR_NUMS_STYLE}>
+                    <Text class={`${isMobile ? "text-[13.5px]" : "text-[11.5px]"} font-medium text-[#515156] dark:text-[#AEAEB2] shrink-0`} style={TABULAR_NUMS_STYLE}>
                       ↑ {formatBytes(item().upload)} · ↓ {formatBytes(item().download)}
                     </Text>
                   </View>

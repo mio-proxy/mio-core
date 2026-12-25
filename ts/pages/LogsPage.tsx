@@ -128,39 +128,39 @@ export function LogsPage() {
       {isMobile ? (
         <View class="flex-col gap-2.5 shrink-0">
           <View class="flex-row items-center gap-2">
-            <View class={`flex-1 min-w-0 h-[40px] px-3 rounded-[11px] ${inputSurfaceClass()} flex-row items-center gap-2`}>
-              <SearchIcon size={16} color={dark() ? "#98989D" : "#5A5A60"} />
+            <View class={`flex-1 min-w-0 h-[44px] px-3.5 rounded-[12px] ${inputSurfaceClass()} flex-row items-center gap-2`}>
+              <SearchIcon size={18} color={dark() ? "#AEAEB2" : "#5A5A60"} />
               <Input
                 value={query()}
                 onChange={({ value }) => query.set(value)}
                 placeholder={t("logsSearchPlaceholder")}
-                style={{ placeholderColor: dark() ? "#98989D" : "#5A5A60" }}
-                class="flex-1 text-[15px] text-[#000000] dark:text-[#FFFFFF]"
+                style={{ placeholderColor: dark() ? "#AEAEB2" : "#5A5A60" }}
+                class="flex-1 text-[16px] text-[#000000] dark:text-[#FFFFFF]"
               />
             </View>
             <Menu
               placement="bottom"
               align="end"
-              popupClass="min-w-[176px] p-1.5 rounded-[14px] bg-white/98 dark:bg-[#2C2C2E]/98 shadow-[0_10px_30px_rgba(0,0,0,0.22)]"
+              popupClass="min-w-[188px] p-1.5 rounded-[14px] bg-white/98 dark:bg-[#2C2C2E]/98 shadow-[0_10px_30px_rgba(0,0,0,0.22)]"
               trigger={
                 <View
                   role="button"
                   accessible
                   accessibilityLabel="More"
-                  class="w-[40px] h-[40px] rounded-[11px] bg-[#E5E5EA]/75 dark:bg-[#1C1C1E] items-center justify-center active:opacity-75 shrink-0"
+                  class="w-[44px] h-[44px] rounded-[12px] bg-[#E5E5EA]/75 dark:bg-[#1C1C1E] items-center justify-center active:opacity-75 shrink-0"
                 >
-                  <MoreHorizontalIcon size={19} color={dark() ? "#F5F5F7" : "#1D1D1F"} />
+                  <MoreHorizontalIcon size={20} color={dark() ? "#F5F5F7" : "#1D1D1F"} />
                 </View>
               }
             >
-              <MenuItem class="px-3 py-2.5 rounded-[9px]" onSelect={() => setAutoScroll(paused())}>
+              <MenuItem class="px-3.5 py-3 rounded-[9px]" onSelect={() => setAutoScroll(paused())}>
                 <View class="flex-row items-center justify-between gap-3 w-full">
-                  <Text class="text-[15px] text-[#1D1D1F] dark:text-[#F5F5F7]">{t("logsAutoScroll")}</Text>
-                  {!paused() && <CheckIcon size={15} color={useAccentPalette().icon} />}
+                  <Text class="text-[16px] text-[#1D1D1F] dark:text-[#F5F5F7]">{t("logsAutoScroll")}</Text>
+                  {!paused() && <CheckIcon size={16} color={useAccentPalette().icon} />}
                 </View>
               </MenuItem>
               <MenuItem
-                class="px-3 py-2.5 rounded-[9px]"
+                class="px-3.5 py-3 rounded-[9px]"
                 onSelect={() => {
                   const dump = filteredLogs()
                     .map((l) => formatLogLine(l, privacyMode()))
@@ -168,18 +168,18 @@ export function LogsPage() {
                   void copyToClipboard(dump);
                 }}
               >
-                <Text class="text-[15px] text-[#1D1D1F] dark:text-[#F5F5F7]">{t("logsCopyAll")}</Text>
+                <Text class="text-[16px] text-[#1D1D1F] dark:text-[#F5F5F7]">{t("logsCopyAll")}</Text>
               </MenuItem>
               <MenuSeparator class="my-1 h-[1px] bg-black/[0.08] dark:bg-white/[0.10]" />
               <MenuItem
-                class="px-3 py-2.5 rounded-[9px]"
+                class="px-3.5 py-3 rounded-[9px]"
                 onSelect={() => {
                   selectedIds.set(new Set());
                   anchorId.set(null);
                   clearLogsAction();
                 }}
               >
-                <Text class="text-[15px] text-[#FF3B30] dark:text-[#FF453A]">{t("logsClear")}</Text>
+                <Text class="text-[16px] text-[#D70015] dark:text-[#FF453A]">{t("logsClear")}</Text>
               </MenuItem>
             </Menu>
           </View>
@@ -197,14 +197,14 @@ export function LogsPage() {
               onChange={sourceFilter.set}
             />
             <AppleSelect
-              class="w-[88px] shrink-0"
+              class="w-[96px] shrink-0"
               value={levelFilter()}
               items={getLevelItems()}
               accessibilityLabel={t("logsAllLevels")}
               onChange={levelFilter.set}
             />
-            <View class="px-2.5 h-[32px] rounded-full bg-black/[0.06] dark:bg-[#1C1C1E] items-center justify-center shrink-0">
-              <Text class="text-[12.5px] font-semibold text-[#6E6E73] dark:text-[#AEAEB2]" style={TABULAR_NUMS_STYLE}>
+            <View class="px-3 h-[42px] rounded-full bg-black/[0.06] dark:bg-[#1C1C1E] items-center justify-center shrink-0">
+              <Text class="text-[14px] font-semibold text-[#636366] dark:text-[#AEAEB2]" style={TABULAR_NUMS_STYLE}>
                 {filteredLogs().length}
               </Text>
             </View>
@@ -355,20 +355,20 @@ export function LogsPage() {
                 >
                   <View class="flex-row items-center gap-2">
                     <Text
-                      class="text-[12px] font-mono text-[#8E8E93] shrink-0"
+                      class="text-[13px] font-mono text-[#636366] dark:text-[#AEAEB2] shrink-0"
                       style={TABULAR_NUMS_STYLE}
                     >
                       {entry().timestamp}
                     </Text>
                     <View
-                      class={`px-1.5 py-0.5 rounded-[5px] shrink-0 ${
+                      class={`px-2 py-0.5 rounded-[5px] shrink-0 ${
                         entry().source === "core"
                           ? "bg-[#007AFF]/12 dark:bg-[#0A84FF]/20"
                           : "bg-black/[0.06] dark:bg-white/[0.12]"
                       }`}
                     >
                       <Text
-                        class={`text-[10.5px] font-semibold ${
+                        class={`text-[12px] font-semibold ${
                           entry().source === "core"
                             ? "text-[#0066CC] dark:text-[#64D2FF]"
                             : "text-[#515156] dark:text-[#D1D1D6]"
@@ -377,11 +377,11 @@ export function LogsPage() {
                         {entry().source === "app" ? t("logsSourceApp") : t("logsSourceCore")}
                       </Text>
                     </View>
-                    <View class={`px-1.5 py-0.5 rounded-[5px] shrink-0 ${levelPillClass(entry().level)}`}>
-                      <Text class="text-[10.5px] font-bold uppercase">{entry().level}</Text>
+                    <View class={`px-2 py-0.5 rounded-[5px] shrink-0 ${levelPillClass(entry().level)}`}>
+                      <Text class="text-[12px] font-bold uppercase">{entry().level}</Text>
                     </View>
                   </View>
-                  <Text class="text-[13px] font-mono leading-[19px] text-[#000000] dark:text-[#F5F5F7]">
+                  <Text class="text-[14px] font-mono leading-[21px] text-[#000000] dark:text-[#F5F5F7]">
                     {maskLogMessage(entry().message, privacyMode())}
                   </Text>
                 </View>

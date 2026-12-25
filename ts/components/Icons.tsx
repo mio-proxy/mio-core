@@ -503,6 +503,16 @@ export function PauseIcon(props: IconProps) {
   );
 }
 
+// stop.fill
+export function StopSquareIcon(props: IconProps) {
+  return (
+    <VectorIcon
+      {...props}
+      shapes={[{ kind: "rect", x: 5.5, y: 5.5, w: 13, h: 13, rx: 2.6, fill: true }]}
+    />
+  );
+}
+
 // globe
 export function GlobeIcon(props: IconProps) {
   return (

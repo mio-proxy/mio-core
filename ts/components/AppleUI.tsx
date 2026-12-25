@@ -99,17 +99,17 @@ export function AppleCard(props: {
     return (
       <View class={`flex-col min-w-0 ${props.class ?? ""}`} style={props.style}>
         {(props.title || props.right) && (
-          <View class="flex-row items-center justify-between gap-2 px-3 pb-1.5">
+          <View class="flex-row items-center justify-between gap-2 px-3 pb-2">
             <View class="flex-row items-center gap-1.5 min-w-0 flex-1">
               {props.icon}
               <View class="min-w-0 flex-1">
                 {props.title && (
-                  <Text class="text-[13px] font-medium text-[#6E6E73] dark:text-[#8E8E93] truncate">
+                  <Text class="text-[14px] font-medium text-[#636366] dark:text-[#AEAEB2] truncate">
                     {props.title}
                   </Text>
                 )}
                 {Boolean(props.subtitle) && (
-                  <Text class="text-[12px] text-[#8E8E93] truncate">
+                  <Text class="text-[13px] text-[#636366] dark:text-[#AEAEB2] truncate">
                     {props.subtitle}
                   </Text>
                 )}
@@ -118,7 +118,7 @@ export function AppleCard(props: {
             {props.right && <View class="shrink-0 flex-row items-center gap-1.5">{props.right}</View>}
           </View>
         )}
-        <View class={`rounded-[16px] bg-white dark:bg-[#1C1C1E] px-4 py-3.5 min-w-0 ${props.bodyClass ?? ""}`}>
+        <View class={`rounded-[16px] bg-white dark:bg-[#1C1C1E] px-4 py-4 min-w-0 ${props.bodyClass ?? ""}`}>
           {props.children}
         </View>
       </View>
@@ -187,8 +187,8 @@ export function AppleButton(props: {
   const sizeCls = () =>
     isMobile
       ? size() === "sm"
-        ? "h-[36px] px-3.5"
-        : "h-[44px] px-4"
+        ? "h-[40px] px-4"
+        : "h-[46px] px-5"
       : size() === "sm"
         ? "h-[28px] px-2.5"
         : "h-[33px] px-3.5";
@@ -247,8 +247,8 @@ export function AppleButton(props: {
           class={`${
             isMobile
               ? size() === "sm"
-                ? "text-[14px]"
-                : "text-[15px]"
+                ? "text-[15px]"
+                : "text-[16px]"
               : size() === "sm"
                 ? "text-[12px]"
                 : "text-[13px]"
@@ -447,8 +447,8 @@ export function AppleSegmented<T extends string | number>(props: {
   const heightCls = () =>
     isMobile
       ? props.size === "sm"
-        ? "h-[40px]"
-        : "h-[44px]"
+        ? "h-[42px]"
+        : "h-[46px]"
       : props.size === "sm"
         ? "h-[30px]"
         : "h-[34px]";
@@ -514,15 +514,17 @@ export function AppleSegmented<T extends string | number>(props: {
                 class={`${
                   isMobile
                     ? props.size === "sm"
-                      ? "text-[14px]"
-                      : "text-[15px]"
+                      ? "text-[15px]"
+                      : "text-[16px]"
                     : props.size === "sm"
                       ? "text-[12px]"
                       : "text-[13px]"
                 } truncate ${
                   active()
                     ? "font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]"
-                    : "font-medium text-[#515156] dark:text-[#98989D] hover:text-[#1D1D1F] dark:hover:text-[#F5F5F7]"
+                    : isMobile
+                      ? "font-medium text-[#515156] dark:text-[#AEAEB2]"
+                      : "font-medium text-[#515156] dark:text-[#98989D] hover:text-[#1D1D1F] dark:hover:text-[#F5F5F7]"
                 }`}
               >
                 {opt.label}
@@ -565,12 +567,12 @@ export function AppleSelect(props: {
       }}
       popupClass={`rounded-[11px] bg-white/95 dark:bg-[#2C2C2E]/95 border border-black/[0.09] dark:border-white/[0.12] shadow-[0_10px_28px_rgba(0,0,0,0.16)] p-1 min-w-[130px] ${POPUP_TRANSITION_CLASS}`}
       {...POPUP_MOTION_PROPS}
-      itemClass={`${isMobile ? "rounded-[8px] px-3.5 py-2.5 text-[15px]" : "rounded-[7px] px-2.5 py-1.5 text-[12.5px]"} text-[#1D1D1F] dark:text-[#F5F5F7] focus:bg-black/[0.08] dark:focus:bg-white/[0.14] selected:font-semibold flex-row items-center justify-between`}
+      itemClass={`${isMobile ? "rounded-[8px] px-3.5 py-3 text-[16px]" : "rounded-[7px] px-2.5 py-1.5 text-[12.5px]"} text-[#1D1D1F] dark:text-[#F5F5F7] focus:bg-black/[0.08] dark:focus:bg-white/[0.14] selected:font-semibold flex-row items-center justify-between`}
       trigger={
         <View
           class={`${
             isMobile
-              ? "h-[40px] px-3 rounded-[10px] bg-[#F2F2F7] dark:bg-[#2C2C2E]"
+              ? "h-[42px] px-3.5 rounded-[10px] bg-[#F2F2F7] dark:bg-[#2C2C2E]"
               : `h-[30px] px-2.5 rounded-[8px] ${
                   isFrostedGlass()
                     ? "bg-white/58 hover:bg-white/76 border border-black/[0.09] shadow-[0_1px_1.5px_rgba(0,0,0,0.05)] dark:bg-white/[0.10] dark:hover:bg-white/[0.15] dark:border-white/[0.13]"
@@ -578,17 +580,17 @@ export function AppleSelect(props: {
                 }`
           } flex-row items-center justify-between gap-2 ${props.disabled ? "opacity-55" : ""} ${props.class ?? ""}`}
         >
-          <Text class={`flex-1 min-w-0 ${isMobile ? "text-[15px]" : "text-[12.5px]"} font-medium text-[#1D1D1F] dark:text-[#F5F5F7] truncate`}>
+          <Text class={`flex-1 min-w-0 ${isMobile ? "text-[16px]" : "text-[12.5px]"} font-medium text-[#1D1D1F] dark:text-[#F5F5F7] truncate`}>
             {selectedTitle()}
           </Text>
           <View class="shrink-0">
-            <ChevronDownIcon size={isMobile ? 16 : 13} color={isDark() ? "#98989D" : "#515156"} />
+            <ChevronDownIcon size={isMobile ? 16 : 13} color={isDark() ? "#AEAEB2" : "#515156"} />
           </View>
         </View>
       }
       renderItem={(item) => (
         <View class="flex-row items-center justify-between gap-3 w-full">
-          <Text class={`flex-1 min-w-0 ${isMobile ? "text-[15px]" : "text-[12.5px]"}`}>{item.title}</Text>
+          <Text class={`flex-1 min-w-0 ${isMobile ? "text-[16px]" : "text-[12.5px]"}`}>{item.title}</Text>
           {item.value === props.value && (
             <View class="shrink-0">
               <CheckIcon size={isMobile ? 16 : 13} color={useAccentPalette().icon} />

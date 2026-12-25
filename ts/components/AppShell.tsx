@@ -227,13 +227,13 @@ function AppShellContent() {
               >
                 <ChevronLeftIcon size={24} color={useAccentPalette().icon} />
                 <Text
-                  class="text-[16px] font-medium"
+                  class="text-[17px] font-medium"
                   style={{ color: useAccentPalette().icon }}
                 >
                   {t("navDashboard")}
                 </Text>
               </View>
-              <Text class="text-[17px] font-semibold text-[#000000] dark:text-[#FFFFFF] truncate">
+              <Text class="text-[18px] font-semibold text-[#000000] dark:text-[#FFFFFF] truncate">
                 {pageTitle()}
               </Text>
               <View class="w-[78px] shrink-0" />
@@ -245,7 +245,7 @@ function AppShellContent() {
             style={{ paddingTop: Math.max(safeArea().top, 10) }}
           >
             <View class="px-4 pt-5 pb-1.5 flex-row items-end justify-between gap-3">
-              <Text class="text-[30px] font-bold tracking-[-0.03em] text-[#000000] dark:text-[#FFFFFF] truncate">
+              <Text class="text-[28px] font-bold tracking-[-0.025em] text-[#000000] dark:text-[#FFFFFF] truncate">
                 {pageTitle()}
               </Text>
               {tab() !== "dashboard" && isRunning() && (
@@ -254,11 +254,11 @@ function AppShellContent() {
                   accessible
                   accessibilityLabel={t("statusRunning")}
                   onPress={() => activeTab.set("dashboard")}
-                  class="mb-1 px-2.5 h-[26px] rounded-full bg-[#1A7F37]/12 dark:bg-[#30D158]/18 flex-row items-center gap-1.5 active:opacity-75 shrink-0"
+                  class="mb-0.5 px-3 h-[30px] rounded-full bg-[#1A7F37]/12 dark:bg-[#30D158]/18 flex-row items-center gap-1.5 active:opacity-75 shrink-0"
                 >
-                  <View class="w-1.5 h-1.5 rounded-full bg-[#1A7F37] dark:bg-[#30D158]" />
+                  <View class="w-2 h-2 rounded-full bg-[#1A7F37] dark:bg-[#30D158]" />
                   <Text
-                    class="text-[12px] font-semibold text-[#146C2E] dark:text-[#30D158]"
+                    class="text-[13.5px] font-semibold text-[#146C2E] dark:text-[#30D158]"
                     style={TABULAR_NUMS_STYLE}
                   >
                     {formatUptime(uptimeSeconds())}
@@ -278,13 +278,13 @@ function AppShellContent() {
           <View
             testID="mobile-bottom-nav"
             class="shrink-0 bg-[#F9F9FB]/96 dark:bg-[#161618]/96 border-t border-black/[0.08] dark:border-white/[0.10]"
-            style={{ paddingBottom: Math.max(safeArea().bottom, 26) }}
+            style={{ paddingBottom: Math.max(safeArea().bottom, 24) }}
           >
-            <View class="flex-row items-center px-2 pt-2.5 pb-0.5">
+            <View class="flex-row items-center px-2 pt-2.5 pb-1">
               {MOBILE_NAV_ITEMS.map((item) => {
                 const selected = () => tab() === item.id;
                 const dark = () => isDark();
-                const iconColor = () => (selected() ? useAccentPalette().icon : dark() ? "#8E8E93" : "#6E6E73");
+                const iconColor = () => (selected() ? useAccentPalette().icon : dark() ? "#AEAEB2" : "#636366");
 
                 return (
                   <View
@@ -302,10 +302,10 @@ function AppShellContent() {
                     }}
                     class="flex-1 min-w-0 flex-col items-center justify-center gap-1 py-1 active:opacity-70 transition-opacity duration-100 motion-reduce:transition-none"
                   >
-                    <View class="relative items-center justify-center w-[28px] h-[26px]">
+                    <View class="relative items-center justify-center w-[30px] h-[28px]">
                       <AnimatedNavIcon
                         tab={item.id}
-                        size={23}
+                        size={24}
                         strokeWidth={selected() ? 2.25 : 1.75}
                         color={iconColor()}
                         trigger={() => navIconTriggers.get(item.id)?.() ?? 0}
@@ -320,8 +320,8 @@ function AppShellContent() {
                       )}
                     </View>
                     <Text
-                      class={`text-[10.5px] truncate ${
-                        selected() ? "font-semibold" : "font-medium text-[#6E6E73] dark:text-[#8E8E93]"
+                      class={`text-[12.5px] truncate ${
+                        selected() ? "font-semibold" : "font-medium text-[#636366] dark:text-[#AEAEB2]"
                       }`}
                       style={selected() ? { color: useAccentPalette().icon } : undefined}
                     >

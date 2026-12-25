@@ -22,6 +22,7 @@ import {
   PauseIcon,
   PlayIcon,
   RotateCcwIcon,
+  StopSquareIcon,
   TerminalIcon,
   TerminalSquareIcon,
   XIcon,
@@ -579,10 +580,10 @@ export function DashboardPage() {
               />
             </View>
             <View class="flex-1 min-w-0 gap-0.5">
-              <Text class="text-[21px] font-bold tracking-[-0.02em] text-[#000000] dark:text-[#FFFFFF] truncate">
+              <Text class="text-[22px] font-bold tracking-[-0.02em] text-[#000000] dark:text-[#FFFFFF] truncate">
                 {statusLabel()}
               </Text>
-              <Text class="text-[13.5px] text-[#636366] dark:text-[#8E8E93] truncate" style={TABULAR_NUMS_STYLE}>
+              <Text class="text-[14.5px] text-[#636366] dark:text-[#AEAEB2] truncate" style={TABULAR_NUMS_STYLE}>
                 {heroSubtitle()}
               </Text>
             </View>
@@ -596,7 +597,7 @@ export function DashboardPage() {
             onPress={() => {
               if (!busy()) void toggleService();
             }}
-            class="h-[44px] px-5 rounded-full flex-row items-center justify-center gap-1.5 shrink-0 active:opacity-80 transition-opacity duration-100"
+            class="h-[46px] px-5 rounded-full flex-row items-center justify-center gap-2 shrink-0 active:opacity-80 transition-opacity duration-100"
             style={{
               backgroundColor: running()
                 ? "#D70015"
@@ -611,8 +612,8 @@ export function DashboardPage() {
                         : accent().solid,
             }}
           >
-            {running() ? <PauseIcon size={15} color="#FFFFFF" /> : <PlayIcon size={14} color="#FFFFFF" />}
-            <Text class="text-[15px] font-semibold text-white">
+            {running() ? <StopSquareIcon size={14} color="#FFFFFF" /> : <PlayIcon size={14} color="#FFFFFF" />}
+            <Text class="text-[16px] font-semibold text-white">
               {running() ? t("actionStop") : busy() ? statusLabel() : t("actionStart")}
             </Text>
           </View>
@@ -635,47 +636,47 @@ export function DashboardPage() {
 
         {/* Running: Single Sleek Combined Traffic & Status Card */}
         {showDashboardMetrics() && (
-          <View class="rounded-[20px] bg-white dark:bg-[#1C1C1E] p-4 flex-col gap-3">
+          <View class="rounded-[20px] bg-white dark:bg-[#1C1C1E] p-4 flex-col gap-3.5">
             <View class="flex-row items-start justify-between gap-4">
-              <View class="flex-1 min-w-0 gap-0.5">
+              <View class="flex-1 min-w-0 gap-1">
                 <View class="flex-row items-center gap-1.5">
-                  <View class="w-2 h-2 rounded-full bg-[#1A7F37] dark:bg-[#30D158]" />
-                  <Text class="text-[12px] font-medium text-[#636366] dark:text-[#8E8E93]">
+                  <View class="w-2.5 h-2.5 rounded-full bg-[#1A7F37] dark:bg-[#30D158]" />
+                  <Text class="text-[13.5px] font-medium text-[#636366] dark:text-[#AEAEB2]">
                     {t("cardDownload")}
                   </Text>
                 </View>
                 <Text
-                  class="text-[20px] font-bold tracking-[-0.02em] text-[#000000] dark:text-[#FFFFFF] truncate"
+                  class="text-[22px] font-bold tracking-[-0.02em] text-[#000000] dark:text-[#FFFFFF] truncate"
                   style={TABULAR_NUMS_STYLE}
                 >
                   {formatSpeed(stats().downloadSpeed)}
                 </Text>
-                <Text class="text-[11.5px] text-[#636366] dark:text-[#8E8E93]" style={TABULAR_NUMS_STYLE}>
+                <Text class="text-[13px] text-[#636366] dark:text-[#AEAEB2]" style={TABULAR_NUMS_STYLE}>
                   {`${t("statTotal")} ${formatBytes(stats().downloadTotal)}`}
                 </Text>
               </View>
 
-              <View class="flex-1 min-w-0 gap-0.5">
+              <View class="flex-1 min-w-0 gap-1">
                 <View class="flex-row items-center gap-1.5">
-                  <View class="w-2 h-2 rounded-full bg-[#D97706] dark:bg-[#FF9F0A]" />
-                  <Text class="text-[12px] font-medium text-[#636366] dark:text-[#8E8E93]">
+                  <View class="w-2.5 h-2.5 rounded-full bg-[#D97706] dark:bg-[#FF9F0A]" />
+                  <Text class="text-[13.5px] font-medium text-[#636366] dark:text-[#AEAEB2]">
                     {t("cardUpload")}
                   </Text>
                 </View>
                 <Text
-                  class="text-[20px] font-bold tracking-[-0.02em] text-[#000000] dark:text-[#FFFFFF] truncate"
+                  class="text-[22px] font-bold tracking-[-0.02em] text-[#000000] dark:text-[#FFFFFF] truncate"
                   style={TABULAR_NUMS_STYLE}
                 >
                   {formatSpeed(stats().uploadSpeed)}
                 </Text>
-                <Text class="text-[11.5px] text-[#636366] dark:text-[#8E8E93]" style={TABULAR_NUMS_STYLE}>
+                <Text class="text-[13px] text-[#636366] dark:text-[#AEAEB2]" style={TABULAR_NUMS_STYLE}>
                   {`${t("statTotal")} ${formatBytes(stats().uploadTotal)}`}
                 </Text>
               </View>
             </View>
 
             <TrafficChart
-              height={68}
+              height={76}
               data={stats().downloadHistory}
               lineColor={dark() ? "#30D158" : "#1A7F37"}
               fillTopColor={dark() ? "rgba(48,209,88,0.22)" : "rgba(26,127,55,0.18)"}
@@ -688,18 +689,18 @@ export function DashboardPage() {
 
             <View class="flex-row items-center justify-between gap-2 pt-3 border-t border-black/[0.06] dark:border-white/[0.08]">
               <View class="flex-1 min-w-0 gap-0.5">
-                <Text class="text-[11.5px] text-[#636366] dark:text-[#8E8E93]">{t("navSettings") === "设置" ? "内核" : "Core"}</Text>
+                <Text class="text-[13px] text-[#636366] dark:text-[#AEAEB2]">{t("navSettings") === "设置" ? "内核" : "Core"}</Text>
                 <Text
-                  class="text-[14px] font-semibold text-[#000000] dark:text-[#FFFFFF] truncate"
+                  class="text-[15.5px] font-semibold text-[#000000] dark:text-[#FFFFFF] truncate"
                   style={TABULAR_NUMS_STYLE}
                 >
                   {kernelInfo().installed ? `v${kernelInfo().version}` : "—"}
                 </Text>
               </View>
               <View class="flex-1 min-w-0 gap-0.5">
-                <Text class="text-[11.5px] text-[#636366] dark:text-[#8E8E93]">{t("statMemory")}</Text>
+                <Text class="text-[13px] text-[#636366] dark:text-[#AEAEB2]">{t("statMemory")}</Text>
                 <Text
-                  class="text-[14px] font-semibold text-[#000000] dark:text-[#FFFFFF] truncate"
+                  class="text-[15.5px] font-semibold text-[#000000] dark:text-[#FFFFFF] truncate"
                   style={TABULAR_NUMS_STYLE}
                 >
                   {stats().memoryBytes > 0 ? formatBytes(stats().memoryBytes) : "—"}
@@ -712,9 +713,9 @@ export function DashboardPage() {
                 onPress={() => activeTab.set("groups")}
                 class="flex-[1.3] min-w-0 gap-0.5 active:opacity-70"
               >
-                <Text class="text-[11.5px] text-[#636366] dark:text-[#8E8E93]">{t("navSettings") === "设置" ? "当前节点" : "Node"}</Text>
+                <Text class="text-[13px] text-[#636366] dark:text-[#AEAEB2]">{t("navSettings") === "设置" ? "当前节点" : "Node"}</Text>
                 <Text
-                  class="text-[14px] font-semibold truncate"
+                  class="text-[15.5px] font-semibold truncate"
                   style={{ color: primaryGroup()?.now ? accent().icon : dark() ? "#FFFFFF" : "#000000" }}
                 >
                   {primaryGroup()?.now ?? `${summary().inboundCount} ${t("statInbound")}`}
@@ -732,22 +733,22 @@ export function DashboardPage() {
             accessible
             accessibilityLabel={t("navConnections")}
             onPress={() => activeTab.set("connections")}
-            class="flex-1 min-w-0 rounded-[16px] bg-white dark:bg-[#1C1C1E] px-3.5 py-3.5 flex-row items-center justify-between gap-2 active:opacity-75"
+            class="flex-1 min-w-0 rounded-[16px] bg-white dark:bg-[#1C1C1E] px-3.5 py-4 flex-row items-center justify-between gap-2 active:opacity-75"
           >
-            <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
-              <View class="w-[34px] h-[34px] rounded-[9px] bg-[#007AFF] dark:bg-[#0A84FF] items-center justify-center shrink-0">
-                <ActivityIcon size={18} color="#FFFFFF" />
+            <View class="flex-row items-center gap-3 flex-1 min-w-0">
+              <View class="w-[38px] h-[38px] rounded-[10px] bg-[#007AFF] dark:bg-[#0A84FF] items-center justify-center shrink-0">
+                <ActivityIcon size={19} color="#FFFFFF" />
               </View>
               <View class="flex-1 min-w-0 gap-0.5">
-                <Text class="text-[15px] font-semibold text-[#000000] dark:text-[#FFFFFF] truncate">
+                <Text class="text-[16.5px] font-semibold text-[#000000] dark:text-[#FFFFFF] truncate">
                   {t("navConnections")}
                 </Text>
-                <Text class="text-[12px] text-[#636366] dark:text-[#8E8E93] truncate" style={TABULAR_NUMS_STYLE}>
+                <Text class="text-[13.5px] text-[#636366] dark:text-[#AEAEB2] truncate" style={TABULAR_NUMS_STYLE}>
                   {`${activeConns()} ${t("connFilterActive")}`}
                 </Text>
               </View>
             </View>
-            <ChevronRightIcon size={15} color={dark() ? "#48484A" : "#C7C7CC"} />
+            <ChevronRightIcon size={16} color={dark() ? "#8E8E93" : "#AEAEB2"} />
           </View>
 
           <View
@@ -756,30 +757,30 @@ export function DashboardPage() {
             accessible
             accessibilityLabel={t("navLogs")}
             onPress={() => activeTab.set("logs")}
-            class="flex-1 min-w-0 rounded-[16px] bg-white dark:bg-[#1C1C1E] px-3.5 py-3.5 flex-row items-center justify-between gap-2 active:opacity-75"
+            class="flex-1 min-w-0 rounded-[16px] bg-white dark:bg-[#1C1C1E] px-3.5 py-4 flex-row items-center justify-between gap-2 active:opacity-75"
           >
-            <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
-              <View class="w-[34px] h-[34px] rounded-[9px] bg-[#FF9500] dark:bg-[#FF9F0A] items-center justify-center shrink-0">
-                <TerminalSquareIcon size={18} color="#FFFFFF" />
+            <View class="flex-row items-center gap-3 flex-1 min-w-0">
+              <View class="w-[38px] h-[38px] rounded-[10px] bg-[#FF9500] dark:bg-[#FF9F0A] items-center justify-center shrink-0">
+                <TerminalSquareIcon size={19} color="#FFFFFF" />
               </View>
               <View class="flex-1 min-w-0 gap-0.5">
-                <Text class="text-[15px] font-semibold text-[#000000] dark:text-[#FFFFFF] truncate">
+                <Text class="text-[16.5px] font-semibold text-[#000000] dark:text-[#FFFFFF] truncate">
                   {t("navLogs")}
                 </Text>
-                <Text class="text-[12px] text-[#636366] dark:text-[#8E8E93] truncate" style={TABULAR_NUMS_STYLE}>
+                <Text class="text-[13.5px] text-[#636366] dark:text-[#AEAEB2] truncate" style={TABULAR_NUMS_STYLE}>
                   {`${logs().length} ${t("logsCountUnit")}`}
                 </Text>
               </View>
             </View>
-            <ChevronRightIcon size={15} color={dark() ? "#48484A" : "#C7C7CC"} />
+            <ChevronRightIcon size={16} color={dark() ? "#8E8E93" : "#AEAEB2"} />
           </View>
         </View>
 
         {/* Idle: Clean iOS Inset Grouped Profile Picker */}
         {showStartupSelector() && (
           <View class="flex-col min-w-0">
-            <View class="flex-row items-center justify-between px-3 pb-1.5">
-              <Text class="text-[13px] font-medium text-[#636366] dark:text-[#8E8E93]">
+            <View class="flex-row items-center justify-between px-3 pb-2">
+              <Text class="text-[14px] font-medium text-[#636366] dark:text-[#AEAEB2]">
                 {t("cardStartupProfile")}
               </Text>
               <View
@@ -788,7 +789,7 @@ export function DashboardPage() {
                 onPress={() => activeTab.set("profiles")}
                 class="active:opacity-65"
               >
-                <Text class="text-[13px] font-medium" style={{ color: accent().icon }}>
+                <Text class="text-[14px] font-medium" style={{ color: accent().icon }}>
                   {t("startupGoCreate")}
                 </Text>
               </View>
@@ -797,7 +798,7 @@ export function DashboardPage() {
             <View class="rounded-[16px] bg-white dark:bg-[#1C1C1E] overflow-hidden">
               {profiles().length === 0 ? (
                 <View class="py-8 px-4 items-center justify-center gap-3">
-                  <Text class="text-[14px] text-[#636366] dark:text-[#8E8E93] text-center">
+                  <Text class="text-[15px] text-[#636366] dark:text-[#AEAEB2] text-center">
                     {t("startupProfileEmptyHint")}
                   </Text>
                   <AppleButton
@@ -823,7 +824,7 @@ export function DashboardPage() {
                     >
                       <View class="flex-1 min-w-0 gap-0.5">
                         <Text
-                          class={`text-[15.5px] truncate ${
+                          class={`text-[16.5px] truncate ${
                             selected()
                               ? "font-semibold text-[#000000] dark:text-[#FFFFFF]"
                               : "font-medium text-[#1D1D1F] dark:text-[#E5E5EA]"
@@ -831,12 +832,12 @@ export function DashboardPage() {
                         >
                           {item.name}
                         </Text>
-                        <Text class="text-[12.5px] text-[#636366] dark:text-[#8E8E93] truncate" style={TABULAR_NUMS_STYLE}>
+                        <Text class="text-[13.5px] text-[#636366] dark:text-[#AEAEB2] truncate" style={TABULAR_NUMS_STYLE}>
                           {`${item.type === "remote" ? t("profilesRemote") : t("profilesLocal")} · ${formatDateTime(item.updatedAt)}`}
                         </Text>
                       </View>
                       {selected() && (
-                        <CheckIcon size={18} color={accent().icon} />
+                        <CheckIcon size={19} color={accent().icon} />
                       )}
                     </View>
                   );
@@ -846,7 +847,7 @@ export function DashboardPage() {
 
             {Boolean(lastStartError()) && (
               <View class="mt-3 px-4 py-3 rounded-[14px] bg-[#FF3B30]/10 dark:bg-[#FF453A]/15">
-                <Text class="text-[13px] text-[#D70015] dark:text-[#FF6961] line-clamp-3">
+                <Text class="text-[14px] text-[#D70015] dark:text-[#FF6961] line-clamp-3">
                   {lastStartError()}
                 </Text>
               </View>
@@ -857,8 +858,8 @@ export function DashboardPage() {
         {/* Running: Clean iOS Inset Grouped Connectivity Card */}
         {showDashboardMetrics() && (
           <View class="flex-col min-w-0">
-            <View class="flex-row items-center justify-between px-3 pb-1.5">
-              <Text class="text-[13px] font-medium text-[#636366] dark:text-[#8E8E93]">
+            <View class="flex-row items-center justify-between px-3 pb-2">
+              <Text class="text-[14px] font-medium text-[#636366] dark:text-[#AEAEB2]">
                 {t("cardConnectivity")}
               </Text>
               <View
@@ -868,8 +869,8 @@ export function DashboardPage() {
                 onPress={() => void testConnectivityAll()}
                 class="flex-row items-center gap-1 active:opacity-65"
               >
-                <ZapIcon size={13} color={accent().icon} />
-                <Text class="text-[13px] font-medium" style={{ color: accent().icon }}>
+                <ZapIcon size={14} color={accent().icon} />
+                <Text class="text-[14px] font-medium" style={{ color: accent().icon }}>
                   {t("testConnectivity")}
                 </Text>
               </View>
@@ -880,7 +881,7 @@ export function DashboardPage() {
                 const label = t(item.labelKey as Parameters<typeof t>[0]);
                 const badgeColor = () => {
                   if (item.testing) return "text-[#B54B00] dark:text-[#FF9F0A]";
-                  if (item.latencyMs === null) return "text-[#636366] dark:text-[#8E8E93]";
+                  if (item.latencyMs === null) return "text-[#636366] dark:text-[#AEAEB2]";
                   if (item.latencyMs < 180) return "text-[#1A7F37] dark:text-[#30D158]";
                   if (item.latencyMs < 450) return "text-[#B54B00] dark:text-[#FF9F0A]";
                   return "text-[#D70015] dark:text-[#FF453A]";
@@ -892,12 +893,12 @@ export function DashboardPage() {
                 };
                 return (
                   <View
-                    class={`flex-row items-center justify-between gap-2 px-4 py-3 ${
+                    class={`flex-row items-center justify-between gap-2 px-4 py-3.5 ${
                       idx > 0 ? "border-t border-black/[0.06] dark:border-white/[0.07]" : ""
                     }`}
                   >
-                    <Text class="text-[15px] text-[#000000] dark:text-[#FFFFFF] truncate">{label}</Text>
-                    <Text class={`text-[14px] font-semibold ${badgeColor()}`} style={TABULAR_NUMS_STYLE}>
+                    <Text class="text-[16.5px] text-[#000000] dark:text-[#FFFFFF] truncate">{label}</Text>
+                    <Text class={`text-[15.5px] font-semibold ${badgeColor()}`} style={TABULAR_NUMS_STYLE}>
                       {valText()}
                     </Text>
                   </View>

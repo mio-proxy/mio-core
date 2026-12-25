@@ -257,14 +257,14 @@ export function GroupsPage() {
   return (
     <View class={isMobile ? "flex-1 flex-col min-h-0 px-4 pt-2 gap-3" : "flex-1 flex-col min-h-0 p-4 gap-3.5"}>
       <View class="flex-row items-center justify-between gap-2 shrink-0">
-        <View class={`flex-1 min-w-0 ${isMobile ? "h-[40px] px-3 rounded-[11px]" : "h-[34px] px-3 rounded-[9px]"} ${inputSurfaceClass()} flex-row items-center gap-2`}>
-          <SearchIcon size={isMobile ? 16 : 14} color={dark() ? "#98989D" : "#5A5A60"} />
+        <View class={`flex-1 min-w-0 ${isMobile ? "h-[44px] px-3.5 rounded-[12px]" : "h-[34px] px-3 rounded-[9px]"} ${inputSurfaceClass()} flex-row items-center gap-2`}>
+          <SearchIcon size={isMobile ? 18 : 14} color={dark() ? "#AEAEB2" : "#5A5A60"} />
           <Input
             value={query()}
             onChange={({ value }) => query.set(value)}
             placeholder={t("groupsSearchPlaceholder")}
-            style={isMobile ? { placeholderColor: dark() ? "#98989D" : "#5A5A60" } : undefined}
-            class={`flex-1 ${isMobile ? "text-[15px]" : "text-[13px]"} text-[#1D1D1F] dark:text-[#F5F5F7]`}
+            style={isMobile ? { placeholderColor: dark() ? "#AEAEB2" : "#5A5A60" } : undefined}
+            class={`flex-1 ${isMobile ? "text-[16px]" : "text-[13px]"} text-[#1D1D1F] dark:text-[#F5F5F7]`}
           />
           {query().length > 0 && (
             <View
@@ -288,7 +288,7 @@ export function GroupsPage() {
               onPress={() => {
                 if (serviceStatus() === "running") void testAllGroupNodes();
               }}
-              class={`w-[40px] h-[40px] rounded-[11px] items-center justify-center ${
+              class={`w-[44px] h-[44px] rounded-[12px] items-center justify-center ${
                 serviceStatus() === "running"
                   ? "active:opacity-75"
                   : "bg-black/[0.05] dark:bg-[#1C1C1E] opacity-55"
@@ -297,7 +297,7 @@ export function GroupsPage() {
             >
               <View class={groups().some((g) => g.testing) ? "animate-pulse motion-reduce:animate-none" : ""}>
                 <ZapIcon
-                  size={18}
+                  size={19}
                   color={serviceStatus() === "running" ? useAccentPalette().icon : dark() ? "#636366" : "#8E8E93"}
                 />
               </View>
@@ -305,44 +305,44 @@ export function GroupsPage() {
             <Menu
               placement="bottom"
               align="end"
-              popupClass="min-w-[184px] p-1.5 rounded-[14px] bg-white/98 dark:bg-[#2C2C2E]/98 shadow-[0_10px_30px_rgba(0,0,0,0.22)]"
+              popupClass="min-w-[196px] p-1.5 rounded-[14px] bg-white/98 dark:bg-[#2C2C2E]/98 shadow-[0_10px_30px_rgba(0,0,0,0.22)]"
               trigger={
                 <View
                   role="button"
                   accessible
                   accessibilityLabel="More"
-                  class="w-[40px] h-[40px] rounded-[11px] bg-[#E5E5EA]/75 dark:bg-[#1C1C1E] items-center justify-center active:opacity-75"
+                  class="w-[44px] h-[44px] rounded-[12px] bg-[#E5E5EA]/75 dark:bg-[#1C1C1E] items-center justify-center active:opacity-75"
                 >
-                  <MoreHorizontalIcon size={19} color={dark() ? "#F5F5F7" : "#1D1D1F"} />
+                  <MoreHorizontalIcon size={20} color={dark() ? "#F5F5F7" : "#1D1D1F"} />
                 </View>
               }
             >
               <MenuItem
-                class="px-3 py-2.5 rounded-[9px]"
+                class="px-3.5 py-3 rounded-[9px]"
                 onSelect={() => sortByDelay.update((v) => !v)}
               >
                 <View class="flex-row items-center justify-between gap-3 w-full">
-                  <Text class="text-[15px] text-[#1D1D1F] dark:text-[#F5F5F7]">{t("groupsSortByDelay")}</Text>
-                  {sortByDelay() && <CheckIcon size={15} color={useAccentPalette().icon} />}
+                  <Text class="text-[16px] text-[#1D1D1F] dark:text-[#F5F5F7]">{t("groupsSortByDelay")}</Text>
+                  {sortByDelay() && <CheckIcon size={16} color={useAccentPalette().icon} />}
                 </View>
               </MenuItem>
               <MenuItem
-                class="px-3 py-2.5 rounded-[9px]"
+                class="px-3.5 py-3 rounded-[9px]"
                 onSelect={() =>
                   void updatePreferences({ autoDisconnectOnSwitch: !preferences().autoDisconnectOnSwitch })
                 }
               >
                 <View class="flex-row items-center justify-between gap-3 w-full">
-                  <Text class="text-[15px] text-[#1D1D1F] dark:text-[#F5F5F7]">{t("groupsAutoDisconnect")}</Text>
-                  {preferences().autoDisconnectOnSwitch && <CheckIcon size={15} color={useAccentPalette().icon} />}
+                  <Text class="text-[16px] text-[#1D1D1F] dark:text-[#F5F5F7]">{t("groupsAutoDisconnect")}</Text>
+                  {preferences().autoDisconnectOnSwitch && <CheckIcon size={16} color={useAccentPalette().icon} />}
                 </View>
               </MenuItem>
               <MenuSeparator class="my-1 h-[1px] bg-black/[0.08] dark:bg-white/[0.10]" />
-              <MenuItem class="px-3 py-2.5 rounded-[9px]" onSelect={() => setAllGroupsExpanded(true)}>
-                <Text class="text-[15px] text-[#1D1D1F] dark:text-[#F5F5F7]">{t("groupsExpandAll")}</Text>
+              <MenuItem class="px-3.5 py-3 rounded-[9px]" onSelect={() => setAllGroupsExpanded(true)}>
+                <Text class="text-[16px] text-[#1D1D1F] dark:text-[#F5F5F7]">{t("groupsExpandAll")}</Text>
               </MenuItem>
-              <MenuItem class="px-3 py-2.5 rounded-[9px]" onSelect={() => setAllGroupsExpanded(false)}>
-                <Text class="text-[15px] text-[#1D1D1F] dark:text-[#F5F5F7]">{t("groupsCollapseAll")}</Text>
+              <MenuItem class="px-3.5 py-3 rounded-[9px]" onSelect={() => setAllGroupsExpanded(false)}>
+                <Text class="text-[16px] text-[#1D1D1F] dark:text-[#F5F5F7]">{t("groupsCollapseAll")}</Text>
               </MenuItem>
             </Menu>
           </View>
@@ -496,16 +496,16 @@ function GroupHeaderRow(props: {
           class="flex-1 flex-row items-center justify-between gap-2 min-w-0"
         >
           <View class="flex-col min-w-0 flex-1 gap-0.5">
-            <Text class="text-[16px] font-semibold text-[#000000] dark:text-[#FFFFFF] truncate">
+            <Text class="text-[17px] font-semibold text-[#000000] dark:text-[#FFFFFF] truncate">
               {name()}
             </Text>
-            <Text class="text-[12.5px] text-[#6E6E73] dark:text-[#8E8E93] truncate">
+            <Text class="text-[13.5px] text-[#636366] dark:text-[#AEAEB2] truncate">
               {`${groupType()} · ${nodeCount()}`}
             </Text>
           </View>
           {hasNow() && (
             <Text
-              class="text-[13.5px] font-medium max-w-[125px] truncate shrink-0 text-[#636366] dark:text-[#8E8E93]"
+              class="text-[14.5px] font-medium max-w-[155px] truncate shrink-0 text-[#636366] dark:text-[#AEAEB2]"
             >
               {nowDisplay()}
             </Text>
@@ -526,10 +526,10 @@ function GroupHeaderRow(props: {
             accessible
             accessibilityLabel={t("groupsTestGroup")}
             onPress={() => void testGroupNodes(name())}
-            class="w-[34px] h-[34px] rounded-full items-center justify-center active:bg-black/[0.06] dark:active:bg-white/[0.10]"
+            class="w-[36px] h-[36px] rounded-full items-center justify-center active:bg-black/[0.06] dark:active:bg-white/[0.10]"
           >
             <View class={testing() ? "animate-pulse motion-reduce:animate-none" : ""}>
-              <ZapIcon size={16} color={props.dark() ? "#AEAEB2" : "#6E6E73"} />
+              <ZapIcon size={17} color={props.dark() ? "#AEAEB2" : "#636366"} />
             </View>
           </View>
           <View
@@ -541,7 +541,7 @@ function GroupHeaderRow(props: {
               expanded() ? "rotate-90" : "rotate-0"
             }`}
           >
-            <ChevronRightIcon size={16} color={props.dark() ? "#636366" : "#C7C7CC"} />
+            <ChevronRightIcon size={17} color={props.dark() ? "#8E8E93" : "#AEAEB2"} />
           </View>
         </View>
       </View>
@@ -670,7 +670,7 @@ function GroupNodeCard(props: {
                 void testSingleNodeDelay(nr.groupName, nodeName);
               }
             }}
-            class={`w-full min-w-0 overflow-hidden rounded-[12px] p-3 transition-transform duration-100 active:scale-[0.97] ${
+            class={`w-full min-w-0 overflow-hidden rounded-[12px] p-3.5 transition-transform duration-100 active:scale-[0.97] ${
               isSelected()
                 ? "border-[1.5px]"
                 : "bg-[#F2F2F7] dark:bg-[#2C2C2E] border-[1.5px] border-transparent"
@@ -686,7 +686,7 @@ function GroupNodeCard(props: {
           >
             <View class="flex-row items-center justify-between gap-1.5 min-w-0">
               <Text
-                class={`text-[14.5px] flex-1 min-w-0 truncate ${
+                class={`text-[15.5px] flex-1 min-w-0 truncate ${
                   isSelected()
                     ? "font-semibold text-[#000000] dark:text-[#FFFFFF]"
                     : "font-medium text-[#1D1D1F] dark:text-[#E5E5EA]"
@@ -696,20 +696,20 @@ function GroupNodeCard(props: {
               </Text>
               {isSelected() && (
                 <View
-                  class="w-[18px] h-[18px] rounded-full items-center justify-center shrink-0"
+                  class="w-[19px] h-[19px] rounded-full items-center justify-center shrink-0"
                   style={{ backgroundColor: useAccentPalette().solid }}
                 >
-                  <CheckIcon size={11} color="#FFFFFF" />
+                  <CheckIcon size={12} color="#FFFFFF" />
                 </View>
               )}
             </View>
 
             <View class="flex-row items-center justify-between gap-1.5 mt-2 min-w-0">
-              <Text class="text-[12px] flex-1 min-w-0 text-[#6E6E73] dark:text-[#8E8E93] truncate">
+              <Text class="text-[13px] flex-1 min-w-0 text-[#636366] dark:text-[#AEAEB2] truncate">
                 {nodeType()}
               </Text>
               <Text
-                class={`text-[12.5px] shrink-0 font-semibold ${delayDisplay().className}`}
+                class={`text-[13.5px] shrink-0 font-semibold ${delayDisplay().className}`}
                 style={TABULAR_NUMS_STYLE}
               >
                 {delayDisplay().text}
