@@ -274,6 +274,7 @@ export function buildDefaultPreferences(brand: AppBrandConfig): AppPreferences {
     urlTestTimeoutMs: DEFAULT_URL_TEST_TIMEOUT_MS,
     autoCheckAppUpdate: true,
     privacyMode: false,
+    agentApiEnabled: false,
     editorFontSize: 13,
     lastApiHost: "",
     lastApiPort: 0,
@@ -294,6 +295,7 @@ export const LOCAL_PREFERENCE_KEYS = [
   "autoConnect",
   "autoCheckAppUpdate",
   "privacyMode",
+  "agentApiEnabled",
   "selectedProfileId",
   "lastInstalledKernelType",
   "lastApiHost",
@@ -456,6 +458,10 @@ export function mergeAppPreferences(
       ? Math.max(10, Math.min(24, Math.round(merged.editorFontSize)))
       : defaults.editorFontSize;
   const cloudSyncProvider: CloudSyncProviderCode = merged.cloudSyncProvider === 1 ? 1 : 0;
+  const agentApiEnabled =
+    typeof merged.agentApiEnabled === "boolean"
+      ? merged.agentApiEnabled
+      : defaults.agentApiEnabled;
   const customRules = sanitizeCustomRules(merged.customRules);
   const dnsOverride = sanitizeDnsOverride(merged.dnsOverride);
   const systemProxyBypass = Array.isArray(merged.systemProxyBypass)
@@ -486,6 +492,7 @@ export function mergeAppPreferences(
     urlTestTimeoutMs,
     editorFontSize,
     cloudSyncProvider,
+    agentApiEnabled,
   };
 }
 

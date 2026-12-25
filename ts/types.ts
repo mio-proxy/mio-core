@@ -20,7 +20,7 @@ export type KernelType =
 export type KernelCacheCleanupPolicy = "clearOnChange" | "never";
 export type GeoipDataSourceCode = 0 | 1 | 2 | 3;
 export type GeositeDataSourceCode = 0 | 1 | 2 | 3;
-export type SettingsCategory = "kernel" | "general" | "appearance" | "data" | "about";
+export type SettingsCategory = "kernel" | "general" | "appearance" | "data" | "ai" | "about";
 export type DownloadMirrorMode = 0 | 1;
 export type TerminalShell = "cmd" | "powershell";
 export type CopyShellFormat = "cmd" | "powershell" | "bash";
@@ -211,6 +211,7 @@ export interface LocalPreferences {
   autoConnect: boolean;
   autoCheckAppUpdate: boolean;
   privacyMode: boolean;
+  agentApiEnabled: boolean;
   selectedProfileId: string | null;
   lastInstalledKernelType: KernelType | null;
   lastApiHost: string;
@@ -596,6 +597,86 @@ export interface CoreCapabilities {
   hotToggleTun: boolean;
 }
 
+export interface SkillTargetStatus {
+  id: string;
+  label: string;
+  recommended: boolean;
+  detected: boolean;
+  installed: boolean;
+  current: boolean;
+  managed: boolean;
+  state: "current" | "outdated" | "not_installed" | "unmanaged" | string;
+  message: string;
+  displayPath: string;
+  dir: string;
+  file: string;
+}
+
+export interface AgentApiStatus {
+  service: string;
+  enabled: boolean;
+  running: boolean;
+  boundPort: number;
+  portRange: string;
+  baseUrl: string;
+  instanceId: string;
+  skillInstalled: boolean;
+  skillCurrent: boolean;
+  skillManaged: boolean;
+  skillState: string;
+  skillMessage: string;
+  skillDir: string;
+  skillPath: string;
+  skillTargets: SkillTargetStatus[];
+  historyCount: number;
+  historySeq: number;
+  lastError: string | null;
+}
+
+export interface AgentApiRequest {
+  id: number;
+  tool: string;
+  mode: "execute" | "dryRun" | string;
+  argsJson: string;
+}
+
+export interface AgentApiActionResult {
+  ok: boolean;
+  message: string;
+  status: AgentApiStatus;
+}
+
+export interface ApiHistoryEntry {
+  requestId: string;
+  timestampMs: number;
+  method: string;
+  route: string;
+  capability: string | null;
+  target: string | null;
+  status: number;
+  durationMs: number;
+  requestDetail: string;
+  responseDetail: string;
+}
+
+export interface AgentApiAdapter {
+  setDataDir(dataDir: string): void;
+  getStatus(): AgentApiStatus;
+  setEnabled(enabled: boolean, persist: boolean): AgentApiActionResult;
+  startEphemeral(): AgentApiActionResult;
+  stopEphemeral(): AgentApiActionResult;
+  renderSkill(): string;
+  installSkillTarget(targetId: string): AgentApiActionResult;
+  uninstallSkillTarget(targetId: string): AgentApiActionResult;
+  installSkillCustomDir(baseDir: string): AgentApiActionResult;
+  openSkillDir(dirPath: string): AgentApiActionResult;
+  getHistory(): ApiHistoryEntry[];
+  clearHistory(): AgentApiStatus;
+  nextRequest(): Promise<AgentApiRequest | null>;
+  respond(id: number, ok: boolean, statusCode: number, errorCode: string, payloadJson: string): void;
+  localHttpCall(port: number, method: string, path: string, body: string): Promise<string>;
+}
+
 export interface LockedApiEndpoint {
   host: string;
   port: number;
@@ -753,4 +834,5 @@ export interface ProxyCoreAdapter {
   restoreCloudSync?(dataDir: string, input?: SaveCloudSyncInput | null): Promise<BackupRestoreReport>;
   clearCloudSync?(dataDir: string, input?: SaveCloudSyncInput | null): Promise<void>;
   applyProfileOverrides?(request: OverridePipelineRequest): Promise<OverridePipelineResult>;
+  agentApi?: AgentApiAdapter;
 }

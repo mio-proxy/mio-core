@@ -187,6 +187,10 @@ export function getCoreCapabilities(): CoreCapabilities {
   );
 }
 
+export function getAgentApiAdapter() {
+  return activeAdapter?.agentApi ?? null;
+}
+
 export function markMacosTrayIconTemplate(): boolean {
   return activeAdapter?.markTrayIconTemplate?.() ?? false;
 }
@@ -1809,9 +1813,17 @@ export async function initializeApp(): Promise<void> {
     }, 1200);
     startAppUpdatePeriodicTimer();
   }
+
+  // Start local AI HTTP API bridge (auto-binds only when persisted enabled=true)
+  void import("./agentApiBridge")
+    .then(({ startAgentApiBridge }) => startAgentApiBridge(paths.root))
+    .catch(() => undefined);
 }
 
 export async function shutdownCleanup(): Promise<void> {
+  void import("./agentApiBridge")
+    .then(({ stopAgentApiBridge }) => stopAgentApiBridge())
+    .catch(() => undefined);
   uptimeBaselineSecs = null;
   activeRuntimeEndpoint = null;
   runningCoreElevated = false;
@@ -2145,7 +2157,7 @@ async function cleanupToStoppedState(): Promise<void> {
  * avoids clearing OS system proxy mid-swap, skips kernel re-detection and remote sync,
  * and rolls back automatically on failure when `rollbackPrefs` is supplied.
  */
-async function fastRestartCore(options?: {
+export async function fastRestartCore(options?: {
   rollbackPrefs?: AppPreferences;
   reason?: string;
 }): Promise<boolean> {
@@ -2357,7 +2369,7 @@ async function restoreProfileSelections(
   }
 }
 
-async function applyLiveConfigReload(options?: { rollbackPrefs?: AppPreferences }): Promise<boolean> {
+export async function applyLiveConfigReload(options?: { rollbackPrefs?: AppPreferences }): Promise<boolean> {
   const adapter = requireAdapter();
   if (serviceStatus() !== "running") return false;
 

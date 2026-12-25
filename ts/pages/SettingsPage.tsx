@@ -10,7 +10,9 @@ import {
   TABULAR_NUMS_STYLE,
   isDark,
 } from "../components/AppleUI";
+import { AgentApiSettingsSection } from "../components/AgentApiSettingsSection";
 import { BackupSyncSection } from "../components/BackupSyncSection";
+import { refreshAgentApiStatus } from "../agentApiBridge";
 import {
   CopyIcon,
   DownloadIcon,
@@ -327,13 +329,14 @@ export function SettingsPage() {
       <View class="px-3.5 pt-2.5 pb-2 border-b border-black/[0.06] dark:border-white/[0.08] flex-row items-center gap-3 shrink-0">
         <AppleSegmented<SettingsCategory>
           size="sm"
-          class="w-[520px] max-w-full"
+          class="w-[600px] max-w-full"
           value={settingsActiveTab()}
           options={[
             { value: "kernel", label: t("settingsTabKernel") },
             { value: "general", label: t("settingsTabGeneral") },
             { value: "appearance", label: t("settingsTabAppearance") },
             { value: "data", label: t("settingsTabData") },
+            { value: "ai", label: t("settingsTabAi") },
             {
               value: "about",
               label: t("settingsTabAbout"),
@@ -344,7 +347,9 @@ export function SettingsPage() {
           ]}
           onChange={(tab) => {
             settingsActiveTab.set(tab);
-            if (tab === "about") {
+            if (tab === "ai") {
+              refreshAgentApiStatus();
+            } else if (tab === "about") {
               onAboutTabOpened();
             }
           }}
@@ -1116,6 +1121,8 @@ export function SettingsPage() {
             </>
           );
         })()}
+
+        {settingsActiveTab() === "ai" && <AgentApiSettingsSection />}
 
         {settingsActiveTab() === "about" && (() => {
           const runningPkg = getRunningAppPackage();
