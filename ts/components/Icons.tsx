@@ -890,3 +890,71 @@ export function MoreHorizontalIcon(props: IconProps) {
     />
   );
 }
+
+// Carton-style GitHub Octocat mark (16x16 grid)
+const GITHUB_OCTOCAT_PATH =
+  "M8 0 C3.58 0 0 3.58 0 8 C0 11.54 2.29 14.53 5.47 15.59 C5.87 15.66 6.02 15.42 6.02 15.21 C6.02 15.02 6.01 14.39 6.01 13.72 C4 14.09 3.48 13.23 3.32 12.78 C3.23 12.55 2.84 11.84 2.5 11.65 C2.22 11.5 1.82 11.13 2.49 11.12 C3.12 11.11 3.57 11.7 3.72 11.94 C4.44 13.15 5.59 12.81 6.05 12.6 C6.12 12.08 6.33 11.73 6.56 11.53 C4.78 11.33 2.92 10.64 2.92 7.58 C2.92 6.71 3.23 5.99 3.74 5.43 C3.66 5.23 3.38 4.41 3.82 3.31 C3.82 3.31 4.49 3.1 6.02 4.13 C6.66 3.95 7.34 3.86 8.02 3.86 C8.7 3.86 9.38 3.95 10.02 4.13 C11.55 3.09 12.22 3.31 12.22 3.31 C12.66 4.41 12.38 5.23 12.3 5.43 C12.81 5.99 13.12 6.7 13.12 7.58 C13.12 10.65 11.25 11.33 9.47 11.53 C9.76 11.78 10.01 12.26 10.01 13.01 C10.01 14.08 10 14.94 10 15.21 C10 15.42 10.15 15.67 10.55 15.59 C13.71 14.53 16 11.53 16 8 C16 3.58 12.42 0 8 0 Z";
+
+export function GitHubIcon(props: IconProps) {
+  const size = () => props.size ?? 16;
+
+  return (
+    <Canvas
+      class={props.class}
+      style={{ width: size(), height: size() }}
+      draw={(cx, dim) => {
+        const col = useResolvedIconColor(props.color);
+        const s = Math.min(dim.width, dim.height) / 16;
+        const offsetX = (dim.width - 16 * s) / 2;
+        const offsetY = (dim.height - 16 * s) / 2;
+        cx.translate(offsetX, offsetY);
+        cx.scale(s, s);
+        cx.fillStyle = col;
+        cx.fill(new Path2D(GITHUB_OCTOCAT_PATH));
+      }}
+    />
+  );
+}
+
+// Carton-style Telegram badge (240x240 grid, multi-color gradient + paper plane)
+const TELEGRAM_SHADOW_PATH =
+  "M81.229 128.772l14.237 39.406s1.78 3.687 3.686 3.687 30.255-29.492 30.255-29.492l31.525-60.89L81.737 118.6Z";
+const TELEGRAM_FOLD_PATH =
+  "M100.106 138.878l-2.733 29.046s-1.144 8.9 7.754 0 17.415-15.763 17.415-15.763";
+const TELEGRAM_PLANE_PATH =
+  "M81.486 130.178L52.2 120.636s-3.5-1.42-2.373-4.64c.232-.664.7-1.229 2.1-2.2 6.489-4.523 120.106-45.36 120.106-45.36s3.208-1.081 5.1-.362a2.766 2.766 0 0 1 1.885 2.055 9.357 9.357 0 0 1 .254 2.585c-.009.752-.1 1.449-.169 2.542-.692 11.165-21.4 94.493-21.4 94.493s-1.239 4.876-5.678 5.043A8.13 8.13 0 0 1 146.1 172.5c-8.711-7.493-38.819-27.727-45.472-32.177a1.27 1.27 0 0 1-.546-.9c-.093-.469.417-1.05.417-1.05s52.426-46.6 53.821-51.492c.108-.379-.3-.566-.848-.4-3.482 1.281-63.844 39.4-70.506 43.607a3.21 3.21 0 0 1-1.48.09Z";
+
+export function TelegramIcon(props: IconProps) {
+  const size = () => props.size ?? 16;
+
+  return (
+    <Canvas
+      class={props.class}
+      style={{ width: size(), height: size() }}
+      draw={(cx, dim) => {
+        const s = Math.min(dim.width, dim.height) / 240;
+        const offsetX = (dim.width - 240 * s) / 2;
+        const offsetY = (dim.height - 240 * s) / 2;
+        cx.translate(offsetX, offsetY);
+        cx.scale(s, s);
+
+        const grad = cx.createLinearGradient(120, 240, 120, 0);
+        grad.addColorStop(0, "#1D93D2");
+        grad.addColorStop(1, "#38B0E3");
+        cx.beginPath();
+        cx.arc(120, 120, 120, 0, Math.PI * 2);
+        cx.fillStyle = grad;
+        cx.fill();
+
+        cx.fillStyle = "#C8DAEA";
+        cx.fill(new Path2D(TELEGRAM_SHADOW_PATH));
+
+        cx.fillStyle = "#A9C6D8";
+        cx.fill(new Path2D(TELEGRAM_FOLD_PATH));
+
+        cx.fillStyle = "#FFFFFF";
+        cx.fill(new Path2D(TELEGRAM_PLANE_PATH));
+      }}
+    />
+  );
+}

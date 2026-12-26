@@ -15,7 +15,10 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"runtime"
+	"runtime/debug"
 	"sync"
+	"time"
 	"unsafe"
 
 	box "github.com/sagernet/sing-box"
@@ -199,6 +202,21 @@ var (
 	versionCString  = C.CString(Cconst.Version)
 )
 
+const (
+	androidSoftMemoryLimit = 45 << 20 // 45 MiB soft cap (prevents Android LMK kills under large rule-sets)
+	androidGCPercent       = 50
+)
+
+func init() {
+	debug.SetGCPercent(androidGCPercent)
+	debug.SetMemoryLimit(androidSoftMemoryLimit)
+}
+
+func releaseMemoryToOS() {
+	runtime.GC()
+	debug.FreeOSMemory()
+}
+
 func stopCoreLocked() error {
 	cancel := activeCancel
 	inst := activeInstance
@@ -207,10 +225,12 @@ func stopCoreLocked() error {
 	if cancel != nil {
 		cancel()
 	}
+	var closeErr error
 	if inst != nil {
-		return inst.Close()
+		closeErr = inst.Close()
+		releaseMemoryToOS()
 	}
-	return nil
+	return closeErr
 }
 
 func startCore(configJSON string, tunFd int, dataDir string, protectFn C.mio_protect_fn) error {
@@ -258,6 +278,10 @@ func startCore(configJSON string, tunFd int, dataDir string, protectFn C.mio_pro
 
 	activeCancel = cancel
 	activeInstance = instance
+	go func() {
+		time.Sleep(1500 * time.Millisecond)
+		releaseMemoryToOS()
+	}()
 	return nil
 }
 

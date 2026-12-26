@@ -22,11 +22,13 @@ import {
   ExternalLinkIcon,
   EyeOffIcon,
   FolderIcon,
+  GitHubIcon,
   GlobeIcon,
   RefreshCwIcon,
   RotateCcwIcon,
   ShieldIcon,
   SlidersIcon,
+  TelegramIcon,
   TerminalSquareIcon,
   TrashIcon,
   ZapIcon,
@@ -1647,6 +1649,9 @@ export function SettingsPage() {
             updSt === "checking" || updSt === "downloading" || updSt === "installing"
               ? { backgroundColor: accent.solid }
               : undefined;
+          const orgUrl = brand.orgUrl || "https://github.com/mio-proxy";
+          const telegramUrl = brand.telegramUrl || "https://t.me/+fwutL7igOTk3ZmFl";
+          const btnIconColor = dark() ? "#E5E5EA" : "#1D1D1F";
 
           return (
             <>
@@ -1675,62 +1680,89 @@ export function SettingsPage() {
                     <Text class="text-[14px] leading-[20px] text-[#636366] dark:text-[#AEAEB2] text-center px-3 mt-0.5">
                       {t("aboutSubtitle")}
                     </Text>
-                    <View class="mt-2">
+                    <View class="flex-row items-center justify-center gap-2 flex-wrap mt-2 px-1">
                       <AppleButton
                         size="sm"
                         variant="secondary"
-                        label={t("aboutOpenGitHub")}
-                        icon={<ExternalLinkIcon size={13} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                        label={t("aboutOrgHomepage")}
+                        icon={<GlobeIcon size={15} color={btnIconColor} />}
+                        onPress={() => void openUrl(orgUrl)}
+                      />
+                      <AppleButton
+                        size="sm"
+                        variant="secondary"
+                        label={t("aboutAppHomepage")}
+                        icon={<GitHubIcon size={15} color={btnIconColor} />}
                         onPress={() => void openUrl(brand.githubUrl)}
+                      />
+                      <AppleButton
+                        size="sm"
+                        variant="secondary"
+                        label={t("aboutTelegramGroup")}
+                        icon={<TelegramIcon size={16} />}
+                        onPress={() => void openUrl(telegramUrl)}
                       />
                     </View>
                   </View>
                 ) : (
-                  <View class="flex-row items-center justify-between gap-3.5 py-1">
-                    <View class="flex-row items-center gap-3.5 flex-1 min-w-0">
-                      {Boolean(appIcon) && (
-                        <View class="w-[52px] h-[52px] rounded-[14px] overflow-hidden shrink-0 shadow-[0_2px_8px_rgba(0,0,0,0.12)]">
-                          <Image src={appIcon} class="w-[52px] h-[52px] object-cover" />
-                        </View>
-                      )}
-                      <View class="flex-1 min-w-0 gap-1">
-                        <Text class="text-[20px] font-semibold tracking-[-0.02em] text-[#1D1D1F] dark:text-[#F5F5F7]">
-                          {brand.appName}
+                  <View class="flex-row items-start gap-3.5 py-1">
+                    {Boolean(appIcon) && (
+                      <View class="w-[52px] h-[52px] rounded-[14px] overflow-hidden shrink-0 mt-0.5 shadow-[0_2px_8px_rgba(0,0,0,0.12)]">
+                        <Image src={appIcon} class="w-[52px] h-[52px] object-cover" />
+                      </View>
+                    )}
+                    <View class="flex-1 min-w-0 gap-1">
+                      <Text class="text-[20px] font-semibold tracking-[-0.02em] text-[#1D1D1F] dark:text-[#F5F5F7]">
+                        {brand.appName}
+                      </Text>
+                      <View class="flex-row items-center gap-2 flex-wrap">
+                        <Text class="text-[12.5px] text-[#515156] dark:text-[#98989D]" style={TABULAR_NUMS_STYLE}>
+                          v{shellMeta.version} · {platformDisplayName()}
+                          {shellMeta.build ? ` (build ${shellMeta.build})` : ""}
+                          {shellMeta.nshVersion ? ` · NSH ${shellMeta.nshVersion}` : ""}
                         </Text>
-                        <View class="flex-row items-center gap-2 flex-wrap">
-                          <Text class="text-[12.5px] text-[#515156] dark:text-[#98989D]" style={TABULAR_NUMS_STYLE}>
-                            v{shellMeta.version} · {platformDisplayName()}
-                            {shellMeta.build ? ` (build ${shellMeta.build})` : ""}
-                            {shellMeta.nshVersion ? ` · NSH ${shellMeta.nshVersion}` : ""}
-                          </Text>
-                          {runningPkg && (
-                            <View class="px-2 py-0.5 rounded-full bg-[#34C759]/14 dark:bg-[#30D158]/20">
-                              <Text class="text-[10.5px] font-semibold text-[#248A3D] dark:text-[#30D158]" style={TABULAR_NUMS_STYLE}>
-                                pkg {runningPkg.version} ({runningPkg.build})
-                              </Text>
-                            </View>
-                          )}
-                          {kernel().installed && (
-                            <View class="px-2 py-0.5 rounded-full bg-black/[0.06] dark:bg-white/[0.10]">
-                              <Text class="text-[11px] font-medium text-[#515156] dark:text-[#AEAEB2]" style={TABULAR_NUMS_STYLE}>
-                                {`${kernel().path.includes("concord") ? "Concord" : brand.kernelName} v${kernel().version} (${formatKernelSourceLabel(kernel().source)})`}
-                              </Text>
-                            </View>
-                          )}
-                        </View>
-                        <Text class="text-[12px] text-[#5C5C62] dark:text-[#8E8E93] line-clamp-2">
-                          {t("aboutSubtitle")}
-                        </Text>
+                        {runningPkg && (
+                          <View class="px-2 py-0.5 rounded-full bg-[#34C759]/14 dark:bg-[#30D158]/20">
+                            <Text class="text-[10.5px] font-semibold text-[#248A3D] dark:text-[#30D158]" style={TABULAR_NUMS_STYLE}>
+                              pkg {runningPkg.version} ({runningPkg.build})
+                            </Text>
+                          </View>
+                        )}
+                        {kernel().installed && (
+                          <View class="px-2 py-0.5 rounded-full bg-black/[0.06] dark:bg-white/[0.10]">
+                            <Text class="text-[11px] font-medium text-[#515156] dark:text-[#AEAEB2]" style={TABULAR_NUMS_STYLE}>
+                              {`${kernel().path.includes("concord") ? "Concord" : brand.kernelName} v${kernel().version} (${formatKernelSourceLabel(kernel().source)})`}
+                            </Text>
+                          </View>
+                        )}
+                      </View>
+                      <Text class="text-[12px] text-[#5C5C62] dark:text-[#8E8E93] line-clamp-2">
+                        {t("aboutSubtitle")}
+                      </Text>
+                      <View class="flex-row items-center gap-2 flex-wrap pt-2">
+                        <AppleButton
+                          size="sm"
+                          variant="secondary"
+                          label={t("aboutOrgHomepage")}
+                          icon={<GlobeIcon size={14} color={btnIconColor} />}
+                          onPress={() => void openUrl(orgUrl)}
+                        />
+                        <AppleButton
+                          size="sm"
+                          variant="secondary"
+                          label={t("aboutAppHomepage")}
+                          icon={<GitHubIcon size={14} color={btnIconColor} />}
+                          onPress={() => void openUrl(brand.githubUrl)}
+                        />
+                        <AppleButton
+                          size="sm"
+                          variant="secondary"
+                          label={t("aboutTelegramGroup")}
+                          icon={<TelegramIcon size={15} />}
+                          onPress={() => void openUrl(telegramUrl)}
+                        />
                       </View>
                     </View>
-
-                    <AppleButton
-                      size="sm"
-                      variant="secondary"
-                      label={t("aboutOpenGitHub")}
-                      icon={<ExternalLinkIcon size={12} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
-                      onPress={() => void openUrl(brand.githubUrl)}
-                    />
                   </View>
                 )}
               </AppleCard>

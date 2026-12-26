@@ -67,7 +67,9 @@ struct ClashConnectionTracker {
 impl ClashConnectionTracker {
     fn reset(&mut self) {
         self.active_by_id.clear();
+        self.active_by_id.shrink_to_fit();
         self.closed_ring.clear();
+        self.closed_ring.shrink_to_fit();
     }
 
     fn normalize_connection(mut conn: serde_json::Value) -> Option<(String, serde_json::Value)> {
@@ -453,16 +455,22 @@ pub fn set_connections_active(active: bool) {
 
 /// Suspend `/traffic`, `/memory`, and `/logs` WebSocket streaming when window is hidden in tray.
 pub fn set_ui_active(active: bool) {
-    let pair = {
+    let (ui_active, ui_cond, telemetry) = {
         let Ok(mgr) = global_mgr().lock() else {
             return;
         };
-        (mgr.ui_active.clone(), mgr.ui_cond.clone())
+        (
+            mgr.ui_active.clone(),
+            mgr.ui_cond.clone(),
+            mgr.telemetry.clone(),
+        )
     };
-    let (ui_active, ui_cond) = pair;
     if let Ok(_guard) = ui_cond.0.lock() {
         ui_active.store(active, Ordering::SeqCst);
         ui_cond.1.notify_all();
+    }
+    if !active && let Ok(mut t) = telemetry.lock() {
+        t.connections_json = None;
     }
 }
 
@@ -1636,6 +1644,12 @@ mod tests {
         assert_eq!(list2[0]["id"], "101");
         assert_eq!(list2[0]["active"], false);
         assert!(list2[0]["closedAt"].as_str().is_some_and(|s| !s.is_empty()));
+
+        tracker.reset();
+        assert!(tracker.active_by_id.is_empty());
+        assert_eq!(tracker.active_by_id.capacity(), 0);
+        assert!(tracker.closed_ring.is_empty());
+        assert_eq!(tracker.closed_ring.capacity(), 0);
     }
 
     #[test]

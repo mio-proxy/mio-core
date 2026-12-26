@@ -10,7 +10,7 @@ use std::sync::{Mutex, OnceLock};
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
-const CACHE_CAPACITY: usize = 256;
+const CACHE_CAPACITY: usize = 128;
 const MAX_BATCH: usize = 16;
 #[cfg(any(windows, target_os = "macos"))]
 const ICON_PIXELS: usize = 32;

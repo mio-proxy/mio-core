@@ -205,10 +205,26 @@ pub fn relaunch_elevated() -> Result<bool, String> {
 pub fn trim_working_set() -> bool {
     #[cfg(target_os = "windows")]
     {
-        use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
-        unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) != 0 }
+        use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapCompact};
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentProcess, SetProcessWorkingSetSize,
+        };
+        unsafe {
+            let heap = GetProcessHeap();
+            if !heap.is_null() {
+                let _ = HeapCompact(heap, 0);
+            }
+            SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) != 0
+        }
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe {
+            libc::malloc_trim(0);
+        }
+        true
+    }
+    #[cfg(not(any(target_os = "windows", all(target_os = "linux", target_env = "gnu"))))]
     {
         true
     }
@@ -382,5 +398,10 @@ mod tests {
                 .unwrap_or(0)
         ));
         assert!(open_directory(&missing.to_string_lossy()).is_ok());
+    }
+
+    #[test]
+    fn trim_working_set_succeeds() {
+        assert!(trim_working_set());
     }
 }

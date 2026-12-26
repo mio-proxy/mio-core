@@ -492,6 +492,9 @@ const zhCN = {
   aboutTitle: "{appName}",
   aboutSubtitle: "{subtitleZh}",
   aboutOpenGitHub: "访问 mio-proxy 仓库",
+  aboutOrgHomepage: "mio-proxy 官网",
+  aboutAppHomepage: "{appName} 官网",
+  aboutTelegramGroup: "Telegram 群组",
 
   trayShowWindow: "显示主窗口",
   trayQuit: "退出 {appName}",
@@ -1168,6 +1171,9 @@ const en: typeof zhCN = {
   aboutTitle: "{appName}",
   aboutSubtitle: "{subtitleEn}",
   aboutOpenGitHub: "Open mio-proxy on GitHub",
+  aboutOrgHomepage: "mio-proxy",
+  aboutAppHomepage: "{appName} Homepage",
+  aboutTelegramGroup: "Telegram Group",
 
   trayShowWindow: "Show {appName} Window",
   trayQuit: "Quit {appName}",

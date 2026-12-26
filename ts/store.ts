@@ -150,7 +150,9 @@ const DEFAULT_BRAND: AppBrandConfig = {
   defaultSubscriptionUa: "sing-box miobox",
   minKernelLabel: "1.14.0",
   kernelTypes: ["stable", "prerelease", "ref1nd-stable", "ref1nd-prerelease"],
+  orgUrl: "https://github.com/mio-proxy",
   githubUrl: "https://github.com/mio-proxy/miobox",
+  telegramUrl: "https://t.me/+fwutL7igOTk3ZmFl",
   subtitleZh: "Mio Proxy · Apple 风格跨平台原生客户端",
   subtitleEn: "Native Apple HIG cross-platform client by Mio Proxy",
 };
@@ -598,7 +600,7 @@ let activeRuntimeEndpoint: PreparedRuntime | null = null;
 let runningCoreElevated = false;
 let uptimeBaselineSecs: number | null = null;
 const inFlightProcessIcons = new Set<string>();
-const PROCESS_ICON_CACHE_LIMIT = 256;
+const PROCESS_ICON_CACHE_LIMIT = 128;
 const PROCESS_ICON_BATCH_SIZE = 8;
 
 export function requestProcessIcons(rawPaths: readonly string[]): void {
@@ -988,6 +990,9 @@ export function onWindowVisibilityChanged(visible: boolean): void {
     stopAutoUpdateTimer();
     lastConnectionsRaw = null;
     if (connections().length > 0) connections.set([]);
+    if (Object.keys(processIcons()).length > 0) {
+      processIcons.set({});
+    }
     trayTrimTimer = setTimeout(() => {
       trayTrimTimer = null;
       if (!windowVisible()) {

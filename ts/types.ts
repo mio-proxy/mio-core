@@ -583,7 +583,9 @@ export interface AppBrandConfig {
   defaultSubscriptionUa: string;
   minKernelLabel?: string;
   kernelTypes: KernelType[];
+  orgUrl?: string;
   githubUrl: string;
+  telegramUrl?: string;
   subtitleZh: string;
   subtitleEn: string;
 }
