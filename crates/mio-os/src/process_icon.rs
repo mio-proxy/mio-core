@@ -52,7 +52,13 @@ impl IconCache {
         }
         self.tick += 1;
         let last_used = self.tick;
-        self.entries.insert(key, CacheEntry { data_uri, last_used });
+        self.entries.insert(
+            key,
+            CacheEntry {
+                data_uri,
+                last_used,
+            },
+        );
     }
 }
 
@@ -180,8 +186,8 @@ fn extract_icon_data_uri(key: &str) -> Option<String> {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::Graphics::Gdi::{
-        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection,
-        DIB_RGB_COLORS, DeleteDC, DeleteObject, SelectObject,
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
+        DeleteDC, DeleteObject, SelectObject,
     };
     use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -192,9 +198,7 @@ fn extract_icon_data_uri(key: &str) -> Option<String> {
         OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
     };
     use windows_sys::Win32::UI::Shell::ExtractIconExW;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        DI_NORMAL, DestroyIcon, DrawIconEx, HICON,
-    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DI_NORMAL, DestroyIcon, DrawIconEx, HICON};
 
     const DRIVE_REMOTE: u32 = 4;
 
@@ -271,7 +275,7 @@ fn extract_icon_data_uri(key: &str) -> Option<String> {
     let mut large: HICON = std::ptr::null_mut();
     let mut small: HICON = std::ptr::null_mut();
     let extracted = unsafe { ExtractIconExW(path_w.as_ptr(), 0, &mut large, &mut small, 1) };
-    if extracted == 0 || (large.is_null() && small.is_null()) {
+    if extracted == 0 || extracted == u32::MAX || (large.is_null() && small.is_null()) {
         return None;
     }
     let icon = if !large.is_null() {
@@ -310,7 +314,14 @@ fn extract_icon_data_uri(key: &str) -> Option<String> {
             bmiColors: [std::mem::zeroed(); 1],
         };
         let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-        let dib = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        let dib = CreateDIBSection(
+            hdc,
+            &bmi,
+            DIB_RGB_COLORS,
+            &mut bits,
+            std::ptr::null_mut(),
+            0,
+        );
         if dib.is_null() || bits.is_null() {
             if !dib.is_null() {
                 DeleteObject(dib);
@@ -321,7 +332,17 @@ fn extract_icon_data_uri(key: &str) -> Option<String> {
         }
         let old_obj = SelectObject(hdc, dib);
         std::ptr::write_bytes(bits as *mut u8, 0, pixel_bytes);
-        let draw_ok = DrawIconEx(hdc, 0, 0, icon, size, size, 0, std::ptr::null_mut(), DI_NORMAL);
+        let draw_ok = DrawIconEx(
+            hdc,
+            0,
+            0,
+            icon,
+            size,
+            size,
+            0,
+            std::ptr::null_mut(),
+            DI_NORMAL,
+        );
         if draw_ok != 0 {
             let src = std::slice::from_raw_parts(bits as *const u8, pixel_bytes);
             let mut any_alpha = false;
@@ -363,93 +384,104 @@ fn extract_icon_data_uri(key: &str) -> Option<String> {
 #[cfg(target_os = "macos")]
 fn extract_icon_data_uri(key: &str) -> Option<String> {
     use objc2::AnyThread;
+    use objc2::rc::autoreleasepool;
     use objc2_app_kit::{
-        NSBitmapImageFileType, NSBitmapImageRep, NSCalibratedRGBColorSpace,
-        NSCompositingOperation, NSGraphicsContext, NSWorkspace,
+        NSBitmapImageFileType, NSBitmapImageRep, NSCalibratedRGBColorSpace, NSCompositingOperation,
+        NSGraphicsContext, NSWorkspace,
     };
     use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
+
+    static EXTRACT_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
     let trimmed = key.trim();
     if trimmed.is_empty() {
         return None;
     }
 
-    let workspace = NSWorkspace::sharedWorkspace();
-    let resolved = if trimmed.starts_with('/') {
-        extract_macos_app_bundle_root(trimmed)
-            .filter(|p| std::path::Path::new(p).exists())
-            .or_else(|| {
-                std::path::Path::new(trimmed)
-                    .exists()
-                    .then(|| trimmed.to_string())
-            })?
-    } else {
-        let apps = workspace.runningApplications();
-        let count = apps.count();
-        let mut found = None;
-        for i in 0..count {
-            let app = apps.objectAtIndex(i);
-            let matches = app
-                .executableURL()
-                .and_then(|u| u.path())
-                .map(|p| {
-                    let s = p.to_string();
-                    extract_process_basename(&s).eq_ignore_ascii_case(trimmed)
-                })
-                .unwrap_or(false);
-            if matches {
-                if let Some(bundle_path) = app.bundleURL().and_then(|u| u.path()) {
-                    found = Some(bundle_path.to_string());
-                    break;
+    // Serialize AppKit icon rendering across Tokio blocking worker threads.
+    let _guard = EXTRACT_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+
+    autoreleasepool(|_| {
+        let workspace = NSWorkspace::sharedWorkspace();
+        let resolved = if trimmed.starts_with('/') {
+            extract_macos_app_bundle_root(trimmed)
+                .filter(|p| std::path::Path::new(p).exists())
+                .or_else(|| {
+                    std::path::Path::new(trimmed)
+                        .exists()
+                        .then(|| trimmed.to_string())
+                })?
+        } else {
+            let apps = workspace.runningApplications();
+            let count = apps.count();
+            let mut found = None;
+            for i in 0..count {
+                let app = apps.objectAtIndex(i);
+                let matches = app
+                    .executableURL()
+                    .and_then(|u| u.path())
+                    .map(|p| {
+                        let s = p.to_string();
+                        extract_process_basename(&s).eq_ignore_ascii_case(trimmed)
+                    })
+                    .unwrap_or(false);
+                if matches {
+                    if let Some(bundle_path) = app.bundleURL().and_then(|u| u.path()) {
+                        found = Some(bundle_path.to_string());
+                        break;
+                    }
                 }
             }
+            found?
+        };
+
+        let image = workspace.iconForFile(&NSString::from_str(&resolved));
+        let px = ICON_PIXELS as isize;
+        let rep = unsafe {
+            NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+                NSBitmapImageRep::alloc(),
+                std::ptr::null_mut(),
+                px,
+                px,
+                8,
+                4,
+                true,
+                false,
+                NSCalibratedRGBColorSpace,
+                0,
+                0,
+            )
+        }?;
+
+        let ctx = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep)?;
+        NSGraphicsContext::saveGraphicsState_class();
+        NSGraphicsContext::setCurrentContext(Some(&ctx));
+        let dst = NSRect::new(
+            NSPoint::new(0.0, 0.0),
+            NSSize::new(ICON_PIXELS as f64, ICON_PIXELS as f64),
+        );
+        let zero = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0));
+        image.drawInRect_fromRect_operation_fraction(
+            dst,
+            zero,
+            NSCompositingOperation::SourceOver,
+            1.0,
+        );
+        ctx.flushGraphics();
+        NSGraphicsContext::restoreGraphicsState_class();
+
+        let props = NSDictionary::new();
+        let png_data =
+            unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props) }?;
+        let bytes = png_data.to_vec();
+        if bytes.is_empty() {
+            return None;
         }
-        found?
-    };
-
-    let image = workspace.iconForFile(&NSString::from_str(&resolved));
-    let px = ICON_PIXELS as isize;
-    let rep = unsafe {
-        NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
-            NSBitmapImageRep::alloc(),
-            std::ptr::null_mut(),
-            px,
-            px,
-            8,
-            4,
-            true,
-            false,
-            NSCalibratedRGBColorSpace,
-            0,
-            0,
-        )
-    }?;
-
-    let ctx = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep)?;
-    NSGraphicsContext::saveGraphicsState_class();
-    NSGraphicsContext::setCurrentContext(Some(&ctx));
-    let dst = NSRect::new(
-        NSPoint::new(0.0, 0.0),
-        NSSize::new(ICON_PIXELS as f64, ICON_PIXELS as f64),
-    );
-    let zero = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0));
-    image.drawInRect_fromRect_operation_fraction(
-        dst,
-        zero,
-        NSCompositingOperation::SourceOver,
-        1.0,
-    );
-    ctx.flushGraphics();
-    NSGraphicsContext::restoreGraphicsState_class();
-
-    let props = NSDictionary::new();
-    let png_data =
-        unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props) }?;
-    let bytes = png_data.to_vec();
-    if bytes.is_empty() {
-        return None;
-    }
-    Some(format!("data:image/png;base64,{}", STANDARD.encode(bytes)))
+        Some(format!("data:image/png;base64,{}", STANDARD.encode(bytes)))
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -473,6 +505,12 @@ fn build_linux_desktop_icon_map() -> HashMap<String, String> {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("desktop") {
+                continue;
+            }
+            let Ok(meta) = std::fs::metadata(&path) else {
+                continue;
+            };
+            if meta.len() == 0 || meta.len() > 64 * 1024 {
                 continue;
             }
             let Ok(content) = std::fs::read_to_string(&path) else {
@@ -526,7 +564,9 @@ fn resolve_linux_png_path(icon: &str) -> Option<std::path::PathBuf> {
     let mut candidates = Vec::new();
     if let Ok(home) = std::env::var("HOME") {
         for sz in ["48x48", "32x32", "64x64"] {
-            candidates.push(format!("{home}/.local/share/icons/hicolor/{sz}/apps/{icon}.png"));
+            candidates.push(format!(
+                "{home}/.local/share/icons/hicolor/{sz}/apps/{icon}.png"
+            ));
         }
     }
     for sz in ["48x48", "32x32", "64x64", "128x128"] {
@@ -663,7 +703,10 @@ mod tests {
 
     #[test]
     fn extract_process_basename_handles_mixed_separators() {
-        assert_eq!(extract_process_basename(r"C:\Windows\explorer.exe"), "explorer.exe");
+        assert_eq!(
+            extract_process_basename(r"C:\Windows\explorer.exe"),
+            "explorer.exe"
+        );
         assert_eq!(extract_process_basename("/usr/bin/curl"), "curl");
         assert_eq!(extract_process_basename("chrome.exe"), "chrome.exe");
     }
