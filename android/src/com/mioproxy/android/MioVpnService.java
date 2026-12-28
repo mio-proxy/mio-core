@@ -34,6 +34,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
@@ -46,6 +47,7 @@ public class MioVpnService extends VpnService {
     public static final String ACTION_STOP = "com.mioproxy.android.action.STOP";
     public static final String EXTRA_START_SEQ = "com.mioproxy.android.extra.START_SEQ";
     public static final String CONFIG_FILE_NAME = "vpn-last-config";
+    public static final String PER_APP_FILE_NAME = "vpn-per-app.json";
     public static final String WANTED_FILE_NAME = "vpn-wanted";
     public static final String STATE_FILE_NAME = "vpn-state.json";
     public static final String MEMORY_FILE_NAME = "vpn-memory";
@@ -159,11 +161,23 @@ public class MioVpnService extends VpnService {
         }
     }
 
-    static void clearWanted(Context context) {
-        File wanted = new File(context.getFilesDir(), WANTED_FILE_NAME);
-        if (wanted.exists()) {
-            wanted.delete();
+    static void writeWanted(Context context, boolean wanted) {
+        if (context == null) {
+            return;
         }
+        File wantedFile = new File(context.getFilesDir(), WANTED_FILE_NAME);
+        try {
+            if (wanted) {
+                writeFileAtomic(wantedFile, "1");
+            } else if (wantedFile.exists()) {
+                wantedFile.delete();
+            }
+        } catch (IOException ignored) {
+        }
+    }
+
+    static void clearWanted(Context context) {
+        writeWanted(context, false);
     }
 
     static boolean isWanted(Context context) {
@@ -232,6 +246,7 @@ public class MioVpnService extends VpnService {
         } catch (Throwable t) {
             Log.w(TAG, "Failed persisting VPN state: " + t.getMessage());
         }
+        MioVpnTileService.requestTileSync(context);
     }
 
     private void writeState(String nextState, long nextStartedAt) {
@@ -403,13 +418,72 @@ public class MioVpnService extends VpnService {
             builder.setMetered(false);
         }
 
-        try {
-            builder.addDisallowedApplication(getPackageName());
-        } catch (PackageManager.NameNotFoundException e) {
-            Log.e(TAG, "Unable to exclude app package from VPN: " + e.getMessage());
+        if (!applyPerAppRules(builder)) {
             return null;
         }
         return builder.establish();
+    }
+
+    private boolean applyPerAppRules(Builder builder) {
+        String selfPkg = getPackageName();
+        String mode = "off";
+        List<String> packages = new ArrayList<>();
+        try {
+            File cfgFile = new File(getFilesDir(), PER_APP_FILE_NAME);
+            if (cfgFile.isFile()) {
+                JSONObject obj = new JSONObject(readFileUtf8(cfgFile));
+                String rawMode = obj.optString("mode", "off").trim().toLowerCase();
+                if ("bypass".equals(rawMode) || "proxy".equals(rawMode)) {
+                    mode = rawMode;
+                }
+                JSONArray arr = obj.optJSONArray("packages");
+                if (arr != null) {
+                    for (int i = 0; i < arr.length(); i++) {
+                        String pkg = arr.optString(i, "").trim();
+                        if (!pkg.isEmpty() && !selfPkg.equals(pkg)) {
+                            packages.add(pkg);
+                        }
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed reading per-app proxy config, falling back to off: " + t.getMessage());
+            mode = "off";
+            packages.clear();
+        }
+
+        if ("proxy".equals(mode)) {
+            int added = 0;
+            for (String pkg : packages) {
+                try {
+                    builder.addAllowedApplication(pkg);
+                    added++;
+                } catch (PackageManager.NameNotFoundException ignored) {
+                }
+            }
+            if (added > 0) {
+                return true;
+            }
+            // Android forbids mixing addAllowedApplication and addDisallowedApplication on the same Builder.
+            Log.w(TAG, "Per-app proxy whitelist matched 0 installed apps; falling back to global mode");
+        }
+
+        try {
+            builder.addDisallowedApplication(selfPkg);
+        } catch (PackageManager.NameNotFoundException e) {
+            Log.e(TAG, "Unable to exclude app package from VPN: " + e.getMessage());
+            return false;
+        }
+
+        if ("bypass".equals(mode)) {
+            for (String pkg : packages) {
+                try {
+                    builder.addDisallowedApplication(pkg);
+                } catch (PackageManager.NameNotFoundException ignored) {
+                }
+            }
+        }
+        return true;
     }
 
     private void closeTunnel() {

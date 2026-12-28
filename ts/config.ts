@@ -1,4 +1,5 @@
 import type {
+  AndroidPerAppMode,
   AppBrandConfig,
   AppPreferences,
   CloudSyncProviderCode,
@@ -277,6 +278,8 @@ export function buildDefaultPreferences(brand: AppBrandConfig): AppPreferences {
     autoCheckAppUpdate: true,
     privacyMode: false,
     agentApiEnabled: false,
+    androidPerAppMode: "off",
+    androidPerAppPackages: [],
     editorFontSize: 13,
     lastApiHost: "",
     lastApiPort: 0,
@@ -298,6 +301,8 @@ export const LOCAL_PREFERENCE_KEYS = [
   "autoCheckAppUpdate",
   "privacyMode",
   "agentApiEnabled",
+  "androidPerAppMode",
+  "androidPerAppPackages",
   "selectedProfileId",
   "lastInstalledKernelType",
   "lastApiHost",
@@ -464,6 +469,18 @@ export function mergeAppPreferences(
     typeof merged.agentApiEnabled === "boolean"
       ? merged.agentApiEnabled
       : defaults.agentApiEnabled;
+  const rawPerAppMode: unknown = merged.androidPerAppMode;
+  const androidPerAppMode: AndroidPerAppMode =
+    rawPerAppMode === "bypass" || rawPerAppMode === "proxy" ? rawPerAppMode : "off";
+  const androidPerAppPackages = Array.isArray(merged.androidPerAppPackages)
+    ? Array.from(
+        new Set(
+          merged.androidPerAppPackages
+            .map((s) => (typeof s === "string" ? s.trim() : ""))
+            .filter((s) => s.length > 0),
+        ),
+      )
+    : [];
   const customRules = sanitizeCustomRules(merged.customRules);
   const dnsOverride = sanitizeDnsOverride(merged.dnsOverride);
   const systemProxyBypass = Array.isArray(merged.systemProxyBypass)
@@ -495,6 +512,8 @@ export function mergeAppPreferences(
     editorFontSize,
     cloudSyncProvider,
     agentApiEnabled,
+    androidPerAppMode,
+    androidPerAppPackages,
   };
 }
 

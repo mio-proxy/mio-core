@@ -50,6 +50,7 @@ import {
   type UpdateProgress,
 } from "./updater";
 import type {
+  AndroidInstalledApp,
   AppBrandConfig,
   AppPreferences,
   BackupPreview,
@@ -2052,6 +2053,7 @@ export async function startService(): Promise<boolean> {
     lastConnectionsRaw = null;
     activeRuntimeEndpoint = prepared;
 
+    await syncAndroidPerAppConfig(preferences());
     await adapter.startCore({
       binPath: kernel.path,
       dataDir: paths.root,
@@ -2292,6 +2294,7 @@ export async function fastRestartCore(options?: {
     lastConnectionsRaw = null;
     activeRuntimeEndpoint = prepared;
 
+    await syncAndroidPerAppConfig(preferences());
     await adapter.startCore({
       binPath: kernel.path,
       dataDir: paths.root,
@@ -2343,6 +2346,7 @@ export async function fastRestartCore(options?: {
         lastCoreLogId = 0;
         lastConnectionsRaw = null;
         activeRuntimeEndpoint = fallbackPrepared;
+        await syncAndroidPerAppConfig(prev);
         await adapter.startCore({
           binPath: kernel.path,
           dataDir: paths.root,
@@ -2492,6 +2496,28 @@ export async function applyLiveConfigReload(options?: { rollbackPrefs?: AppPrefe
   return fastRestartCore(options);
 }
 
+export async function listAndroidAppsAction(): Promise<AndroidInstalledApp[]> {
+  const adapter = activeAdapter;
+  if (!adapter?.listAndroidApps) return [];
+  try {
+    return await adapter.listAndroidApps();
+  } catch {
+    return [];
+  }
+}
+
+export async function syncAndroidPerAppConfig(target?: AppPreferences): Promise<void> {
+  if (platform.os !== "android") return;
+  const adapter = activeAdapter;
+  if (!adapter?.setAndroidPerAppConfig) return;
+  const p = target ?? preferences();
+  try {
+    await adapter.setAndroidPerAppConfig(p.androidPerAppMode, p.androidPerAppPackages);
+  } catch {
+    // Non-fatal: VPN service will fall back safely if file write fails.
+  }
+}
+
 export async function updatePreferences(
   patch: Partial<AppPreferences>,
   options?: { restartCore?: boolean },
@@ -2538,6 +2564,9 @@ export async function updatePreferences(
   if (patch.downloadMirror !== undefined) {
     boundAppUpdateSource = null;
     appUpdateSource.set("");
+  }
+  if (patch.androidPerAppMode !== undefined || patch.androidPerAppPackages !== undefined) {
+    await syncAndroidPerAppConfig(next);
   }
 
   const localKeySet = new Set<string>(LOCAL_PREFERENCE_KEYS);

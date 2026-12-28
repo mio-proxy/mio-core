@@ -3,6 +3,8 @@ package com.mioproxy.android;
 import android.app.ActivityManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.net.VpnService;
 import android.os.Build;
@@ -15,10 +17,13 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
@@ -134,6 +139,70 @@ public final class MioVpnBridge {
             return err != null ? err : "";
         } catch (Throwable t) {
             return t.getMessage() != null ? t.getMessage() : "checkConfig IPC failed";
+        }
+    }
+
+    public static String setPerAppConfig(Context context, String configJson) {
+        if (context == null) {
+            return "missing Android context";
+        }
+        Context app = context.getApplicationContext();
+        String payload = (configJson == null || configJson.trim().isEmpty())
+            ? "{\"mode\":\"off\",\"packages\":[]}"
+            : configJson;
+        try {
+            File file = new File(app.getFilesDir(), MioVpnService.PER_APP_FILE_NAME);
+            MioVpnService.writeFileAtomic(file, payload);
+            return "";
+        } catch (Throwable t) {
+            return t.getMessage() != null ? t.getMessage() : "failed writing per-app config";
+        }
+    }
+
+    public static String listInstalledApps(Context context) {
+        if (context == null) {
+            return "[]";
+        }
+        Context app = context.getApplicationContext();
+        String selfPkg = app.getPackageName();
+        PackageManager pm = app.getPackageManager();
+        try {
+            List<ApplicationInfo> infos = pm.getInstalledApplications(PackageManager.GET_META_DATA);
+            List<JSONObject> entries = new ArrayList<>();
+            for (ApplicationInfo ai : infos) {
+                if (ai == null || ai.packageName == null || ai.packageName.isEmpty()) {
+                    continue;
+                }
+                if (selfPkg.equals(ai.packageName)) {
+                    continue;
+                }
+                CharSequence rawLabel = pm.getApplicationLabel(ai);
+                String label = (rawLabel != null && rawLabel.length() > 0)
+                    ? rawLabel.toString().trim()
+                    : ai.packageName;
+                boolean isSystem =
+                    ((ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0) &&
+                    ((ai.flags & ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0);
+                JSONObject item = new JSONObject();
+                item.put("packageName", ai.packageName);
+                item.put("label", label);
+                item.put("system", isSystem);
+                entries.add(item);
+            }
+            entries.sort(
+                Comparator
+                    .<JSONObject, Boolean>comparing(o -> o.optBoolean("system", false))
+                    .thenComparing(o -> o.optString("label", "").toLowerCase())
+                    .thenComparing(o -> o.optString("packageName", ""))
+            );
+            JSONArray out = new JSONArray();
+            for (JSONObject item : entries) {
+                out.put(item);
+            }
+            return out.toString();
+        } catch (Throwable t) {
+            Log.w(TAG, "listInstalledApps failed: " + t.getMessage());
+            return "[]";
         }
     }
 

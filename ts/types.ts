@@ -199,6 +199,14 @@ export const CloudSyncProvider = {
   S3: 1,
 } as const satisfies Record<string, CloudSyncProviderCode>;
 
+export type AndroidPerAppMode = "off" | "bypass" | "proxy";
+
+export interface AndroidInstalledApp {
+  packageName: string;
+  label: string;
+  system: boolean;
+}
+
 export interface LocalPreferences {
   language: LanguageCode;
   theme: ThemeMode;
@@ -212,6 +220,8 @@ export interface LocalPreferences {
   autoCheckAppUpdate: boolean;
   privacyMode: boolean;
   agentApiEnabled: boolean;
+  androidPerAppMode: AndroidPerAppMode;
+  androidPerAppPackages: string[];
   selectedProfileId: string | null;
   lastInstalledKernelType: KernelType | null;
   lastApiHost: string;
@@ -782,6 +792,8 @@ export interface ProxyCoreAdapter {
   closeAllConnections(): Promise<void>;
 
   buildWebUiUrl(host: string, port: number, secret: string): string;
+  listAndroidApps?(): Promise<AndroidInstalledApp[]>;
+  setAndroidPerAppConfig?(mode: AndroidPerAppMode, packages: string[]): Promise<void>;
   configureWebUiBootstrap?(
     host: string,
     port: number,

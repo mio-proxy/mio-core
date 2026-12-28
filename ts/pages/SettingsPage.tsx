@@ -16,6 +16,7 @@ import { AgentApiSettingsSection } from "../components/AgentApiSettingsSection";
 import { BackupSyncSection } from "../components/BackupSyncSection";
 import { refreshAgentApiStatus } from "../agentApiBridge";
 import {
+  CheckIcon,
   ChevronRightIcon,
   CopyIcon,
   DownloadIcon,
@@ -26,6 +27,7 @@ import {
   GlobeIcon,
   RefreshCwIcon,
   RotateCcwIcon,
+  SearchIcon,
   ShieldIcon,
   SlidersIcon,
   TelegramIcon,
@@ -84,6 +86,7 @@ import {
   kernelInfo,
   latestKernelCheck,
   launchUwpLoopbackToolAction,
+  listAndroidAppsAction,
   onAboutTabOpened,
   openDataDirectory,
   preferences,
@@ -104,6 +107,8 @@ import {
   uwpLoopbackStatus,
 } from "../store";
 import type {
+  AndroidInstalledApp,
+  AndroidPerAppMode,
   DownloadMirrorMode,
   GeoipDataSourceCode,
   GeositeDataSourceCode,
@@ -209,11 +214,81 @@ export function SettingsPage() {
 
   const showPathInput = signal(false);
   const customPathDraft = signal("");
-  const mobileEditSheet = signal<null | "ua" | "port" | "urltest">(null);
+  const mobileEditSheet = signal<null | "ua" | "port" | "urltest" | "perapp">(null);
   const uaDraft = signal(prefs().subscriptionUserAgent || brand.defaultSubscriptionUa);
   const mobilePortDraft = signal(String(prefs().mixedPort));
   const urlTestUrlDraft = signal(prefs().urlTestUrl || DEFAULT_URL_TEST_URL);
   const urlTestTimeoutDraft = signal(String(prefs().urlTestTimeoutMs || DEFAULT_URL_TEST_TIMEOUT_MS));
+  const perAppModeDraft = signal<AndroidPerAppMode>(prefs().androidPerAppMode ?? "off");
+  const perAppSelectedDraft = signal<string[]>([...(prefs().androidPerAppPackages ?? [])]);
+  const perAppSearchDraft = signal("");
+  const perAppShowSystem = signal(false);
+  const perAppApps = signal<AndroidInstalledApp[]>([]);
+  const perAppLoading = signal(false);
+
+  const openPerAppSheet = () => {
+    perAppModeDraft.set(prefs().androidPerAppMode ?? "off");
+    perAppSelectedDraft.set([...(prefs().androidPerAppPackages ?? [])]);
+    perAppSearchDraft.set("");
+    mobileEditSheet.set("perapp");
+    if (perAppApps().length === 0 && !perAppLoading()) {
+      perAppLoading.set(true);
+      void listAndroidAppsAction()
+        .then((list) => {
+          perAppApps.set(list);
+        })
+        .finally(() => {
+          perAppLoading.set(false);
+        });
+    }
+  };
+
+  const togglePerAppPackage = (pkg: string) => {
+    perAppSelectedDraft.update((prev) =>
+      prev.includes(pkg) ? prev.filter((item) => item !== pkg) : [...prev, pkg],
+    );
+  };
+
+  const commitPerAppSettings = () => {
+    const mode = perAppModeDraft();
+    const packages = Array.from(new Set(perAppSelectedDraft().filter(Boolean)));
+    void updatePreferences(
+      { androidPerAppMode: mode, androidPerAppPackages: packages },
+      { restartCore: serviceStatus() === "running" },
+    );
+    addToast("success", t("androidPerAppSaved"));
+    mobileEditSheet.set(null);
+  };
+
+  const perAppSummaryLabel = () => {
+    const mode = prefs().androidPerAppMode ?? "off";
+    const count = (prefs().androidPerAppPackages ?? []).length;
+    if (mode === "bypass") return t("androidPerAppSummaryBypass", { count: String(count) });
+    if (mode === "proxy") return t("androidPerAppSummaryProxy", { count: String(count) });
+    return t("androidPerAppOff");
+  };
+
+  const filteredPerAppApps = (): AndroidInstalledApp[] => {
+    const q = perAppSearchDraft().trim().toLowerCase();
+    const showSys = perAppShowSystem();
+    const selectedSet = new Set(perAppSelectedDraft());
+    return perAppApps()
+      .filter((app) => {
+        if (!showSys && app.system && !selectedSet.has(app.packageName)) return false;
+        if (!q) return true;
+        return (
+          app.label.toLowerCase().includes(q) ||
+          app.packageName.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        const aSel = selectedSet.has(a.packageName) ? 0 : 1;
+        const bSel = selectedSet.has(b.packageName) ? 0 : 1;
+        if (aSel !== bSel) return aSel - bSel;
+        if (a.system !== b.system) return a.system ? 1 : -1;
+        return a.label.localeCompare(b.label);
+      });
+  };
 
   if (isMobile) {
     BackHandler.on("press", () => {
@@ -904,6 +979,27 @@ export function SettingsPage() {
                       accessibilityLabel={t("logLevel")}
                       onChange={(val) => void updatePreferences({ coreLogLevel: val as LogLevel }, { restartCore: true })}
                     />
+                  </View>
+
+                  <View
+                    role="button"
+                    accessible
+                    accessibilityLabel={t("androidPerAppTitle")}
+                    onPress={openPerAppSheet}
+                    class="px-4 py-3.5 min-h-[58px] border-t border-black/[0.06] dark:border-white/[0.07] flex-row items-center justify-between gap-3 active:bg-black/[0.04] dark:active:bg-white/[0.06]"
+                  >
+                    <View class="flex-row items-center gap-3 shrink-0">
+                      <MobileSettingIcon bg="#5856D6" icon={<ShieldIcon size={17} color="#FFFFFF" />} />
+                      <Text class="text-[16.5px] font-medium text-[#000000] dark:text-[#FFFFFF]">
+                        {t("androidPerAppTitle")}
+                      </Text>
+                    </View>
+                    <View class="flex-row items-center gap-1.5 flex-1 min-w-0 justify-end">
+                      <Text class="text-[14.5px] text-[#636366] dark:text-[#AEAEB2] truncate">
+                        {perAppSummaryLabel()}
+                      </Text>
+                      <ChevronRightIcon size={16} color={dark() ? "#8E8E93" : "#AEAEB2"} />
+                    </View>
                   </View>
                 </View>
               </AppleCard>
@@ -2096,6 +2192,138 @@ export function SettingsPage() {
                       commitUrlTestSettings();
                       mobileEditSheet.set(null);
                     }}
+                  />
+                </View>
+              </>
+            )}
+
+            {mobileEditSheet() === "perapp" && (
+              <>
+                <View class="flex-col gap-1">
+                  <Text class="text-[18px] font-semibold text-[#000000] dark:text-[#FFFFFF]">
+                    {t("androidPerAppTitle")}
+                  </Text>
+                  <Text class="text-[13px] text-[#636366] dark:text-[#AEAEB2]">
+                    {perAppModeDraft() === "bypass"
+                      ? t("androidPerAppDescBypass")
+                      : perAppModeDraft() === "proxy"
+                        ? t("androidPerAppDescProxy")
+                        : t("androidPerAppDescOff")}
+                  </Text>
+                </View>
+
+                <AppleSegmented<AndroidPerAppMode>
+                  size="sm"
+                  class="w-full"
+                  value={perAppModeDraft()}
+                  options={[
+                    { value: "off", label: t("androidPerAppOff") },
+                    { value: "bypass", label: t("androidPerAppBypass") },
+                    { value: "proxy", label: t("androidPerAppProxy") },
+                  ]}
+                  onChange={(m) => perAppModeDraft.set(m)}
+                />
+
+                {perAppModeDraft() !== "off" && (
+                  <View class="flex-col gap-2.5">
+                    <View class="flex-row items-center gap-2 px-3 h-[40px] rounded-[11px] bg-[#F2F2F7] dark:bg-[#2C2C2E]">
+                      <SearchIcon size={15} color={dark() ? "#AEAEB2" : "#636366"} />
+                      <Input
+                        value={perAppSearchDraft()}
+                        onChange={({ value }) => perAppSearchDraft.set(value)}
+                        placeholder={t("androidPerAppSearchPlaceholder")}
+                        class="flex-1 text-[14.5px] text-[#000000] dark:text-[#FFFFFF]"
+                      />
+                    </View>
+
+                    <View class="flex-row items-center justify-between gap-2">
+                      <View class="flex-row items-center gap-2">
+                        <Text class="text-[13.5px] text-[#636366] dark:text-[#AEAEB2]">
+                          {t("androidPerAppShowSystem")}
+                        </Text>
+                        <AppleSwitch
+                          checked={perAppShowSystem()}
+                          accessibilityLabel={t("androidPerAppShowSystem")}
+                          onChange={(next) => perAppShowSystem.set(next)}
+                        />
+                      </View>
+                      {perAppSelectedDraft().length > 0 && (
+                        <AppleButton
+                          size="sm"
+                          variant="ghost"
+                          label={`${t("androidPerAppClear")} (${perAppSelectedDraft().length})`}
+                          onPress={() => perAppSelectedDraft.set([])}
+                        />
+                      )}
+                    </View>
+
+                    <Scroll class="max-h-[260px] rounded-[12px] bg-[#F2F2F7]/70 dark:bg-[#2C2C2E]/60">
+                      {perAppLoading() ? (
+                        <View class="py-8 items-center justify-center">
+                          <Text class="text-[14px] text-[#636366] dark:text-[#AEAEB2]">
+                            {t("androidPerAppLoading")}
+                          </Text>
+                        </View>
+                      ) : filteredPerAppApps().length === 0 ? (
+                        <View class="py-8 items-center justify-center">
+                          <Text class="text-[14px] text-[#636366] dark:text-[#AEAEB2]">
+                            {t("androidPerAppEmpty")}
+                          </Text>
+                        </View>
+                      ) : (
+                        <View class="flex-col">
+                          {filteredPerAppApps().map((app, idx) => {
+                            const selected = perAppSelectedDraft().includes(app.packageName);
+                            return (
+                              <View
+                                role="button"
+                                accessible
+                                accessibilityLabel={app.label}
+                                onPress={() => togglePerAppPackage(app.packageName)}
+                                class={`px-3.5 py-2.5 flex-row items-center justify-between gap-2.5 active:bg-black/[0.06] dark:active:bg-white/[0.08] ${
+                                  idx > 0 ? "border-t border-black/[0.06] dark:border-white/[0.08]" : ""
+                                }`}
+                              >
+                                <View class="flex-1 min-w-0">
+                                  <Text class="text-[14.5px] font-medium text-[#000000] dark:text-[#FFFFFF] truncate">
+                                    {app.label}
+                                  </Text>
+                                  <Text class="text-[11.5px] text-[#636366] dark:text-[#AEAEB2] truncate">
+                                    {app.packageName}
+                                  </Text>
+                                </View>
+                                <View
+                                  class={`w-[22px] h-[22px] rounded-full items-center justify-center shrink-0 border ${
+                                    selected
+                                      ? "bg-[#007AFF] border-[#007AFF]"
+                                      : "border-black/[0.22] dark:border-white/[0.26]"
+                                  }`}
+                                >
+                                  {selected && <CheckIcon size={13} color="#FFFFFF" />}
+                                </View>
+                              </View>
+                            );
+                          })}
+                        </View>
+                      )}
+                    </Scroll>
+                  </View>
+                )}
+
+                <View class="flex-row items-center gap-2.5 pt-1">
+                  <AppleButton
+                    size="md"
+                    variant="secondary"
+                    class="flex-1"
+                    label={t("cancel")}
+                    onPress={() => mobileEditSheet.set(null)}
+                  />
+                  <AppleButton
+                    size="md"
+                    variant="primary"
+                    class="flex-1"
+                    label={t("confirm")}
+                    onPress={commitPerAppSettings}
                   />
                 </View>
               </>

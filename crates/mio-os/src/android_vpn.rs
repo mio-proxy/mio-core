@@ -179,6 +179,57 @@ mod imp {
         })
     }
 
+    pub fn set_per_app_config(config_json: &str) -> Result<(), String> {
+        with_env(|env, context| {
+            let bridge = load_bridge_class(env, context)?;
+            let jcfg = env.new_string(config_json).map_err(jni_err)?;
+            let obj = env
+                .call_static_method(
+                    &bridge,
+                    "setPerAppConfig",
+                    "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;",
+                    &[JValue::Object(context), JValue::Object(&JObject::from(jcfg))],
+                )
+                .and_then(|v| v.l())
+                .map_err(jni_err)?;
+            if obj.is_null() {
+                return Ok(());
+            }
+            let jstr = JString::from(obj);
+            let err: String = env.get_string(&jstr).map_err(jni_err)?.into();
+            if err.trim().is_empty() {
+                Ok(())
+            } else {
+                Err(err)
+            }
+        })
+    }
+
+    pub fn list_installed_apps() -> Result<String, String> {
+        with_env(|env, context| {
+            let bridge = load_bridge_class(env, context)?;
+            let obj = env
+                .call_static_method(
+                    &bridge,
+                    "listInstalledApps",
+                    "(Landroid/content/Context;)Ljava/lang/String;",
+                    &[JValue::Object(context)],
+                )
+                .and_then(|v| v.l())
+                .map_err(jni_err)?;
+            if obj.is_null() {
+                return Ok("[]".to_string());
+            }
+            let jstr = JString::from(obj);
+            let s: String = env.get_string(&jstr).map_err(jni_err)?.into();
+            if s.trim().is_empty() {
+                Ok("[]".to_string())
+            } else {
+                Ok(s)
+            }
+        })
+    }
+
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_mioproxy_android_MioVpnBridge_nativeInit(
         _env: JNIEnv,
@@ -200,7 +251,8 @@ mod imp {
 
 #[cfg(target_os = "android")]
 pub use imp::{
-    check_config, core_version, ensure_jni_linked, request_vpn_start, request_vpn_stop, vpn_status,
+    check_config, core_version, ensure_jni_linked, list_installed_apps, request_vpn_start,
+    request_vpn_stop, set_per_app_config, vpn_status,
 };
 
 #[cfg(not(target_os = "android"))]
@@ -229,4 +281,14 @@ pub fn core_version() -> Result<String, String> {
 #[cfg(not(target_os = "android"))]
 pub fn check_config(_config: &str, _data_dir: &str) -> Result<(), String> {
     Err("Android VpnService is only available on Android".to_string())
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn set_per_app_config(_config_json: &str) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn list_installed_apps() -> Result<String, String> {
+    Ok("[]".to_string())
 }

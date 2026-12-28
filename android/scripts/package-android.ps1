@@ -246,17 +246,27 @@ $alignedApk = Join-Path $work 'aligned.apk'
 & $zipalign -f -p 4 $unsignedApk $alignedApk
 if ($LASTEXITCODE -ne 0) { throw "zipalign failed (exit $LASTEXITCODE)" }
 
-$keystore = Join-Path $env:USERPROFILE '.android\debug.keystore'
-if (-not (Test-Path $keystore)) {
-  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $keystore) | Out-Null
-  & $keytool -genkeypair -keystore $keystore -storepass android -keypass android `
-    -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 `
-    -dname "CN=Android Debug,O=Android,C=US" | Out-Null
-  if ($LASTEXITCODE -ne 0) { throw "keytool failed creating debug keystore" }
+$keystore = $env:ANDROID_KEYSTORE_PATH
+$keystorePass = if ($env:ANDROID_KEYSTORE_PASS) { $env:ANDROID_KEYSTORE_PASS } else { 'android' }
+$keyAlias = if ($env:ANDROID_KEY_ALIAS) { $env:ANDROID_KEY_ALIAS } else { 'androiddebugkey' }
+$keyPass = if ($env:ANDROID_KEY_PASS) { $env:ANDROID_KEY_PASS } else { $keystorePass }
+
+if ([string]::IsNullOrWhiteSpace($keystore) -or -not (Test-Path $keystore)) {
+  $keystore = Join-Path $env:USERPROFILE '.android\debug.keystore'
+  $keystorePass = 'android'
+  $keyAlias = 'androiddebugkey'
+  $keyPass = 'android'
+  if (-not (Test-Path $keystore)) {
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $keystore) | Out-Null
+    & $keytool -genkeypair -keystore $keystore -storepass android -keypass android `
+      -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 `
+      -dname "CN=Android Debug,O=Android,C=US" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "keytool failed creating debug keystore" }
+  }
 }
 
 $signedApk = Join-Path $OutDir "$appName-android-$Abi.apk"
-& $apksigner sign --ks $keystore --ks-pass pass:android --key-pass pass:android --out $signedApk $alignedApk
+& $apksigner sign --ks $keystore --ks-pass "pass:$keystorePass" --ks-key-alias $keyAlias --key-pass "pass:$keyPass" --out $signedApk $alignedApk
 if ($LASTEXITCODE -ne 0) { throw "apksigner sign failed (exit $LASTEXITCODE)" }
 
 Write-Host "==> Verifying signed APK"
@@ -272,6 +282,9 @@ if ($xmlDump -notmatch 'com\.mioproxy\.android\.MioVpnService') {
 }
 if ($xmlDump -notmatch 'com\.mioproxy\.android\.MioVpnProvider') {
   throw "Signed APK is missing MioVpnProvider declaration!"
+}
+if ($xmlDump -notmatch 'com\.mioproxy\.android\.MioVpnTileService') {
+  throw "Signed APK is missing MioVpnTileService declaration!"
 }
 if ($xmlDump -notmatch ':vpn') {
   throw "Signed APK is missing :vpn process isolation!"
