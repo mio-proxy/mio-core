@@ -26,6 +26,7 @@ import {
   splitAppPreferences,
 } from "./config";
 import { DEFAULT_CONNECTIVITY_TARGETS, probeAllTargets } from "./connectivity";
+import { fetchOutboundIp } from "./outboundIp";
 import { formatBytes } from "./format";
 import { translate, type TranslationKey } from "./i18n";
 import { parseExternalImportInput } from "./importLink";
@@ -79,6 +80,7 @@ import type {
   LogSource,
   NavTab,
   OutboundGroup,
+  OutboundIpState,
   OutboundMode,
   OutboundNode,
   OverrideItem,
@@ -479,6 +481,11 @@ export const ioSummary = signal<InboundOutboundSummary>({ inboundCount: 0, outbo
 export const connectivityResults = signal<ConnectivityResult[]>(
   DEFAULT_CONNECTIVITY_TARGETS.map((t) => ({ ...t })),
 );
+export const outboundIp = signal<OutboundIpState>({
+  loading: false,
+  info: null,
+  error: null,
+});
 
 export const groups = signal<OutboundGroup[]>([]);
 const connectionsStreaming = computed(
@@ -668,6 +675,8 @@ let lastNotifiedUpdateVersion: string | null = null;
 let trayTrimTimer: ReturnType<typeof setTimeout> | null = null;
 let connectivityProbeTimer: ReturnType<typeof setTimeout> | null = null;
 let connectivityTestSeq = 0;
+let outboundIpProbeTimer: ReturnType<typeof setTimeout> | null = null;
+let outboundIpSeq = 0;
 let initialized = false;
 
 function cancelScheduledConnectivityProbe(): void {
@@ -683,6 +692,23 @@ function scheduleConnectivityProbe(delayMs = 450): void {
     connectivityProbeTimer = null;
     if (serviceStatus() === "running") {
       void testConnectivityAll();
+    }
+  }, delayMs);
+}
+
+function cancelScheduledOutboundIpProbe(): void {
+  if (outboundIpProbeTimer !== null) {
+    clearTimeout(outboundIpProbeTimer);
+    outboundIpProbeTimer = null;
+  }
+}
+
+function scheduleOutboundIpProbe(delayMs = 600): void {
+  cancelScheduledOutboundIpProbe();
+  outboundIpProbeTimer = setTimeout(() => {
+    outboundIpProbeTimer = null;
+    if (serviceStatus() === "running" && windowVisible()) {
+      void refreshOutboundIp({ silent: true });
     }
   }, delayMs);
 }
@@ -1004,6 +1030,9 @@ export function onWindowVisibilityChanged(visible: boolean): void {
     if (serviceStatus() === "running") {
       pollOnce();
       startCorePolling();
+      if (!outboundIp().info && !outboundIp().loading) {
+        scheduleOutboundIpProbe(300);
+      }
     }
     startAutoUpdateTimer();
     if (preferences().autoCheckAppUpdate) {
@@ -1899,6 +1928,9 @@ export async function shutdownCleanup(): Promise<void> {
   stopAppUpdatePeriodicTimer();
   cancelScheduledConnectivityProbe();
   connectivityTestSeq++;
+  cancelScheduledOutboundIpProbe();
+  outboundIpSeq++;
+  outboundIp.set({ loading: false, info: null, error: null });
   if (activeAdapter) {
     if (serviceStatus() === "running") {
       await activeAdapter.stopCore().catch(() => undefined);
@@ -2104,6 +2136,7 @@ export async function startService(): Promise<boolean> {
     await refreshGroups();
     await restoreProfileSelections(adapter, latestProf, groups());
     scheduleConnectivityProbe();
+    scheduleOutboundIpProbe(650);
 
     if (needsRefresh && preferences().useProxyForRemoteUpdates) {
       const targetId = latestProf.id;
@@ -2151,6 +2184,9 @@ export async function stopService(): Promise<void> {
   connectivityResults.update((items) =>
     items.map((item) => (item.testing ? { ...item, testing: false } : item)),
   );
+  cancelScheduledOutboundIpProbe();
+  outboundIpSeq++;
+  outboundIp.set({ loading: false, info: null, error: null });
   stopCorePolling();
   try {
     await adapter.stopCore();
@@ -2637,6 +2673,7 @@ export async function updatePreferences(
       if (next.autoDisconnectOnSwitch) {
         await adapter.closeAllConnections().catch(() => undefined);
       }
+      scheduleOutboundIpProbe(500);
     } catch {
       await fastRestartCore({ rollbackPrefs: prev, reason: "mode" });
     }
@@ -2891,6 +2928,7 @@ export async function selectProfile(id: string): Promise<void> {
     const reloaded = await applyLiveConfigReload();
     if (reloaded) {
       scheduleConnectivityProbe();
+      scheduleOutboundIpProbe(650);
     }
   }
 }
@@ -3847,6 +3885,9 @@ export async function selectGroupNode(groupName: string, nodeName: string): Prom
   if (preferences().autoDisconnectOnSwitch) {
     await adapter.closeAllConnections().catch(() => undefined);
   }
+  if (serviceStatus() === "running") {
+    scheduleOutboundIpProbe(500);
+  }
 }
 
 export async function unfixGroupNode(groupName: string): Promise<void> {
@@ -3861,6 +3902,7 @@ export async function unfixGroupNode(groupName: string): Promise<void> {
   if (preferences().autoDisconnectOnSwitch) {
     await adapter.closeAllConnections().catch(() => undefined);
   }
+  scheduleOutboundIpProbe(500);
 }
 
 export async function testGroupNodes(groupName: string): Promise<void> {
@@ -3946,6 +3988,32 @@ export async function testConnectivityAll(): Promise<void> {
       })),
     );
   }
+}
+
+export async function refreshOutboundIp(opts?: { silent?: boolean }): Promise<void> {
+  const adapter = requireAdapter();
+  const seq = ++outboundIpSeq;
+  outboundIp.update((prev) => ({ ...prev, loading: true, error: null }));
+  const activePort = serviceStatus() === "running" ? preferences().mixedPort : undefined;
+  try {
+    const info = await fetchOutboundIp(adapter, activePort, 4500);
+    if (seq !== outboundIpSeq) return;
+    outboundIp.set({ loading: false, info, error: null });
+  } catch (err) {
+    if (seq !== outboundIpSeq) return;
+    const msg = err instanceof Error ? err.message : String(err);
+    outboundIp.update((prev) => ({ loading: false, info: prev.info, error: msg }));
+    if (!opts?.silent) {
+      addToast("error", t("cardOutboundIp"), msg);
+    }
+  }
+}
+
+export async function copyOutboundIp(): Promise<void> {
+  const ip = outboundIp().info?.ip?.trim();
+  if (!ip) return;
+  await Clipboard.writeText(ip);
+  addToast("success", t("outboundIpCopied"));
 }
 
 export async function closeConnectionById(id: string): Promise<void> {
@@ -4111,6 +4179,7 @@ async function tryReattachExistingCore(dataRoot: string): Promise<boolean> {
     lastGroupsRevision = 0;
     await refreshGroups().catch(() => undefined);
     scheduleConnectivityProbe();
+    scheduleOutboundIpProbe(450);
     return true;
   } catch {
     await persistLastApiEndpoint(null);
@@ -4944,6 +5013,9 @@ export async function clearCloudSyncAction(input: SaveCloudSyncInput): Promise<b
 }
 
 export async function resetAllDataAction(): Promise<void> {
+  cancelScheduledOutboundIpProbe();
+  outboundIpSeq++;
+  outboundIp.set({ loading: false, info: null, error: null });
   await stopService();
   const paths = await ensureAppDirs();
   for (const p of profiles()) {

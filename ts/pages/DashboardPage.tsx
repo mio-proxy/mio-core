@@ -10,17 +10,21 @@ import {
   CircularIconButton,
   TABULAR_NUMS_STYLE,
   TrafficChart,
+  cardSurfaceClass,
   isDark,
 } from "../components/AppleUI";
+import { OutboundMapCanvas } from "../components/OutboundMapCanvas";
 import {
   ActivityIcon,
   CheckIcon,
   ChevronRightIcon,
+  CopyIcon,
   EditIcon,
   FileCodeIcon,
   GlobeIcon,
   PauseIcon,
   PlayIcon,
+  RefreshCwIcon,
   RotateCcwIcon,
   StopSquareIcon,
   TerminalIcon,
@@ -30,10 +34,17 @@ import {
 } from "../components/Icons";
 import { formatBytes, formatDateTime, formatSpeed, formatUptime } from "../format";
 import {
+  formatCoordinates,
+  formatOutboundAsnIsp,
+  formatOutboundLocation,
+} from "../outboundIp";
+import { maskDomainOrIp } from "../privacy";
+import {
   activeTab,
   availableModes,
   connections,
   connectivityResults,
+  copyOutboundIp,
   copyProxyCommand,
   getAppBrand,
   getCoreCapabilities,
@@ -44,9 +55,12 @@ import {
   logs,
   openTerminalWithCurrentProxy,
   openWebUIInBrowser,
+  outboundIp,
   preferences,
+  privacyMode,
   privilegeStatus,
   profiles,
+  refreshOutboundIp,
   requestTunToggle,
   resetRuntimeOverrides,
   selectProfile,
@@ -103,14 +117,16 @@ export function DashboardPage() {
     }
   };
 
-  const modeDescription = () => {
-    switch (prefs().outboundMode) {
+  const getModeMeta = (mode: OutboundMode): { label: string; desc: string } => {
+    switch (mode.toLowerCase()) {
       case "global":
-        return t("modeGlobalDesc");
+        return { label: t("modeGlobal"), desc: t("modeGlobalDesc") };
       case "direct":
-        return t("modeDirectDesc");
+        return { label: t("modeDirect"), desc: t("modeDirectDesc") };
+      case "rule":
+        return { label: t("modeRule"), desc: t("modeRuleDesc") };
       default:
-        return t("modeRuleDesc");
+        return { label: mode, desc: "" };
     }
   };
 
@@ -241,12 +257,285 @@ export function DashboardPage() {
     </AppleCard>
   );
 
+  const renderOutboundIpCard = () => {
+    const ipState = () => outboundIp();
+    const info = () => ipState().info;
+    const masked = () => privacyMode();
+    const accent = () => useAccentPalette();
+    const badgeLabel = () => (info()?.viaProxy ? t("outboundIpViaProxy") : t("outboundIpDirect"));
+    const ccText = () => {
+      const cur = info();
+      if (!cur) return "--";
+      return masked() ? "••" : cur.countryCode || "--";
+    };
+    const coordsText = () => {
+      const cur = info();
+      if (!cur) return "";
+      const c = formatCoordinates(cur.latitude, cur.longitude, masked());
+      return c ? (masked() ? c : `${c} · ${cur.source}`) : masked() ? "" : cur.source;
+    };
+
+    return (
+      <View
+        class={`rounded-[14px] ${cardSurfaceClass()} relative overflow-hidden flex-[1.6] min-w-0 flex-col`}
+      >
+        <View class="pointer-events-none absolute inset-0">
+          <OutboundMapCanvas
+            latitude={masked() ? null : (info()?.latitude ?? null)}
+            longitude={masked() ? null : (info()?.longitude ?? null)}
+            active={Boolean(info()?.viaProxy)}
+            loading={ipState().loading}
+            accentColor={accent().solid}
+            focusX={0.75}
+            focusY={0.54}
+          />
+        </View>
+
+        <View class="relative flex-1 flex-col justify-between px-4 pt-3.5 pb-4 min-w-0">
+          <View class="flex-row items-center justify-between gap-2">
+            <View class="flex-row items-center gap-2 min-w-0">
+              <Text class="text-[13px] font-semibold tracking-[-0.01em] text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
+                {t("cardOutboundIp")}
+              </Text>
+              {info() && (
+                <View
+                  class="px-2 py-0.5 rounded-full shrink-0"
+                  style={{
+                    backgroundColor: info()?.viaProxy
+                      ? dark()
+                        ? "rgba(48,209,88,0.22)"
+                        : "rgba(26,127,55,0.14)"
+                      : dark()
+                        ? "rgba(255,255,255,0.12)"
+                        : "rgba(0,0,0,0.07)",
+                  }}
+                >
+                  <Text
+                    class={`text-[10.5px] font-semibold ${
+                      info()?.viaProxy
+                        ? "text-[#146C2E] dark:text-[#30D158]"
+                        : "text-[#515156] dark:text-[#AEAEB2]"
+                    }`}
+                  >
+                    {badgeLabel()}
+                  </Text>
+                </View>
+              )}
+            </View>
+
+            <View
+              role="button"
+              accessible
+              accessibilityLabel={t("outboundIpRefresh")}
+              onPress={() => {
+                if (!ipState().loading) void refreshOutboundIp();
+              }}
+              class={`w-[28px] h-[28px] rounded-full items-center justify-center shrink-0 border transition-all duration-150 active:scale-[0.94] bg-white/82 hover:bg-white/95 border-black/[0.09] shadow-[0_1px_2px_rgba(0,0,0,0.06)] dark:bg-[#1C1C1E]/80 dark:hover:bg-[#2C2C2E]/95 dark:border-white/[0.14] ${
+                ipState().loading ? "opacity-60" : ""
+              }`}
+            >
+              <View class={ipState().loading ? "animate-pulse motion-reduce:animate-none" : ""}>
+                <RefreshCwIcon size={13} color={dark() ? "#F5F5F7" : "#1D1D1F"} />
+              </View>
+            </View>
+          </View>
+
+          <View class="flex-col gap-1 max-w-[64%] min-w-0 pb-0.5">
+            {(() => {
+              const cur = info();
+              if (!cur) {
+                return (
+                  <View class="flex-col gap-1.5">
+                    <Text class="text-[13.5px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
+                      {ipState().loading
+                        ? t("outboundIpLoading")
+                        : ipState().error
+                          ? t("outboundIpFailed")
+                          : t("outboundIpUnknown")}
+                    </Text>
+                    {!ipState().loading && Boolean(ipState().error) && (
+                      <AppleButton
+                        size="sm"
+                        variant="secondary"
+                        label={t("outboundIpRefresh")}
+                        onPress={() => void refreshOutboundIp()}
+                        class="self-start"
+                      />
+                    )}
+                  </View>
+                );
+              }
+              return (
+                <>
+                  <View class="flex-row items-center gap-2 min-w-0">
+                    <View
+                      class="px-1.5 py-0.5 rounded-[6px] shrink-0"
+                      style={{ backgroundColor: accent().softBg }}
+                    >
+                      <Text
+                        class="text-[10.5px] font-bold tracking-[0.04em]"
+                        style={{ color: accent().icon }}
+                      >
+                        {ccText()}
+                      </Text>
+                    </View>
+                    <Text class="text-[12.5px] font-medium text-[#3A3A3C] dark:text-[#E5E5EA] truncate flex-1">
+                      {formatOutboundLocation(cur, masked())}
+                    </Text>
+                  </View>
+
+                  <View
+                    role="button"
+                    accessible
+                    accessibilityLabel={t("outboundIpCopyHint")}
+                    tooltip={
+                      <View class="px-2 py-1 rounded-[7px] bg-[#1D1D1F]/92 dark:bg-[#2C2C2E]/96 border border-white/10">
+                        <Text class="text-[11px] font-medium text-white">{t("outboundIpCopyHint")}</Text>
+                      </View>
+                    }
+                    onPress={() => void copyOutboundIp()}
+                    class="flex-row items-center gap-1.5 self-start max-w-full rounded-[7px] px-1.5 py-0.5 -mx-1.5 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] active:scale-[0.98] transition-all duration-150"
+                  >
+                    <Text
+                      class="text-[18px] font-bold tracking-[-0.02em] text-[#1D1D1F] dark:text-[#F5F5F7] truncate"
+                      style={TABULAR_NUMS_STYLE}
+                    >
+                      {maskDomainOrIp(cur.ip, masked())}
+                    </Text>
+                    <CopyIcon size={12.5} color={dark() ? "#AEAEB2" : "#515156"} />
+                  </View>
+
+                  <Text class="text-[11.5px] text-[#515156] dark:text-[#C7C7CC] truncate">
+                    {formatOutboundAsnIsp(cur, masked())}
+                  </Text>
+
+                  {Boolean(coordsText()) && (
+                    <Text
+                      class="text-[10.5px] text-[#636366] dark:text-[#98989D] truncate"
+                      style={TABULAR_NUMS_STYLE}
+                    >
+                      {coordsText()}
+                    </Text>
+                  )}
+                </>
+              );
+            })()}
+          </View>
+        </View>
+      </View>
+    );
+  };
+
+  const renderVerticalModeCard = () => {
+    const accent = () => useAccentPalette();
+    return (
+      <AppleCard title={t("cardMode")} class="flex-1 min-w-0">
+        <View class="flex-col gap-1.5">
+          {availableModes().map((mode) => {
+            const selected = () => prefs().outboundMode === mode;
+            const meta = getModeMeta(mode);
+            return (
+              <View
+                role="button"
+                accessible
+                accessibilityLabel={meta.label}
+                onPress={() => void setOutboundModeAction(mode)}
+                class={`h-[34px] px-2.5 rounded-[9px] flex-row items-center justify-between gap-2 border transition-colors duration-150 active:scale-[0.985] motion-reduce:active:scale-100 ${
+                  selected()
+                    ? "border-black/[0.05] dark:border-white/[0.08]"
+                    : "bg-black/[0.02] hover:bg-black/[0.05] border-black/[0.04] dark:bg-white/[0.03] dark:hover:bg-white/[0.07] dark:border-white/[0.05]"
+                }`}
+                style={selected() ? { backgroundColor: accent().softBg } : undefined}
+              >
+                <View class="flex-row items-center gap-2 min-w-0 flex-1">
+                  <View
+                    class="w-[3px] h-4 rounded-full shrink-0"
+                    style={{ backgroundColor: selected() ? accent().solid : "transparent" }}
+                  />
+                  <Text
+                    class={`text-[12.5px] shrink-0 ${
+                      selected()
+                        ? "font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]"
+                        : "font-medium text-[#3A3A3C] dark:text-[#E5E5EA]"
+                    }`}
+                  >
+                    {meta.label}
+                  </Text>
+                  {Boolean(meta.desc) && (
+                    <Text class="text-[11px] text-[#636366] dark:text-[#98989D] truncate flex-1">
+                      {meta.desc}
+                    </Text>
+                  )}
+                </View>
+                {selected() ? (
+                  <View
+                    class="w-[18px] h-[18px] rounded-full items-center justify-center shrink-0"
+                    style={{ backgroundColor: accent().solid }}
+                  >
+                    <CheckIcon size={10} color="#FFFFFF" />
+                  </View>
+                ) : (
+                  <View class="w-[16px] h-[16px] rounded-full border border-black/[0.18] dark:border-white/[0.22] shrink-0" />
+                )}
+              </View>
+            );
+          })}
+        </View>
+      </AppleCard>
+    );
+  };
+
+  const renderConnectivityPairs = () => {
+    const items = connectivityResults();
+    const pairs: (typeof items)[] = [];
+    for (let i = 0; i < items.length; i += 2) {
+      pairs.push(items.slice(i, i + 2));
+    }
+    const renderItem = (item: (typeof items)[number]) => {
+      const label = t(item.labelKey as Parameters<typeof t>[0]);
+      const badgeColor = () => {
+        if (item.testing) return "text-[#FF9500]";
+        if (item.latencyMs === null) return "text-[#5C5C62] dark:text-[#636366]";
+        if (item.latencyMs < 180) return "text-[#34C759] dark:text-[#30D158]";
+        if (item.latencyMs < 450) return "text-[#FF9500] dark:text-[#FF9F0A]";
+        return "text-[#FF3B30] dark:text-[#FF453A]";
+      };
+      const valText = () => {
+        if (item.testing) return "...";
+        if (item.latencyMs === null) return "—";
+        return `${item.latencyMs} ms`;
+      };
+      return (
+        <View class="flex-1 min-w-0 flex-row items-center justify-between gap-1.5">
+          <Text class="text-[12px] text-[#515156] dark:text-[#AEAEB2] truncate">{label}</Text>
+          <Text class={`text-[12px] font-semibold shrink-0 ${badgeColor()}`} style={TABULAR_NUMS_STYLE}>
+            {valText()}
+          </Text>
+        </View>
+      );
+    };
+    return (
+      <View class="flex-col gap-2">
+        {pairs.map((pair, idx) => (
+          <View
+            class={`flex-row items-center gap-3 ${
+              idx > 0 ? "pt-2 border-t border-black/[0.05] dark:border-white/[0.06]" : ""
+            }`}
+          >
+            {renderItem(pair[0]!)}
+            {pair[1] ? renderItem(pair[1]) : <View class="flex-1 min-w-0" />}
+          </View>
+        ))}
+      </View>
+    );
+  };
+
   const renderMetricsCards = () => (
     <View class="flex-col gap-3 min-w-0">
-      <View class={isMobile ? "flex-col gap-3 min-w-0" : "flex-row gap-3.5 min-w-0"}>
+      <View class="flex-row gap-3 min-w-0">
         <AppleCard
           title={t("cardUpload")}
-          class={isMobile ? "min-w-0" : "flex-1 min-w-0"}
+          class="flex-1 min-w-0"
           right={
             <Text
               class="text-[14px] font-semibold text-[#D97706] dark:text-[#FF9F0A] truncate"
@@ -258,6 +547,7 @@ export function DashboardPage() {
         >
           <View class="flex-col gap-1.5">
             <TrafficChart
+              height={56}
               data={stats().uploadHistory}
               lineColor={dark() ? "#FF9F0A" : "#D97706"}
               fillTopColor={dark() ? "rgba(255,159,10,0.26)" : "rgba(217,119,6,0.22)"}
@@ -282,7 +572,7 @@ export function DashboardPage() {
 
         <AppleCard
           title={t("cardDownload")}
-          class={isMobile ? "min-w-0" : "flex-1 min-w-0"}
+          class="flex-1 min-w-0"
           right={
             <Text
               class="text-[14px] font-semibold text-[#34C759] dark:text-[#30D158] truncate"
@@ -294,6 +584,7 @@ export function DashboardPage() {
         >
           <View class="flex-col gap-1.5">
             <TrafficChart
+              height={56}
               data={stats().downloadHistory}
               lineColor={dark() ? "#30D158" : "#34C759"}
               fillTopColor={dark() ? "rgba(48,209,88,0.28)" : "rgba(52,199,89,0.22)"}
@@ -317,12 +608,17 @@ export function DashboardPage() {
         </AppleCard>
       </View>
 
-      <View class={isMobile ? "flex-col gap-3 min-w-0" : "flex-row gap-3.5 items-stretch min-w-0"}>
-        <AppleCard title={t("cardStatus")} class={isMobile ? "min-w-0" : "flex-1 min-w-0"}>
-          <View class="flex-col gap-2.5">
+      <View class="flex-row gap-3 items-stretch min-w-0">
+        {renderOutboundIpCard()}
+        {renderVerticalModeCard()}
+      </View>
+
+      <View class="flex-row gap-3 items-stretch min-w-0">
+        <AppleCard title={t("cardStatus")} class="flex-1 min-w-0">
+          <View class="flex-col gap-2">
             <View class="flex-row items-center justify-between gap-2">
               <Text class="text-[12.5px] text-[#515156] dark:text-[#98989D]">{t("statMemory")}</Text>
-              <Text class="text-[13px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]" style={TABULAR_NUMS_STYLE}>
+              <Text class="text-[12.5px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]" style={TABULAR_NUMS_STYLE}>
                 {stats().memoryBytes > 0 ? formatBytes(stats().memoryBytes) : "—"}
               </Text>
             </View>
@@ -335,11 +631,11 @@ export function DashboardPage() {
           </View>
         </AppleCard>
 
-        <AppleCard title={t("cardConnections")} class={isMobile ? "min-w-0" : "flex-1 min-w-0"}>
-          <View class="flex-col gap-2.5">
+        <AppleCard title={t("cardConnections")} class="flex-1 min-w-0">
+          <View class="flex-col gap-2">
             <View class="flex-row items-center justify-between gap-2">
               <Text class="text-[12.5px] text-[#515156] dark:text-[#98989D]">{t("statInbound")}</Text>
-              <Text class="text-[13px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]" style={TABULAR_NUMS_STYLE}>
+              <Text class="text-[12.5px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]" style={TABULAR_NUMS_STYLE}>
                 {summary().inboundCount}
               </Text>
             </View>
@@ -347,7 +643,7 @@ export function DashboardPage() {
               <Text class="text-[12.5px] text-[#515156] dark:text-[#98989D]">
                 {t("statOutbound")} / {t("connFilterActive")}
               </Text>
-              <Text class="text-[13px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]" style={TABULAR_NUMS_STYLE}>
+              <Text class="text-[12.5px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]" style={TABULAR_NUMS_STYLE}>
                 {summary().outboundCount} / {activeConns() > 0 ? activeConns() : "—"}
               </Text>
             </View>
@@ -356,67 +652,24 @@ export function DashboardPage() {
 
         <AppleCard
           title={t("cardConnectivity")}
-          class={isMobile ? "min-w-0" : "flex-1 min-w-0"}
+          class="flex-[1.35] min-w-0"
           right={
             <AppleIconButton
-              size="sm"
+              size="xs"
               variant="ghost"
               accessibilityLabel={t("testConnectivity")}
               icon={
                 <View class={connectivityResults().some((c) => c.testing) ? "animate-pulse motion-reduce:animate-none" : ""}>
-                  <ZapIcon size={14} color={dark() ? "#F5F5F7" : "#1D1D1F"} />
+                  <ZapIcon size={13} color={dark() ? "#F5F5F7" : "#1D1D1F"} />
                 </View>
               }
               onPress={() => void testConnectivityAll()}
             />
           }
         >
-          <View class="flex-col gap-1.5">
-            {connectivityResults().map((item) => {
-              const label = t(item.labelKey as Parameters<typeof t>[0]);
-              const badgeColor = () => {
-                if (item.testing) return "text-[#FF9500]";
-                if (item.latencyMs === null) return "text-[#5C5C62] dark:text-[#636366]";
-                if (item.latencyMs < 180) return "text-[#34C759] dark:text-[#30D158]";
-                if (item.latencyMs < 450) return "text-[#FF9500] dark:text-[#FF9F0A]";
-                return "text-[#FF3B30] dark:text-[#FF453A]";
-              };
-              const valText = () => {
-                if (item.testing) return "...";
-                if (item.latencyMs === null) return "—";
-                return `${item.latencyMs} ms`;
-              };
-              return (
-                <View class="flex-row items-center justify-between gap-2">
-                  <Text class="text-[12px] text-[#515156] dark:text-[#AEAEB2] truncate">{label}</Text>
-                  <Text class={`text-[12px] font-semibold ${badgeColor()}`} style={TABULAR_NUMS_STYLE}>
-                    {valText()}
-                  </Text>
-                </View>
-              );
-            })}
-          </View>
+          {renderConnectivityPairs()}
         </AppleCard>
       </View>
-
-      <AppleCard
-        title={t("cardMode")}
-        right={
-          <Text class="text-[12px] text-[#5C5C62] dark:text-[#98989D] truncate">{modeDescription()}</Text>
-        }
-      >
-        <AppleSegmented<OutboundMode>
-          value={prefs().outboundMode}
-          options={availableModes().map((mode) => {
-            const lower = mode.toLowerCase();
-            if (lower === "rule") return { value: mode, label: t("modeRule") };
-            if (lower === "global") return { value: mode, label: t("modeGlobal") };
-            if (lower === "direct") return { value: mode, label: t("modeDirect") };
-            return { value: mode, label: mode };
-          })}
-          onChange={(mode) => void setOutboundModeAction(mode)}
-        />
-      </AppleCard>
     </View>
   );
 
@@ -720,6 +973,135 @@ export function DashboardPage() {
                 >
                   {primaryGroup()?.now ?? `${summary().inboundCount} ${t("statInbound")}`}
                 </Text>
+              </View>
+            </View>
+          </View>
+        )}
+
+        {/* Running: Immersive Outbound IP Vector Map Card (iOS) */}
+        {showDashboardMetrics() && (
+          <View class="rounded-[20px] relative overflow-hidden bg-white dark:bg-[#1C1C1E] min-h-[144px] min-w-0">
+            <View class="pointer-events-none absolute inset-0">
+              <OutboundMapCanvas
+                latitude={privacyMode() ? null : (outboundIp().info?.latitude ?? null)}
+                longitude={privacyMode() ? null : (outboundIp().info?.longitude ?? null)}
+                active={Boolean(outboundIp().info?.viaProxy)}
+                loading={outboundIp().loading}
+                accentColor={accent().solid}
+                focusX={0.78}
+                focusY={0.55}
+              />
+            </View>
+            <View class="relative flex-col justify-between p-4 gap-2 min-w-0">
+              <View class="flex-row items-center justify-between gap-2">
+                <View class="flex-row items-center gap-1.5 min-w-0">
+                  <Text class="text-[14px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">
+                    {t("cardOutboundIp")}
+                  </Text>
+                  {outboundIp().info && (
+                    <View
+                      class="px-2 py-0.5 rounded-full shrink-0"
+                      style={{
+                        backgroundColor: outboundIp().info?.viaProxy
+                          ? dark()
+                            ? "rgba(48,209,88,0.22)"
+                            : "rgba(26,127,55,0.14)"
+                          : dark()
+                            ? "rgba(255,255,255,0.12)"
+                            : "rgba(0,0,0,0.07)",
+                      }}
+                    >
+                      <Text
+                        class={`text-[11px] font-semibold ${
+                          outboundIp().info?.viaProxy
+                            ? "text-[#146C2E] dark:text-[#30D158]"
+                            : "text-[#515156] dark:text-[#AEAEB2]"
+                        }`}
+                      >
+                        {outboundIp().info?.viaProxy ? t("outboundIpViaProxy") : t("outboundIpDirect")}
+                      </Text>
+                    </View>
+                  )}
+                </View>
+                <View
+                  role="button"
+                  accessible
+                  accessibilityLabel={t("outboundIpRefresh")}
+                  onPress={() => {
+                    if (!outboundIp().loading) void refreshOutboundIp();
+                  }}
+                  class="w-8 h-8 items-center justify-center rounded-full active:opacity-60 shrink-0 bg-white/82 dark:bg-[#1C1C1E]/80 border border-black/[0.08] dark:border-white/[0.14]"
+                >
+                  <RefreshCwIcon
+                    size={15}
+                    color={outboundIp().loading ? accent().icon : dark() ? "#F5F5F7" : "#1D1D1F"}
+                  />
+                </View>
+              </View>
+
+              <View class="flex-col gap-1 max-w-[68%] min-w-0">
+                {(() => {
+                  const cur = outboundIp().info;
+                  const masked = privacyMode();
+                  if (!cur) {
+                    return (
+                      <View
+                        role="button"
+                        accessible
+                        onPress={() => {
+                          if (!outboundIp().loading) void refreshOutboundIp();
+                        }}
+                        class="py-1 active:opacity-70"
+                      >
+                        <Text class="text-[15.5px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
+                          {outboundIp().loading
+                            ? t("outboundIpLoading")
+                            : outboundIp().error
+                              ? t("outboundIpFailed")
+                              : t("outboundIpUnknown")}
+                        </Text>
+                      </View>
+                    );
+                  }
+                  return (
+                    <>
+                      <View
+                        role="button"
+                        accessible
+                        accessibilityLabel={t("outboundIpCopyHint")}
+                        onPress={() => void copyOutboundIp()}
+                        class="flex-row items-center gap-1.5 active:opacity-65"
+                      >
+                        <Text
+                          class="text-[19px] font-bold tracking-[-0.02em] text-[#000000] dark:text-[#FFFFFF] truncate"
+                          style={TABULAR_NUMS_STYLE}
+                        >
+                          {maskDomainOrIp(cur.ip, masked)}
+                        </Text>
+                        <CopyIcon size={13} color={dark() ? "#AEAEB2" : "#515156"} />
+                      </View>
+                      <View class="flex-row items-center gap-1.5 min-w-0">
+                        <View
+                          class="px-1.5 py-0.5 rounded-[5px] shrink-0"
+                          style={{ backgroundColor: accent().softBg }}
+                        >
+                          <Text
+                            class="text-[11px] font-bold"
+                            style={{ color: accent().icon }}
+                          >
+                            {masked ? "••" : cur.countryCode || "--"}
+                          </Text>
+                        </View>
+                        <Text class="text-[13.5px] font-medium text-[#3A3A3C] dark:text-[#E5E5EA] truncate flex-1">
+                          {formatOutboundLocation(cur, masked)}
+                        </Text>
+                      </View>
+                      <Text class="text-[12.5px] text-[#515156] dark:text-[#C7C7CC] truncate">
+                        {formatOutboundAsnIsp(cur, masked)}
+                      </Text>
+                    </>
+                  );
+                })()}
               </View>
             </View>
           </View>

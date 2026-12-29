@@ -371,6 +371,27 @@ export interface ConnectivityResult {
   testing: boolean;
 }
 
+export interface OutboundIpInfo {
+  ip: string;
+  countryCode: string;
+  country: string;
+  region: string;
+  city: string;
+  isp: string;
+  asn: number | null;
+  latitude: number | null;
+  longitude: number | null;
+  source: string;
+  viaProxy: boolean;
+  updatedAt: number;
+}
+
+export interface OutboundIpState {
+  loading: boolean;
+  info: OutboundIpInfo | null;
+  error: string | null;
+}
+
 export interface ToastItem {
   id: number;
   kind: "info" | "success" | "warning" | "error";
