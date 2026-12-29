@@ -1,4 +1,4 @@
-import { Canvas, cleanup, effect, reduceMotion, signal } from "nsh";
+import { Canvas, View, cleanup, effect, reduceMotion, signal } from "nsh";
 import { localizeCity } from "../i18n";
 import { activeTab, preferences, windowVisible } from "../store";
 import type { LanguageCode } from "../types";
@@ -157,14 +157,52 @@ function targetLonSpan(countryCode: string | undefined, hasCoords: boolean): num
 }
 
 export function OutboundMapCanvas(props: OutboundMapCanvasProps) {
-  const tick = signal(0);
+  const baseTick = signal(0);
+  const overlayTick = signal(0);
   let camLon = props.longitude ?? 116;
   let camMercY = latToMercY(props.latitude ?? 30);
   let camSpan = targetLonSpan(props.countryCode, props.latitude !== null && props.longitude !== null);
+  let camSettled = false;
   let pulsePhase = 0;
   let arcPhase = 0.56;
   let lastFrameMs = 0;
   let rafId = 0;
+
+  const computePinAndPill = (
+    cx: { font: string; measureText(text: string): { width: number } },
+    w: number,
+    h: number,
+    hasCoords: boolean,
+    lon: number | null,
+    lat: number | null,
+    cityLabel: string,
+    pinX: number,
+    pxPerDeg: number,
+    pxPerMerc: number,
+  ) => {
+    let tx = 0;
+    let ty = 0;
+    let pillBox: LabelBox | null = null;
+    let pillW = 0;
+    const pillH = 19;
+    let pillX = 0;
+    let pillY = 0;
+
+    if (hasCoords && lon !== null && lat !== null) {
+      tx = pinX + wrapDeltaLon(lon - camLon) * pxPerDeg;
+      ty = (h * (props.focusY ?? 0.54)) - (latToMercY(lat) - camMercY) * pxPerMerc;
+      if (cityLabel) {
+        cx.font = "600 10.5px sans-serif";
+        const measured = cx.measureText(cityLabel).width;
+        pillW = Math.max(36, measured + 16);
+        pillX = Math.max(w * 0.44, Math.min(w - pillW - 10, tx - pillW * 0.5));
+        pillY = Math.max(38, Math.min(h - pillH - 8, ty + 14));
+        pillBox = { x0: pillX - 4, y0: pillY - 4, x1: pillX + pillW + 4, y1: pillY + pillH + 4 };
+      }
+    }
+
+    return { tx, ty, pillBox, pillW, pillH, pillX, pillY };
+  };
 
   effect(() => {
     const visible = windowVisible();
@@ -174,8 +212,16 @@ export function OutboundMapCanvas(props: OutboundMapCanvasProps) {
     const lon = props.longitude;
     const cc = props.countryCode;
     const loading = Boolean(props.loading);
+    // Subscribe to visual props so base & overlay repaint immediately on theme/lang/label/accent changes
+    void isDark();
+    void (props.lang ?? preferences().language);
+    void props.label;
+    void props.active;
+    void props.accentColor;
+
     const hasCoords = lat !== null && lon !== null;
     const desiredSpan = targetLonSpan(cc, hasCoords && !loading);
+    let disposed = false;
 
     if (rafId) {
       cancelAnimationFrame(rafId);
@@ -188,7 +234,16 @@ export function OutboundMapCanvas(props: OutboundMapCanvasProps) {
         camMercY = latToMercY(lat);
       }
       camSpan = desiredSpan;
-      tick.update((n) => n + 1);
+      camSettled = true;
+      queueMicrotask(() => {
+        if (!disposed) {
+          baseTick.update((n) => n + 1);
+          overlayTick.update((n) => n + 1);
+        }
+      });
+      cleanup(() => {
+        disposed = true;
+      });
       return;
     }
 
@@ -196,36 +251,61 @@ export function OutboundMapCanvas(props: OutboundMapCanvasProps) {
       return;
     }
 
+    camSettled = false;
+    queueMicrotask(() => {
+      if (!disposed) {
+        baseTick.update((n) => n + 1);
+        overlayTick.update((n) => n + 1);
+      }
+    });
+
     lastFrameMs = Date.now();
     const step = () => {
       const now = Date.now();
       const elapsed = now - lastFrameMs;
-      if (elapsed >= 32) {
+      if (elapsed >= 40) {
         const dt = Math.min(0.1, elapsed / 1000);
         lastFrameMs = now;
         pulsePhase = (pulsePhase + dt * 0.56) % 1;
         arcPhase = (arcPhase + dt * 0.42) % 1;
 
         if (hasCoords && !loading) {
-          const damp = 1 - Math.exp(-dt * 4.5);
-          camLon += wrapDeltaLon(lon - camLon) * damp;
-          camMercY += (latToMercY(lat) - camMercY) * damp;
-          camSpan += (desiredSpan - camSpan) * damp;
+          const targetMerc = latToMercY(lat);
+          const dLon = wrapDeltaLon(lon - camLon);
+          const dMerc = targetMerc - camMercY;
+          const dSpan = desiredSpan - camSpan;
+          if (Math.abs(dLon) > 0.002 || Math.abs(dMerc) > 0.0002 || Math.abs(dSpan) > 0.02) {
+            const damp = 1 - Math.exp(-dt * 4.5);
+            camLon += dLon * damp;
+            camMercY += dMerc * damp;
+            camSpan += dSpan * damp;
+            camSettled = false;
+            baseTick.update((n) => n + 1);
+          } else if (!camSettled) {
+            camLon = lon;
+            camMercY = targetMerc;
+            camSpan = desiredSpan;
+            camSettled = true;
+            baseTick.update((n) => n + 1);
+          }
         } else {
           const driftSpeed = loading ? 11 : 4.2;
           camLon = wrapDeltaLon(camLon + dt * driftSpeed);
           const damp = 1 - Math.exp(-dt * 2.5);
           camMercY += (latToMercY(26) - camMercY) * damp;
           camSpan += (155 - camSpan) * damp;
+          camSettled = false;
+          baseTick.update((n) => n + 1);
         }
 
-        tick.update((n) => n + 1);
+        overlayTick.update((n) => n + 1);
       }
       rafId = requestAnimationFrame(step);
     };
     rafId = requestAnimationFrame(step);
 
     cleanup(() => {
+      disposed = true;
       if (rafId) {
         cancelAnimationFrame(rafId);
         rafId = 0;
@@ -234,247 +314,281 @@ export function OutboundMapCanvas(props: OutboundMapCanvasProps) {
   });
 
   return (
-    <Canvas
-      class="w-full h-full"
-      draw={(cx, dim) => {
-        tick();
-        const w = dim.width;
-        const h = dim.height;
-        if (w <= 4 || h <= 4) return;
+    <View class="relative w-full h-full">
+      {/* Layer 1: Static Natural Earth cartography (0 redraws/sec once camera settles) */}
+      <Canvas
+        class="absolute inset-0 w-full h-full"
+        draw={(cx, dim) => {
+          baseTick();
+          const w = dim.width;
+          const h = dim.height;
+          if (w <= 4 || h <= 4) return;
 
-        const dark = isDark();
-        const lang: LanguageCode = props.lang ?? preferences().language;
-        const accent = hexToRgb(props.accentColor);
-        const activeCc = (props.countryCode ?? "").trim().toUpperCase();
-        const hasCoords = props.latitude !== null && props.longitude !== null;
-        const focusX = props.focusX ?? 0.75;
-        const focusY = props.focusY ?? 0.54;
-        const pinX = w * focusX;
-        const pinY = h * focusY;
-        const pxPerDeg = w / camSpan;
-        const pxPerMerc = pxPerDeg * (180 / Math.PI);
+          const dark = isDark();
+          const lang: LanguageCode = props.lang ?? preferences().language;
+          const accent = hexToRgb(props.accentColor);
+          const activeCc = (props.countryCode ?? "").trim().toUpperCase();
+          const hasCoords = props.latitude !== null && props.longitude !== null;
+          const focusX = props.focusX ?? 0.75;
+          const focusY = props.focusY ?? 0.54;
+          const pinX = w * focusX;
+          const pinY = h * focusY;
+          const pxPerDeg = w / camSpan;
+          const pxPerMerc = pxPerDeg * (180 / Math.PI);
 
-        const toX = (lonDeg: number, wrapOffset: number) =>
-          pinX + (lonDeg + wrapOffset - camLon) * pxPerDeg;
-        const toY = (mercY: number) => pinY - (mercY - camMercY) * pxPerMerc;
+          const toX = (lonDeg: number, wrapOffset: number) =>
+            pinX + (lonDeg + wrapOffset - camLon) * pxPerDeg;
+          const toY = (mercY: number) => pinY - (mercY - camMercY) * pxPerMerc;
 
-        const visMinLon = camLon - (pinX + 10) / pxPerDeg;
-        const visMaxLon = camLon + (w - pinX + 10) / pxPerDeg;
-        const visMaxMerc = camMercY + (pinY + 10) / pxPerMerc;
-        const visMinMerc = camMercY - (h - pinY + 10) / pxPerMerc;
+          const visMinLon = camLon - (pinX + 10) / pxPerDeg;
+          const visMaxLon = camLon + (w - pinX + 10) / pxPerDeg;
+          const visMaxMerc = camMercY + (pinY + 10) / pxPerMerc;
+          const visMinMerc = camMercY - (h - pinY + 10) / pxPerMerc;
 
-        const traceRing = (ring: ProjectedRing, wrapOffset: number, closed: boolean): boolean => {
-          if (
-            ring.maxLon + wrapOffset < visMinLon ||
-            ring.minLon + wrapOffset > visMaxLon ||
-            ring.maxMerc < visMinMerc ||
-            ring.minMerc > visMaxMerc
-          ) {
-            return false;
-          }
-          const n = ring.lons.length;
-          cx.moveTo(toX(ring.lons[0]!, wrapOffset), toY(ring.mercs[0]!));
-          for (let j = 1; j < n; j++) {
-            cx.lineTo(toX(ring.lons[j]!, wrapOffset), toY(ring.mercs[j]!));
-          }
-          if (closed) cx.closePath();
-          return true;
-        };
-
-        const beaconRgb: [number, number, number] = props.active
-          ? dark
-            ? [48, 209, 88]
-            : [26, 127, 55]
-          : accent;
-
-        // 1. Ocean backdrop gradient
-        const oceanColorLight = "#CCE0F6";
-        const oceanColorDark = "#121C2C";
-        const ocean = cx.createLinearGradient(0, 0, w, h);
-        if (dark) {
-          ocean.addColorStop(0, "#151F2F");
-          ocean.addColorStop(0.55, oceanColorDark);
-          ocean.addColorStop(1, "#0C1320");
-        } else {
-          ocean.addColorStop(0, "#DFECFA");
-          ocean.addColorStop(0.55, oceanColorLight);
-          ocean.addColorStop(1, "#C6DDF5");
-        }
-        cx.fillStyle = ocean;
-        cx.fillRect(0, 0, w, h);
-
-        // 2. Subtle graticule grid
-        const gridStep = camSpan < 70 ? 10 : 15;
-        cx.strokeStyle = dark ? "rgba(255,255,255,0.045)" : "rgba(32,68,128,0.055)";
-        cx.lineWidth = 0.6;
-        const startLon = Math.floor(visMinLon / gridStep) * gridStep;
-        const endLon = Math.ceil(visMaxLon / gridStep) * gridStep;
-        for (let lon = startLon; lon <= endLon; lon += gridStep) {
-          const x = pinX + (lon - camLon) * pxPerDeg;
-          cx.beginPath();
-          cx.moveTo(x, 0);
-          cx.lineTo(x, h);
-          cx.stroke();
-        }
-        for (let lat = -60; lat <= 75; lat += gridStep) {
-          const y = toY(latToMercY(lat));
-          if (y < -2 || y > h + 2) continue;
-          cx.beginPath();
-          cx.moveTo(0, y);
-          cx.lineTo(w, y);
-          cx.stroke();
-        }
-
-        // 3. Real Natural Earth countries (land fill + shared crisp borders)
-        cx.beginPath();
-        for (const wrapOffset of [-360, 0, 360]) {
-          for (let i = 0; i < PRECOMPUTED_COUNTRIES.length; i++) {
-            const rings = PRECOMPUTED_COUNTRIES[i]!.rings;
-            for (let k = 0; k < rings.length; k++) {
-              traceRing(rings[k]!, wrapOffset, true);
+          const traceRing = (ring: ProjectedRing, wrapOffset: number, closed: boolean): boolean => {
+            if (
+              ring.maxLon + wrapOffset < visMinLon ||
+              ring.minLon + wrapOffset > visMaxLon ||
+              ring.maxMerc < visMinMerc ||
+              ring.minMerc > visMaxMerc
+            ) {
+              return false;
             }
-          }
-        }
-        cx.fillStyle = dark ? "#222F44" : "#F8FAFD";
-        cx.fill();
-        cx.strokeStyle = dark ? "rgba(130,178,245,0.26)" : "rgba(70,110,170,0.28)";
-        cx.lineWidth = 0.85;
-        cx.lineJoin = "round";
-        cx.stroke();
+            const n = ring.lons.length;
+            cx.moveTo(toX(ring.lons[0]!, wrapOffset), toY(ring.mercs[0]!));
+            for (let j = 1; j < n; j++) {
+              cx.lineTo(toX(ring.lons[j]!, wrapOffset), toY(ring.mercs[j]!));
+            }
+            if (closed) cx.closePath();
+            return true;
+          };
 
-        // 4. US state borders (subtle inner hairline grid)
-        cx.beginPath();
-        for (const wrapOffset of [-360, 0, 360]) {
-          for (let i = 0; i < PRECOMPUTED_STATES.length; i++) {
-            traceRing(PRECOMPUTED_STATES[i]!, wrapOffset, false);
-          }
-        }
-        cx.strokeStyle = dark ? "rgba(140,185,250,0.16)" : "rgba(70,110,170,0.18)";
-        cx.lineWidth = 0.6;
-        cx.stroke();
+          const beaconRgb: [number, number, number] = props.active
+            ? dark
+              ? [48, 209, 88]
+              : [26, 127, 55]
+            : accent;
 
-        // 5. Active country highlight tint + crisp border
-        if (activeCc) {
-          const activeRings = COUNTRY_BY_CODE.get(activeCc);
-          if (activeRings && activeRings.length > 0) {
+          // 1. Ocean backdrop gradient
+          const oceanColorLight = "#CCE0F6";
+          const oceanColorDark = "#121C2C";
+          const ocean = cx.createLinearGradient(0, 0, w, h);
+          if (dark) {
+            ocean.addColorStop(0, "#151F2F");
+            ocean.addColorStop(0.55, oceanColorDark);
+            ocean.addColorStop(1, "#0C1320");
+          } else {
+            ocean.addColorStop(0, "#DFECFA");
+            ocean.addColorStop(0.55, oceanColorLight);
+            ocean.addColorStop(1, "#C6DDF5");
+          }
+          cx.fillStyle = ocean;
+          cx.fillRect(0, 0, w, h);
+
+          // 2. Subtle graticule grid
+          const gridStep = camSpan < 70 ? 10 : 15;
+          cx.strokeStyle = dark ? "rgba(255,255,255,0.045)" : "rgba(32,68,128,0.055)";
+          cx.lineWidth = 0.6;
+          const startLon = Math.floor(visMinLon / gridStep) * gridStep;
+          const endLon = Math.ceil(visMaxLon / gridStep) * gridStep;
+          for (let lon = startLon; lon <= endLon; lon += gridStep) {
+            const x = pinX + (lon - camLon) * pxPerDeg;
             cx.beginPath();
-            let drewAny = false;
-            for (const wrapOffset of [-360, 0, 360]) {
-              for (let k = 0; k < activeRings.length; k++) {
-                if (traceRing(activeRings[k]!, wrapOffset, true)) drewAny = true;
+            cx.moveTo(x, 0);
+            cx.lineTo(x, h);
+            cx.stroke();
+          }
+          for (let lat = -60; lat <= 75; lat += gridStep) {
+            const y = toY(latToMercY(lat));
+            if (y < -2 || y > h + 2) continue;
+            cx.beginPath();
+            cx.moveTo(0, y);
+            cx.lineTo(w, y);
+            cx.stroke();
+          }
+
+          // 3. Real Natural Earth countries (land fill + shared crisp borders)
+          cx.beginPath();
+          for (const wrapOffset of [-360, 0, 360]) {
+            for (let i = 0; i < PRECOMPUTED_COUNTRIES.length; i++) {
+              const rings = PRECOMPUTED_COUNTRIES[i]!.rings;
+              for (let k = 0; k < rings.length; k++) {
+                traceRing(rings[k]!, wrapOffset, true);
               }
             }
-            if (drewAny) {
-              cx.fillStyle = rgba(beaconRgb, dark ? 0.14 : 0.10);
+          }
+          cx.fillStyle = dark ? "#222F44" : "#F8FAFD";
+          cx.fill();
+          cx.strokeStyle = dark ? "rgba(130,178,245,0.26)" : "rgba(70,110,170,0.28)";
+          cx.lineWidth = 0.85;
+          cx.lineJoin = "round";
+          cx.stroke();
+
+          // 4. US state borders (subtle inner hairline grid)
+          cx.beginPath();
+          for (const wrapOffset of [-360, 0, 360]) {
+            for (let i = 0; i < PRECOMPUTED_STATES.length; i++) {
+              traceRing(PRECOMPUTED_STATES[i]!, wrapOffset, false);
+            }
+          }
+          cx.strokeStyle = dark ? "rgba(140,185,250,0.16)" : "rgba(70,110,170,0.18)";
+          cx.lineWidth = 0.6;
+          cx.stroke();
+
+          // 5. Active country highlight tint + crisp border
+          if (activeCc) {
+            const activeRings = COUNTRY_BY_CODE.get(activeCc);
+            if (activeRings && activeRings.length > 0) {
+              cx.beginPath();
+              let drewAny = false;
+              for (const wrapOffset of [-360, 0, 360]) {
+                for (let k = 0; k < activeRings.length; k++) {
+                  if (traceRing(activeRings[k]!, wrapOffset, true)) drewAny = true;
+                }
+              }
+              if (drewAny) {
+                cx.fillStyle = rgba(beaconRgb, dark ? 0.14 : 0.10);
+                cx.fill();
+                cx.strokeStyle = rgba(beaconRgb, dark ? 0.54 : 0.44);
+                cx.lineWidth = 1.25;
+                cx.stroke();
+              }
+            }
+          }
+
+          // 6. Real Natural Earth inland lakes & seas (Great Lakes, Caspian, Baikal, etc.)
+          cx.beginPath();
+          for (const wrapOffset of [-360, 0, 360]) {
+            for (let i = 0; i < PRECOMPUTED_LAKES.length; i++) {
+              traceRing(PRECOMPUTED_LAKES[i]!, wrapOffset, true);
+            }
+          }
+          cx.fillStyle = dark ? oceanColorDark : oceanColorLight;
+          cx.fill();
+          cx.strokeStyle = dark ? "rgba(130,178,245,0.28)" : "rgba(70,110,170,0.28)";
+          cx.lineWidth = 0.8;
+          cx.stroke();
+
+          // Compute active target pin & pill bounds ahead so reference labels cull cleanly
+          const cityLabel = props.label?.trim() ?? "";
+          const { tx, ty, pillBox } = computePinAndPill(
+            cx,
+            w,
+            h,
+            hasCoords,
+            props.longitude,
+            props.latitude,
+            cityLabel,
+            pinX,
+            pxPerDeg,
+            pxPerMerc,
+          );
+
+          // 7. Collision-culled reference city labels
+          const placedBoxes: LabelBox[] = [
+            // Keep top-right frosted refresh button clear of any city label text
+            { x0: w - 60, y0: 0, x1: w, y1: 52 },
+          ];
+          if (pillBox) placedBoxes.push(pillBox);
+          if (hasCoords) {
+            placedBoxes.push({ x0: tx - 22, y0: ty - 22, x1: tx + 22, y1: ty + 22 });
+          }
+          const activeLabelLower = cityLabel.toLowerCase();
+          cx.font = "500 9.5px sans-serif";
+          cx.textAlign = "left";
+          cx.textBaseline = "middle";
+          const refDotColor = dark ? "rgba(186,210,242,0.52)" : "rgba(52,78,120,0.48)";
+          const refTextColor = dark ? "rgba(196,216,244,0.62)" : "rgba(44,66,104,0.64)";
+
+          for (const wrapOffset of [-360, 0, 360]) {
+            for (let i = 0; i < PRECOMPUTED_CITIES.length; i++) {
+              const c = PRECOMPUTED_CITIES[i]!;
+              const displayName = localizeCity(lang, c.name);
+              if (
+                activeLabelLower &&
+                (c.name.toLowerCase() === activeLabelLower ||
+                  displayName.toLowerCase() === activeLabelLower)
+              ) {
+                continue;
+              }
+              const x = toX(c.lon, wrapOffset);
+              const y = toY(c.merc);
+              if (x < w * 0.46 || x > w - 26 || y < 20 || y > h - 18) continue;
+              if (hasCoords && Math.hypot(x - tx, y - ty) < 28) continue;
+
+              const tw = cx.measureText(displayName).width;
+              const candidate: LabelBox = { x0: x - 3, y0: y - 7, x1: x + 10 + tw, y1: y + 7 };
+              if (candidate.x1 > w - 10) continue;
+              if (placedBoxes.some((b) => boxesOverlap(candidate, b))) continue;
+              placedBoxes.push(candidate);
+
+              cx.beginPath();
+              cx.arc(x, y, 1.5, 0, Math.PI * 2);
+              cx.fillStyle = refDotColor;
               cx.fill();
-              cx.strokeStyle = rgba(beaconRgb, dark ? 0.54 : 0.44);
-              cx.lineWidth = 1.25;
-              cx.stroke();
+              cx.fillStyle = refTextColor;
+              cx.fillText(displayName, x + 4.5, y + 0.5);
             }
           }
-        }
 
-        // 6. Real Natural Earth inland lakes & seas (Great Lakes, Caspian, Baikal, etc.)
-        cx.beginPath();
-        for (const wrapOffset of [-360, 0, 360]) {
-          for (let i = 0; i < PRECOMPUTED_LAKES.length; i++) {
-            traceRing(PRECOMPUTED_LAKES[i]!, wrapOffset, true);
+          // 8. Seamless left-to-right scrim behind left-side typography
+          const scrim = cx.createLinearGradient(0, 0, w * 0.66, 0);
+          if (dark) {
+            scrim.addColorStop(0, "rgba(43,43,46,0.96)");
+            scrim.addColorStop(0.42, "rgba(43,43,46,0.88)");
+            scrim.addColorStop(0.68, "rgba(43,43,46,0.42)");
+            scrim.addColorStop(1, "rgba(43,43,46,0)");
+          } else {
+            scrim.addColorStop(0, "rgba(255,255,255,0.96)");
+            scrim.addColorStop(0.42, "rgba(255,255,255,0.88)");
+            scrim.addColorStop(0.68, "rgba(255,255,255,0.40)");
+            scrim.addColorStop(1, "rgba(255,255,255,0)");
           }
-        }
-        cx.fillStyle = dark ? oceanColorDark : oceanColorLight;
-        cx.fill();
-        cx.strokeStyle = dark ? "rgba(130,178,245,0.28)" : "rgba(70,110,170,0.28)";
-        cx.lineWidth = 0.8;
-        cx.stroke();
+          cx.fillStyle = scrim;
+          cx.fillRect(0, 0, w * 0.7, h);
+        }}
+      />
 
-        // Compute active target pin & pill bounds ahead so reference labels cull cleanly
-        const cityLabel = props.label?.trim() ?? "";
-        let tx = 0;
-        let ty = 0;
-        let pillBox: LabelBox | null = null;
-        let pillW = 0;
-        const pillH = 19;
-        let pillX = 0;
-        let pillY = 0;
+      {/* Layer 2: Lightweight animated beacon & route arc overlay */}
+      <Canvas
+        class="pointer-events-none absolute inset-0 w-full h-full"
+        draw={(cx, dim) => {
+          overlayTick();
+          const w = dim.width;
+          const h = dim.height;
+          if (w <= 4 || h <= 4) return;
+          cx.clearRect(0, 0, w, h);
 
-        if (hasCoords) {
-          tx = pinX + wrapDeltaLon(props.longitude! - camLon) * pxPerDeg;
-          ty = toY(latToMercY(props.latitude!));
-          if (cityLabel) {
-            cx.font = "600 10.5px sans-serif";
-            const measured = cx.measureText(cityLabel).width;
-            pillW = Math.max(36, measured + 16);
-            pillX = Math.max(w * 0.44, Math.min(w - pillW - 10, tx - pillW * 0.5));
-            pillY = Math.max(38, Math.min(h - pillH - 8, ty + 14));
-            pillBox = { x0: pillX - 4, y0: pillY - 4, x1: pillX + pillW + 4, y1: pillY + pillH + 4 };
-          }
-        }
+          const hasCoords = props.latitude !== null && props.longitude !== null;
+          if (!hasCoords) return;
 
-        // 7. Collision-culled reference city labels
-        const placedBoxes: LabelBox[] = [
-          // Keep top-right frosted refresh button clear of any city label text
-          { x0: w - 60, y0: 0, x1: w, y1: 52 },
-        ];
-        if (pillBox) placedBoxes.push(pillBox);
-        if (hasCoords) {
-          placedBoxes.push({ x0: tx - 22, y0: ty - 22, x1: tx + 22, y1: ty + 22 });
-        }
-        const activeLabelLower = cityLabel.toLowerCase();
-        cx.font = "500 9.5px sans-serif";
-        cx.textAlign = "left";
-        cx.textBaseline = "middle";
-        const refDotColor = dark ? "rgba(186,210,242,0.52)" : "rgba(52,78,120,0.48)";
-        const refTextColor = dark ? "rgba(196,216,244,0.62)" : "rgba(44,66,104,0.64)";
+          const dark = isDark();
+          const accent = hexToRgb(props.accentColor);
+          const focusX = props.focusX ?? 0.75;
+          const pinX = w * focusX;
+          const pxPerDeg = w / camSpan;
+          const pxPerMerc = pxPerDeg * (180 / Math.PI);
+          const cityLabel = props.label?.trim() ?? "";
+          const { tx, ty, pillBox, pillW, pillH, pillX, pillY } = computePinAndPill(
+            cx,
+            w,
+            h,
+            true,
+            props.longitude,
+            props.latitude,
+            cityLabel,
+            pinX,
+            pxPerDeg,
+            pxPerMerc,
+          );
 
-        for (const wrapOffset of [-360, 0, 360]) {
-          for (let i = 0; i < PRECOMPUTED_CITIES.length; i++) {
-            const c = PRECOMPUTED_CITIES[i]!;
-            const displayName = localizeCity(lang, c.name);
-            if (
-              activeLabelLower &&
-              (c.name.toLowerCase() === activeLabelLower ||
-                displayName.toLowerCase() === activeLabelLower)
-            ) {
-              continue;
-            }
-            const x = toX(c.lon, wrapOffset);
-            const y = toY(c.merc);
-            if (x < w * 0.46 || x > w - 26 || y < 20 || y > h - 18) continue;
-            if (hasCoords && Math.hypot(x - tx, y - ty) < 28) continue;
+          const beaconRgb: [number, number, number] = props.active
+            ? dark
+              ? [48, 209, 88]
+              : [26, 127, 55]
+            : accent;
 
-            const tw = cx.measureText(displayName).width;
-            const candidate: LabelBox = { x0: x - 3, y0: y - 7, x1: x + 10 + tw, y1: y + 7 };
-            if (candidate.x1 > w - 10) continue;
-            if (placedBoxes.some((b) => boxesOverlap(candidate, b))) continue;
-            placedBoxes.push(candidate);
-
-            cx.beginPath();
-            cx.arc(x, y, 1.5, 0, Math.PI * 2);
-            cx.fillStyle = refDotColor;
-            cx.fill();
-            cx.fillStyle = refTextColor;
-            cx.fillText(displayName, x + 4.5, y + 0.5);
-          }
-        }
-
-        // 8. Seamless left-to-right scrim behind left-side typography
-        const scrim = cx.createLinearGradient(0, 0, w * 0.66, 0);
-        if (dark) {
-          scrim.addColorStop(0, "rgba(43,43,46,0.96)");
-          scrim.addColorStop(0.42, "rgba(43,43,46,0.88)");
-          scrim.addColorStop(0.68, "rgba(43,43,46,0.42)");
-          scrim.addColorStop(1, "rgba(43,43,46,0)");
-        } else {
-          scrim.addColorStop(0, "rgba(255,255,255,0.96)");
-          scrim.addColorStop(0.42, "rgba(255,255,255,0.88)");
-          scrim.addColorStop(0.68, "rgba(255,255,255,0.40)");
-          scrim.addColorStop(1, "rgba(255,255,255,0)");
-        }
-        cx.fillStyle = scrim;
-        cx.fillRect(0, 0, w * 0.7, h);
-
-        // 9. Curved route arc + traveling glow packet + pulsing beacon pin + city pill
-        if (hasCoords) {
+          // 9. Curved route arc + traveling glow packet + pulsing beacon pin + city pill
           const startX = w * 0.36;
           const startY = h * 0.92;
           const ctrlX = (startX + tx) * 0.5 - w * 0.03;
@@ -567,8 +681,8 @@ export function OutboundMapCanvas(props: OutboundMapCanvasProps) {
             cx.textBaseline = "middle";
             cx.fillText(cityLabel, pillX + pillW * 0.5, pillY + pillH * 0.5 + 0.5);
           }
-        }
-      }}
-    />
+        }}
+      />
+    </View>
   );
 }
