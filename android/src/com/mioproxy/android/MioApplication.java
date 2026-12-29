@@ -1,7 +1,10 @@
 package com.mioproxy.android;
 
+import android.app.Activity;
 import android.app.Application;
+import android.content.pm.ActivityInfo;
 import android.os.Build;
+import android.os.Bundle;
 import java.io.ByteArrayOutputStream;
 import java.io.FileInputStream;
 
@@ -37,5 +40,40 @@ public class MioApplication extends Application {
             return;
         }
         MioVpnBridge.attach(this);
+        registerActivityLifecycleCallbacks(new ActivityLifecycleCallbacks() {
+            @Override
+            public void onActivityCreated(Activity activity, Bundle savedInstanceState) {
+                try {
+                    if (!"com.longbridge.nsh.AppActivity".equals(activity.getClass().getName())) {
+                        return;
+                    }
+                    int sw = activity.getResources().getConfiguration().smallestScreenWidthDp;
+                    if (sw > 0 && sw < 600) {
+                        activity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT);
+                    } else {
+                        activity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_FULL_USER);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+
+            @Override
+            public void onActivityStarted(Activity activity) {}
+
+            @Override
+            public void onActivityResumed(Activity activity) {}
+
+            @Override
+            public void onActivityPaused(Activity activity) {}
+
+            @Override
+            public void onActivityStopped(Activity activity) {}
+
+            @Override
+            public void onActivitySaveInstanceState(Activity activity, Bundle outState) {}
+
+            @Override
+            public void onActivityDestroyed(Activity activity) {}
+        });
     }
 }

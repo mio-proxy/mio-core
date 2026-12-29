@@ -75,14 +75,14 @@ mod tests {
     fn detects_bound_loopback_and_wildcard_ports() {
         assert!(!is_port_available(0));
 
-        let loopback = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let lp = loopback.local_addr().unwrap().port();
+        let lp = find_free_loopback_port(49400, &[]);
+        let loopback = TcpListener::bind(("127.0.0.1", lp)).unwrap();
         assert!(!is_port_available(lp));
         drop(loopback);
         assert!(is_port_available(lp));
 
-        let wildcard = TcpListener::bind(("0.0.0.0", 0)).unwrap();
-        let wp = wildcard.local_addr().unwrap().port();
+        let wp = find_free_loopback_port(lp.saturating_add(1), &[lp]);
+        let wildcard = TcpListener::bind(("0.0.0.0", wp)).unwrap();
         assert!(!is_port_available(wp));
         drop(wildcard);
         assert!(is_port_available(wp));

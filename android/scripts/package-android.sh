@@ -21,11 +21,11 @@ while [ $# -gt 0 ]; do
 done
 
 if [[ "$APP" != "miobox" && "$APP" != "miocat" ]]; then
-  echo "Usage: $0 --app miobox|miocat [--abi arm64-v8a|x86_64] [--out-dir <dir>] [--version <ver>] [--extra-lib <path>] [--skip-core-build]" >&2
+  echo "Usage: $0 --app miobox|miocat [--abi arm64-v8a|armeabi-v7a|x86_64] [--out-dir <dir>] [--version <ver>] [--extra-lib <path>] [--skip-core-build]" >&2
   exit 1
 fi
 
-if [[ "$ABI" != "arm64-v8a" && "$ABI" != "x86_64" ]]; then
+if [[ "$ABI" != "arm64-v8a" && "$ABI" != "armeabi-v7a" && "$ABI" != "x86_64" ]]; then
   echo "Unsupported ABI: $ABI" >&2
   exit 1
 fi
@@ -80,17 +80,23 @@ D8_JAR="$BT/lib/d8.jar"
 
 HOST_TAG="linux-x86_64"
 LLVM_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$HOST_TAG/bin"
+GOARM_VAL=""
 if [ "$ABI" = "arm64-v8a" ]; then
   RUST_TARGET="aarch64-linux-android"
   GOARCH="arm64"
-  CLANG="$LLVM_BIN/aarch64-linux-android26-clang"
-  CLANGXX="$LLVM_BIN/aarch64-linux-android26-clang++"
+  CLANG_TARGET="aarch64-linux-android26"
+elif [ "$ABI" = "armeabi-v7a" ]; then
+  RUST_TARGET="armv7-linux-androideabi"
+  GOARCH="arm"
+  GOARM_VAL="7"
+  CLANG_TARGET="armv7a-linux-androideabi26"
 else
   RUST_TARGET="x86_64-linux-android"
   GOARCH="amd64"
-  CLANG="$LLVM_BIN/x86_64-linux-android26-clang"
-  CLANGXX="$LLVM_BIN/x86_64-linux-android26-clang++"
+  CLANG_TARGET="x86_64-linux-android26"
 fi
+CLANG="$LLVM_BIN/${CLANG_TARGET}-clang"
+CLANGXX="$LLVM_BIN/${CLANG_TARGET}-clang++"
 
 export ANDROID_HOME ANDROID_NDK_HOME JAVA_HOME
 export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
@@ -98,7 +104,7 @@ export "CC_${RUST_TARGET//-/_}=$CLANG"
 export "CXX_${RUST_TARGET//-/_}=$CLANGXX"
 export "AR_${RUST_TARGET//-/_}=$LLVM_BIN/llvm-ar"
 export "CARGO_TARGET_$(echo "$RUST_TARGET" | tr '[:lower:]-' '[:upper:]_')_LINKER=$CLANG"
-export "BINDGEN_EXTRA_CLANG_ARGS_${RUST_TARGET//-/_}=--sysroot=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$HOST_TAG/sysroot -D__ANDROID_API__=26"
+export "BINDGEN_EXTRA_CLANG_ARGS_${RUST_TARGET//-/_}=--target=${CLANG_TARGET} --sysroot=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$HOST_TAG/sysroot -D__ANDROID_API__=26"
 
 APP_NAME="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["name"])' "$APP_DIR/nsh.json")"
 PACKAGE_ID="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' "$APP_DIR/nsh.json")"
@@ -125,7 +131,7 @@ if [ "$SKIP_CORE_BUILD" -eq 0 ] && [ -z "$CORE_LIB" ]; then
     mkdir -p "$CORE_OUT"
     (
       cd "$ANDROID_DIR/go-singbox"
-      GOOS=android GOARCH="$GOARCH" CGO_ENABLED=1 CC="$CLANG" \
+      env GOOS=android GOARCH="$GOARCH" ${GOARM_VAL:+GOARM="$GOARM_VAL"} CGO_ENABLED=1 CC="$CLANG" \
         go build -mod=mod -buildmode=c-shared -trimpath \
         -tags "with_gvisor,with_quic,with_dhcp,with_wireguard,with_utls,with_clash_api,badlinkname,tfogo_checklinkname0" \
         -ldflags="-checklinkname=0 -s -w -buildid= -X github.com/sagernet/sing-box/constant.Version=1.14.11 -extldflags '-Wl,-soname,libmio_singbox.so'" \
@@ -147,6 +153,9 @@ if [ "$SKIP_CORE_BUILD" -eq 0 ] && [ -z "$CORE_LIB" ]; then
       export ANDROID_NDK="$ANDROID_NDK_HOME"
       export ANDROID_ABI="$ABI"
       export ANDROID_PLATFORM="android-26"
+      if [ "$ABI" = "armeabi-v7a" ]; then
+        export ANDROID_ARM_NEON="TRUE"
+      fi
       export CMAKE_GENERATOR="Ninja"
       export CMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake"
       export "CMAKE_TOOLCHAIN_FILE_${RUST_TARGET//-/_}=$CMAKE_TOOLCHAIN_FILE"

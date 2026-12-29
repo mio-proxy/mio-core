@@ -208,129 +208,271 @@ function AppShellContent() {
   const sidebarKernelName = () => getKernelDisplayName(brand, preferences().kernelType);
 
   if (isMobile) {
+    const viewportWidth = signal(0);
+    const viewportHeight = signal(0);
+    const isTabletLandscape = () => viewportWidth() >= 720 && viewportWidth() > viewportHeight();
     const isMobileSubPage = () => tab() === "connections" || tab() === "logs";
+
     return (
-      <View class="flex-1 flex-col min-h-0 min-w-0 bg-[#F2F2F7] dark:bg-[#000000]">
-        {isMobileSubPage() ? (
-          <View
-            class="shrink-0 bg-[#F2F2F7]/96 dark:bg-[#000000]/96 border-b border-black/[0.06] dark:border-white/[0.08]"
-            style={{ paddingTop: Math.max(safeArea().top, 8) }}
-          >
-            <View class="h-[48px] px-2 flex-row items-center justify-between gap-2">
+      <View
+        class="flex-1 min-h-0 min-w-0 bg-[#F2F2F7] dark:bg-[#000000]"
+        onLayout={({ bounds }) => {
+          if (bounds.size.width > 0 && bounds.size.height > 0) {
+            viewportWidth.set(bounds.size.width);
+            viewportHeight.set(bounds.size.height);
+          }
+        }}
+      >
+        {isTabletLandscape() ? (
+          <View class="flex-1 flex-row min-h-0 min-w-0">
+            <View
+              testID="mobile-side-rail"
+              class="w-[210px] shrink-0 flex-col justify-between bg-[#F7F7FA] dark:bg-[#141416] border-r border-black/[0.07] dark:border-white/[0.08] pr-3"
+              style={{
+                paddingTop: Math.max(safeArea().top, 14),
+                paddingBottom: Math.max(safeArea().bottom, 16),
+                paddingLeft: Math.max(safeArea().left, 12),
+              }}
+            >
+              <View class="flex-col gap-3 min-h-0">
+                <View class="flex-row items-center gap-2.5 px-2.5 py-1.5">
+                  {Boolean(appIcon) && (
+                    <View class="w-[28px] h-[28px] rounded-[8px] overflow-hidden shrink-0">
+                      <Image src={appIcon} class="w-[28px] h-[28px] object-cover" />
+                    </View>
+                  )}
+                  <Text class="text-[16px] font-bold tracking-[-0.02em] text-[#000000] dark:text-[#FFFFFF] truncate">
+                    {brand.appName}
+                  </Text>
+                </View>
+
+                <View class="flex-col gap-1">
+                  {NAV_ITEMS.map((item) => {
+                    const selected = () => tab() === item.id;
+                    const dark = () => isDark();
+                    const iconColor = () => (selected() ? useAccentPalette().icon : dark() ? "#AEAEB2" : "#636366");
+                    return (
+                      <View
+                        testID={`mobile-tab-${item.id}`}
+                        role="tab"
+                        accessible
+                        accessibilityLabel={t(item.labelKey)}
+                        onPress={() => {
+                          if (!reduceMotion()) {
+                            navIconTriggers.get(item.id)?.update((n) => n + 1);
+                          }
+                          if (tab() !== item.id) {
+                            activeTab.set(item.id);
+                          }
+                        }}
+                        class={`h-[42px] px-3 rounded-[12px] flex-row items-center justify-between gap-2 transition-colors duration-100 active:opacity-75 ${
+                          selected() ? "" : "hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+                        }`}
+                        style={selected() ? { backgroundColor: useAccentPalette().softBg } : undefined}
+                      >
+                        <View class="flex-row items-center gap-2.5 min-w-0 flex-1">
+                          <View class="relative items-center justify-center w-[22px] h-[22px] shrink-0">
+                            <AnimatedNavIcon
+                              tab={item.id}
+                              size={19}
+                              strokeWidth={selected() ? 2.2 : 1.75}
+                              color={iconColor()}
+                              trigger={() => navIconTriggers.get(item.id)?.() ?? 0}
+                            />
+                            {item.id === "settings" && hasAppUpdateBadge() && (
+                              <View
+                                testID="sidebar-update-dot"
+                                accessible
+                                accessibilityLabel={t("updateBadgeLabel")}
+                                class="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[#FF3B30]"
+                              />
+                            )}
+                          </View>
+                          <Text
+                            class={`text-[14.5px] truncate ${
+                              selected() ? "font-semibold" : "font-medium text-[#3A3A3C] dark:text-[#D1D1D6]"
+                            }`}
+                            style={selected() ? { color: useAccentPalette().icon } : undefined}
+                          >
+                            {t(item.labelKey)}
+                          </Text>
+                        </View>
+                        {item.id === "connections" && activeConnCount() > 0 && (
+                          <View class="px-1.5 py-0.5 rounded-full bg-black/[0.07] dark:bg-white/[0.12] shrink-0">
+                            <Text
+                              class="text-[11px] font-semibold text-[#515156] dark:text-[#E5E5EA]"
+                              style={TABULAR_NUMS_STYLE}
+                            >
+                              {activeConnCount()}
+                            </Text>
+                          </View>
+                        )}
+                      </View>
+                    );
+                  })}
+                </View>
+              </View>
+
               <View
-                testID="mobile-back-btn"
-                role="button"
-                accessible
-                accessibilityLabel={t("navDashboard")}
-                onPress={() => activeTab.set("dashboard")}
-                class="flex-row items-center gap-0.5 px-2 py-1.5 rounded-[10px] active:opacity-65 shrink-0 min-w-[78px]"
+                class={`mx-1 px-3 py-2 rounded-[12px] flex-row items-center gap-2 ${
+                  isRunning()
+                    ? "bg-[#1A7F37]/12 dark:bg-[#30D158]/16"
+                    : "bg-black/[0.04] dark:bg-white/[0.06]"
+                }`}
               >
-                <ChevronLeftIcon size={24} color={useAccentPalette().icon} />
+                <StatusDot status={status()} />
                 <Text
-                  class="text-[17px] font-medium"
-                  style={{ color: useAccentPalette().icon }}
+                  class={`text-[12.5px] font-medium truncate flex-1 ${
+                    isRunning()
+                      ? "text-[#146C2E] dark:text-[#30D158]"
+                      : "text-[#515156] dark:text-[#AEAEB2]"
+                  }`}
+                  style={TABULAR_NUMS_STYLE}
                 >
-                  {t("navDashboard")}
+                  {isRunning() ? `${statusText()} · ${formatUptime(uptimeSeconds())}` : statusText()}
                 </Text>
               </View>
-              <Text class="text-[18px] font-semibold text-[#000000] dark:text-[#FFFFFF] truncate">
-                {pageTitle()}
-              </Text>
-              <View class="w-[78px] shrink-0" />
+            </View>
+
+            <View class="flex-1 flex-col min-w-0 min-h-0">
+              <View
+                class="shrink-0 px-5 pb-2 flex-row items-center justify-between gap-3"
+                style={{ paddingTop: Math.max(safeArea().top, 12) }}
+              >
+                <Text class="text-[24px] font-bold tracking-[-0.025em] text-[#000000] dark:text-[#FFFFFF] truncate">
+                  {pageTitle()}
+                </Text>
+              </View>
+              <View class="relative flex-1 min-w-0 min-h-0">
+                <PageTransition keyId={tab}>{renderPage()}</PageTransition>
+                <ToastStack />
+              </View>
             </View>
           </View>
         ) : (
-          <View
-            class="shrink-0 bg-[#F2F2F7] dark:bg-[#000000]"
-            style={{ paddingTop: Math.max(safeArea().top, 10) }}
-          >
-            <View class="px-4 pt-5 pb-1.5 flex-row items-end justify-between gap-3">
-              <Text class="text-[28px] font-bold tracking-[-0.025em] text-[#000000] dark:text-[#FFFFFF] truncate">
-                {pageTitle()}
-              </Text>
-              {tab() !== "dashboard" && isRunning() && (
-                <View
-                  role="button"
-                  accessible
-                  accessibilityLabel={t("statusRunning")}
-                  onPress={() => activeTab.set("dashboard")}
-                  class="mb-0.5 px-3 h-[30px] rounded-full bg-[#1A7F37]/12 dark:bg-[#30D158]/18 flex-row items-center gap-1.5 active:opacity-75 shrink-0"
-                >
-                  <View class="w-2 h-2 rounded-full bg-[#1A7F37] dark:bg-[#30D158]" />
-                  <Text
-                    class="text-[13.5px] font-semibold text-[#146C2E] dark:text-[#30D158]"
-                    style={TABULAR_NUMS_STYLE}
-                  >
-                    {formatUptime(uptimeSeconds())}
-                  </Text>
-                </View>
-              )}
-            </View>
-          </View>
-        )}
-
-        <View class="relative flex-1 min-w-0 min-h-0">
-          <PageTransition keyId={tab}>{renderPage()}</PageTransition>
-          <ToastStack />
-        </View>
-
-        {!isMobileSubPage() && (
-          <View
-            testID="mobile-bottom-nav"
-            class="shrink-0 bg-[#F9F9FB]/96 dark:bg-[#161618]/96 border-t border-black/[0.08] dark:border-white/[0.10]"
-            style={{ paddingBottom: Math.max(safeArea().bottom, 24) }}
-          >
-            <View class="flex-row items-center px-2 pt-2.5 pb-1">
-              {MOBILE_NAV_ITEMS.map((item) => {
-                const selected = () => tab() === item.id;
-                const dark = () => isDark();
-                const iconColor = () => (selected() ? useAccentPalette().icon : dark() ? "#AEAEB2" : "#636366");
-
-                return (
+          <View class="flex-1 flex-col min-h-0 min-w-0">
+            {isMobileSubPage() ? (
+              <View
+                class="shrink-0 bg-[#F2F2F7]/96 dark:bg-[#000000]/96 border-b border-black/[0.06] dark:border-white/[0.08]"
+                style={{ paddingTop: Math.max(safeArea().top, 8) }}
+              >
+                <View class="h-[48px] px-2 flex-row items-center justify-between gap-2">
                   <View
-                    testID={`mobile-tab-${item.id}`}
-                    role="tab"
+                    testID="mobile-back-btn"
+                    role="button"
                     accessible
-                    accessibilityLabel={t(item.labelKey)}
-                    onPress={() => {
-                      if (!reduceMotion()) {
-                        navIconTriggers.get(item.id)?.update((n) => n + 1);
-                      }
-                      if (tab() !== item.id) {
-                        activeTab.set(item.id);
-                      }
-                    }}
-                    class="flex-1 min-w-0 flex-col items-center justify-center gap-1 py-1 active:opacity-70 transition-opacity duration-100 motion-reduce:transition-none"
+                    accessibilityLabel={t("navDashboard")}
+                    onPress={() => activeTab.set("dashboard")}
+                    class="flex-row items-center gap-0.5 px-2 py-1.5 rounded-[10px] active:opacity-65 shrink-0 min-w-[78px]"
                   >
-                    <View class="relative items-center justify-center w-[30px] h-[28px]">
-                      <AnimatedNavIcon
-                        tab={item.id}
-                        size={24}
-                        strokeWidth={selected() ? 2.25 : 1.75}
-                        color={iconColor()}
-                        trigger={() => navIconTriggers.get(item.id)?.() ?? 0}
-                      />
-                      {item.id === "settings" && hasAppUpdateBadge() && (
-                        <View
-                          testID="sidebar-update-dot"
-                          accessible
-                          accessibilityLabel={t("updateBadgeLabel")}
-                          class="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-[#FF3B30]"
-                        />
-                      )}
-                    </View>
+                    <ChevronLeftIcon size={24} color={useAccentPalette().icon} />
                     <Text
-                      class={`text-[12.5px] truncate ${
-                        selected() ? "font-semibold" : "font-medium text-[#636366] dark:text-[#AEAEB2]"
-                      }`}
-                      style={selected() ? { color: useAccentPalette().icon } : undefined}
+                      class="text-[17px] font-medium"
+                      style={{ color: useAccentPalette().icon }}
                     >
-                      {t(item.labelKey)}
+                      {t("navDashboard")}
                     </Text>
                   </View>
-                );
-              })}
+                  <Text class="text-[18px] font-semibold text-[#000000] dark:text-[#FFFFFF] truncate">
+                    {pageTitle()}
+                  </Text>
+                  <View class="w-[78px] shrink-0" />
+                </View>
+              </View>
+            ) : (
+              <View
+                class="shrink-0 bg-[#F2F2F7] dark:bg-[#000000]"
+                style={{ paddingTop: Math.max(safeArea().top, 10) }}
+              >
+                <View class="px-4 pt-5 pb-1.5 flex-row items-end justify-between gap-3">
+                  <Text class="text-[28px] font-bold tracking-[-0.025em] text-[#000000] dark:text-[#FFFFFF] truncate">
+                    {pageTitle()}
+                  </Text>
+                  {tab() !== "dashboard" && isRunning() && (
+                    <View
+                      role="button"
+                      accessible
+                      accessibilityLabel={t("statusRunning")}
+                      onPress={() => activeTab.set("dashboard")}
+                      class="mb-0.5 px-3 h-[30px] rounded-full bg-[#1A7F37]/12 dark:bg-[#30D158]/18 flex-row items-center gap-1.5 active:opacity-75 shrink-0"
+                    >
+                      <View class="w-2 h-2 rounded-full bg-[#1A7F37] dark:bg-[#30D158]" />
+                      <Text
+                        class="text-[13.5px] font-semibold text-[#146C2E] dark:text-[#30D158]"
+                        style={TABULAR_NUMS_STYLE}
+                      >
+                        {formatUptime(uptimeSeconds())}
+                      </Text>
+                    </View>
+                  )}
+                </View>
+              </View>
+            )}
+
+            <View class="relative flex-1 min-w-0 min-h-0">
+              <PageTransition keyId={tab}>{renderPage()}</PageTransition>
+              <ToastStack />
             </View>
+
+            {!isMobileSubPage() && (
+              <View
+                testID="mobile-bottom-nav"
+                class="shrink-0 bg-[#F9F9FB]/96 dark:bg-[#161618]/96 border-t border-black/[0.08] dark:border-white/[0.10]"
+                style={{ paddingBottom: Math.max(safeArea().bottom, 24) }}
+              >
+                <View class="flex-row items-center px-2 pt-2.5 pb-1">
+                  {MOBILE_NAV_ITEMS.map((item) => {
+                    const selected = () => tab() === item.id;
+                    const dark = () => isDark();
+                    const iconColor = () => (selected() ? useAccentPalette().icon : dark() ? "#AEAEB2" : "#636366");
+
+                    return (
+                      <View
+                        testID={`mobile-tab-${item.id}`}
+                        role="tab"
+                        accessible
+                        accessibilityLabel={t(item.labelKey)}
+                        onPress={() => {
+                          if (!reduceMotion()) {
+                            navIconTriggers.get(item.id)?.update((n) => n + 1);
+                          }
+                          if (tab() !== item.id) {
+                            activeTab.set(item.id);
+                          }
+                        }}
+                        class="flex-1 min-w-0 flex-col items-center justify-center gap-1 py-1 active:opacity-70 transition-opacity duration-100 motion-reduce:transition-none"
+                      >
+                        <View class="relative items-center justify-center w-[30px] h-[28px]">
+                          <AnimatedNavIcon
+                            tab={item.id}
+                            size={24}
+                            strokeWidth={selected() ? 2.25 : 1.75}
+                            color={iconColor()}
+                            trigger={() => navIconTriggers.get(item.id)?.() ?? 0}
+                          />
+                          {item.id === "settings" && hasAppUpdateBadge() && (
+                            <View
+                              testID="sidebar-update-dot"
+                              accessible
+                              accessibilityLabel={t("updateBadgeLabel")}
+                              class="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-[#FF3B30]"
+                            />
+                          )}
+                        </View>
+                        <Text
+                          class={`text-[12.5px] truncate ${
+                            selected() ? "font-semibold" : "font-medium text-[#636366] dark:text-[#AEAEB2]"
+                          }`}
+                          style={selected() ? { color: useAccentPalette().icon } : undefined}
+                        >
+                          {t(item.labelKey)}
+                        </Text>
+                      </View>
+                    );
+                  })}
+                </View>
+              </View>
+            )}
           </View>
         )}
       </View>

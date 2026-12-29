@@ -92,12 +92,17 @@ if ($SkipRust) {
   $ndkForward = $ndkHome -replace '\\','/'
   $env:PATH = "$javaHome\bin;$androidHome\platform-tools;$env:PATH"
   if ($Abi -eq 'arm64-v8a') {
-    $env:BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android = "--sysroot=$ndkForward/toolchains/llvm/prebuilt/windows-x86_64/sysroot -D__ANDROID_API__=26"
+    $env:BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android = "--target=aarch64-linux-android26 --sysroot=$ndkForward/toolchains/llvm/prebuilt/windows-x86_64/sysroot -D__ANDROID_API__=26"
     $env:CC_aarch64_linux_android = "$ndkHome\toolchains\llvm\prebuilt\windows-x86_64\bin\aarch64-linux-android26-clang.cmd"
     $env:AR_aarch64_linux_android = "$ndkHome\toolchains\llvm\prebuilt\windows-x86_64\bin\llvm-ar.exe"
     $env:CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER = $env:CC_aarch64_linux_android
+  } elseif ($Abi -eq 'armeabi-v7a') {
+    $env:BINDGEN_EXTRA_CLANG_ARGS_armv7_linux_androideabi = "--target=armv7a-linux-androideabi26 --sysroot=$ndkForward/toolchains/llvm/prebuilt/windows-x86_64/sysroot -D__ANDROID_API__=26"
+    $env:CC_armv7_linux_androideabi = "$ndkHome\toolchains\llvm\prebuilt\windows-x86_64\bin\armv7a-linux-androideabi26-clang.cmd"
+    $env:AR_armv7_linux_androideabi = "$ndkHome\toolchains\llvm\prebuilt\windows-x86_64\bin\llvm-ar.exe"
+    $env:CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER = $env:CC_armv7_linux_androideabi
   } elseif ($Abi -eq 'x86_64') {
-    $env:BINDGEN_EXTRA_CLANG_ARGS_x86_64_linux_android = "--sysroot=$ndkForward/toolchains/llvm/prebuilt/windows-x86_64/sysroot -D__ANDROID_API__=26"
+    $env:BINDGEN_EXTRA_CLANG_ARGS_x86_64_linux_android = "--target=x86_64-linux-android26 --sysroot=$ndkForward/toolchains/llvm/prebuilt/windows-x86_64/sysroot -D__ANDROID_API__=26"
     $env:CC_x86_64_linux_android = "$ndkHome\toolchains\llvm\prebuilt\windows-x86_64\bin\x86_64-linux-android26-clang.cmd"
     $env:AR_x86_64_linux_android = "$ndkHome\toolchains\llvm\prebuilt\windows-x86_64\bin\llvm-ar.exe"
     $env:CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER = $env:CC_x86_64_linux_android

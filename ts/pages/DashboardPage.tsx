@@ -795,6 +795,8 @@ export function DashboardPage() {
   };
 
   if (isMobile) {
+    const mobileWidth = signal(0);
+    const isTabletWide = () => mobileWidth() >= 640;
     const running = () => isRunning();
     const busy = () => isBusy();
     const accent = () => useAccentPalette();
@@ -823,489 +825,630 @@ export function DashboardPage() {
         singleModeLabel() ? ` · ${singleModeLabel()}` : ""
       }`;
 
-    return (
-      <Scroll class="flex-1 min-h-0" contentClass="px-4 pt-2 pb-6 flex-col gap-5">
-        {/* Signature iOS Hero Connection Card */}
-        <View class="rounded-[20px] bg-white dark:bg-[#1C1C1E] p-4 flex-row items-center justify-between gap-3">
-          <View class="flex-row items-center gap-3.5 flex-1 min-w-0">
-            <View class="relative w-7 h-7 items-center justify-center shrink-0">
-              {running() && (
-                <View class="absolute w-7 h-7 rounded-full bg-[#34C759]/20 dark:bg-[#30D158]/22" />
-              )}
-              <View
-                class={`w-3 h-3 rounded-full ${
-                  running()
-                    ? "bg-[#1A7F37] dark:bg-[#30D158]"
-                    : busy()
-                      ? "bg-[#C55300] dark:bg-[#FF9F0A] animate-pulse"
-                      : "bg-[#C7C7CC] dark:bg-[#48484A]"
-                }`}
-              />
-            </View>
-            <View class="flex-1 min-w-0 gap-0.5">
-              <Text class="text-[22px] font-bold tracking-[-0.02em] text-[#000000] dark:text-[#FFFFFF] truncate">
-                {statusLabel()}
-              </Text>
-              <Text class="text-[14.5px] text-[#636366] dark:text-[#AEAEB2] truncate" style={TABULAR_NUMS_STYLE}>
-                {heroSubtitle()}
-              </Text>
-            </View>
+    const renderMobileHeroCard = (stretch = false) => (
+      <View
+        class={`rounded-[20px] bg-white dark:bg-[#1C1C1E] p-4 flex-row items-center justify-between gap-3 ${
+          stretch ? "flex-1" : ""
+        }`}
+      >
+        <View class="flex-row items-center gap-3.5 flex-1 min-w-0">
+          <View class="relative w-7 h-7 items-center justify-center shrink-0">
+            {running() && (
+              <View class="absolute w-7 h-7 rounded-full bg-[#34C759]/20 dark:bg-[#30D158]/22" />
+            )}
+            <View
+              class={`w-3 h-3 rounded-full ${
+                running()
+                  ? "bg-[#1A7F37] dark:bg-[#30D158]"
+                  : busy()
+                    ? "bg-[#C55300] dark:bg-[#FF9F0A] animate-pulse"
+                    : "bg-[#C7C7CC] dark:bg-[#48484A]"
+              }`}
+            />
           </View>
-
-          <View
-            testID="mobile-hero-toggle"
-            role="button"
-            accessible
-            accessibilityLabel={running() ? t("actionStop") : t("actionStart")}
-            onPress={() => {
-              if (!busy()) void toggleService();
-            }}
-            class="h-[46px] px-5 rounded-full flex-row items-center justify-center gap-2 shrink-0 active:opacity-80 transition-opacity duration-100"
-            style={{
-              backgroundColor: running()
-                ? "#D70015"
-                : busy()
-                  ? "#C55300"
-                  : accent().id === "blue"
-                    ? "#0066CC"
-                    : accent().id === "orange"
-                      ? "#C55300"
-                      : accent().id === "green"
-                        ? "#1A7F37"
-                        : accent().solid,
-            }}
-          >
-            {running() ? <StopSquareIcon size={14} color="#FFFFFF" /> : <PlayIcon size={14} color="#FFFFFF" />}
-            <Text class="text-[16px] font-semibold text-white">
-              {running() ? t("actionStop") : busy() ? statusLabel() : t("actionStart")}
+          <View class="flex-1 min-w-0 gap-0.5">
+            <Text class="text-[22px] font-bold tracking-[-0.02em] text-[#000000] dark:text-[#FFFFFF] truncate">
+              {statusLabel()}
+            </Text>
+            <Text class="text-[14.5px] text-[#636366] dark:text-[#AEAEB2] truncate" style={TABULAR_NUMS_STYLE}>
+              {heroSubtitle()}
             </Text>
           </View>
         </View>
 
-        {/* Above-the-fold Outbound Mode Switcher */}
-        {availableModes().length > 1 && (
-          <AppleSegmented<OutboundMode>
-            value={prefs().outboundMode}
-            options={availableModes().map((mode) => {
-              const lower = mode.toLowerCase();
-              if (lower === "rule") return { value: mode, label: t("modeRule") };
-              if (lower === "global") return { value: mode, label: t("modeGlobal") };
-              if (lower === "direct") return { value: mode, label: t("modeDirect") };
-              return { value: mode, label: mode };
-            })}
-            onChange={(mode) => void setOutboundModeAction(mode)}
-          />
-        )}
+        <View
+          testID="mobile-hero-toggle"
+          role="button"
+          accessible
+          accessibilityLabel={running() ? t("actionStop") : t("actionStart")}
+          onPress={() => {
+            if (!busy()) void toggleService();
+          }}
+          class="h-[46px] px-5 rounded-full flex-row items-center justify-center gap-2 shrink-0 active:opacity-80 transition-opacity duration-100"
+          style={{
+            backgroundColor: running()
+              ? "#D70015"
+              : busy()
+                ? "#C55300"
+                : accent().id === "blue"
+                  ? "#0066CC"
+                  : accent().id === "orange"
+                    ? "#C55300"
+                    : accent().id === "green"
+                      ? "#1A7F37"
+                      : accent().solid,
+          }}
+        >
+          {running() ? <StopSquareIcon size={14} color="#FFFFFF" /> : <PlayIcon size={14} color="#FFFFFF" />}
+          <Text class="text-[16px] font-semibold text-white">
+            {running() ? t("actionStop") : busy() ? statusLabel() : t("actionStart")}
+          </Text>
+        </View>
+      </View>
+    );
 
-        {/* Running: Single Sleek Combined Traffic & Status Card */}
-        {showDashboardMetrics() && (
-          <View class="rounded-[20px] bg-white dark:bg-[#1C1C1E] p-4 flex-col gap-3.5">
-            <View class="flex-row items-start justify-between gap-4">
-              <View class="flex-1 min-w-0 gap-1">
-                <View class="flex-row items-center gap-1.5">
-                  <View class="w-2.5 h-2.5 rounded-full bg-[#1A7F37] dark:bg-[#30D158]" />
-                  <Text class="text-[13.5px] font-medium text-[#636366] dark:text-[#AEAEB2]">
-                    {t("cardDownload")}
-                  </Text>
-                </View>
-                <Text
-                  class="text-[22px] font-bold tracking-[-0.02em] text-[#000000] dark:text-[#FFFFFF] truncate"
-                  style={TABULAR_NUMS_STYLE}
-                >
-                  {formatSpeed(stats().downloadSpeed)}
-                </Text>
-                <Text class="text-[13px] text-[#636366] dark:text-[#AEAEB2]" style={TABULAR_NUMS_STYLE}>
-                  {`${t("statTotal")} ${formatBytes(stats().downloadTotal)}`}
-                </Text>
-              </View>
+    const renderMobileModeSwitcher = () => (
+      <AppleSegmented<OutboundMode>
+        value={prefs().outboundMode}
+        options={availableModes().map((mode) => {
+          const lower = mode.toLowerCase();
+          if (lower === "rule") return { value: mode, label: t("modeRule") };
+          if (lower === "global") return { value: mode, label: t("modeGlobal") };
+          if (lower === "direct") return { value: mode, label: t("modeDirect") };
+          return { value: mode, label: mode };
+        })}
+        onChange={(mode) => void setOutboundModeAction(mode)}
+      />
+    );
 
-              <View class="flex-1 min-w-0 gap-1">
-                <View class="flex-row items-center gap-1.5">
-                  <View class="w-2.5 h-2.5 rounded-full bg-[#D97706] dark:bg-[#FF9F0A]" />
-                  <Text class="text-[13.5px] font-medium text-[#636366] dark:text-[#AEAEB2]">
-                    {t("cardUpload")}
-                  </Text>
-                </View>
-                <Text
-                  class="text-[22px] font-bold tracking-[-0.02em] text-[#000000] dark:text-[#FFFFFF] truncate"
-                  style={TABULAR_NUMS_STYLE}
-                >
-                  {formatSpeed(stats().uploadSpeed)}
-                </Text>
-                <Text class="text-[13px] text-[#636366] dark:text-[#AEAEB2]" style={TABULAR_NUMS_STYLE}>
-                  {`${t("statTotal")} ${formatBytes(stats().uploadTotal)}`}
-                </Text>
-              </View>
+    const renderMobileTrafficCard = (stretch = false) => (
+      <View
+        class={`rounded-[20px] bg-white dark:bg-[#1C1C1E] p-4 flex-col gap-3.5 ${
+          stretch ? "flex-1" : ""
+        }`}
+      >
+        <View class="flex-row items-start justify-between gap-4">
+          <View class="flex-1 min-w-0 gap-1">
+            <View class="flex-row items-center gap-1.5">
+              <View class="w-2.5 h-2.5 rounded-full bg-[#1A7F37] dark:bg-[#30D158]" />
+              <Text class="text-[13.5px] font-medium text-[#636366] dark:text-[#AEAEB2]">
+                {t("cardDownload")}
+              </Text>
             </View>
-
-            <TrafficChart
-              height={76}
-              data={stats().downloadHistory}
-              lineColor={dark() ? "#30D158" : "#1A7F37"}
-              fillTopColor={dark() ? "rgba(48,209,88,0.22)" : "rgba(26,127,55,0.18)"}
-              fillBottomColor="rgba(26,127,55,0.0)"
-              secondaryData={stats().uploadHistory}
-              secondaryLineColor={dark() ? "#FF9F0A" : "#D97706"}
-              secondaryFillTopColor={dark() ? "rgba(255,159,10,0.18)" : "rgba(217,119,6,0.14)"}
-              secondaryFillBottomColor="rgba(217,119,6,0.0)"
-            />
-
-            <View class="flex-row items-center justify-between gap-2 pt-3 border-t border-black/[0.06] dark:border-white/[0.08]">
-              <View class="flex-1 min-w-0 gap-0.5">
-                <Text class="text-[13px] text-[#636366] dark:text-[#AEAEB2]">{t("mobileStatCore")}</Text>
-                <Text
-                  class="text-[15.5px] font-semibold text-[#000000] dark:text-[#FFFFFF] truncate"
-                  style={TABULAR_NUMS_STYLE}
-                >
-                  {kernelInfo().installed ? `v${kernelInfo().version}` : "—"}
-                </Text>
-              </View>
-              <View class="flex-1 min-w-0 gap-0.5">
-                <Text class="text-[13px] text-[#636366] dark:text-[#AEAEB2]">{t("statMemory")}</Text>
-                <Text
-                  class="text-[15.5px] font-semibold text-[#000000] dark:text-[#FFFFFF] truncate"
-                  style={TABULAR_NUMS_STYLE}
-                >
-                  {stats().memoryBytes > 0 ? formatBytes(stats().memoryBytes) : "—"}
-                </Text>
-              </View>
-              <View
-                role="button"
-                accessible
-                accessibilityLabel={t("navGroups")}
-                onPress={() => activeTab.set("groups")}
-                class="flex-[1.3] min-w-0 gap-0.5 active:opacity-70"
-              >
-                <Text class="text-[13px] text-[#636366] dark:text-[#AEAEB2]">{t("mobileStatNode")}</Text>
-                <Text
-                  class="text-[15.5px] font-semibold truncate"
-                  style={{ color: primaryGroup()?.now ? accent().icon : dark() ? "#FFFFFF" : "#000000" }}
-                >
-                  {primaryGroup()?.now ?? `${summary().inboundCount} ${t("statInbound")}`}
-                </Text>
-              </View>
-            </View>
-          </View>
-        )}
-
-        {/* Running: Immersive Outbound IP Vector Map Card (iOS) */}
-        {showDashboardMetrics() && (
-          <View class="rounded-[20px] relative overflow-hidden bg-white dark:bg-[#1C1C1E] min-h-[144px] min-w-0">
-            <View class="pointer-events-none absolute inset-0">
-              <OutboundMapCanvas
-                latitude={privacyMode() ? null : (outboundIp().info?.latitude ?? null)}
-                longitude={privacyMode() ? null : (outboundIp().info?.longitude ?? null)}
-                countryCode={privacyMode() ? "" : (outboundIp().info?.countryCode || "")}
-                active={Boolean(outboundIp().info?.viaProxy)}
-                loading={outboundIp().loading}
-                accentColor={accent().solid}
-                lang={prefs().language}
-                label={(() => {
-                  const cur = outboundIp().info;
-                  return cur ? formatOutboundPinLabel(cur, privacyMode(), prefs().language) : "";
-                })()}
-                focusX={0.78}
-                focusY={0.55}
-              />
-            </View>
-            <View class="relative flex-col justify-between p-4 gap-2 min-w-0">
-              <View class="flex-row items-center justify-between gap-2">
-                <View class="flex-row items-center gap-1.5 min-w-0">
-                  <Text class="text-[14px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">
-                    {t("cardOutboundIp")}
-                  </Text>
-                  {outboundIp().info && (
-                    <View
-                      class="px-2 py-0.5 rounded-full shrink-0"
-                      style={{
-                        backgroundColor: outboundIp().info?.viaProxy
-                          ? dark()
-                            ? "rgba(48,209,88,0.22)"
-                            : "rgba(26,127,55,0.14)"
-                          : dark()
-                            ? "rgba(255,255,255,0.12)"
-                            : "rgba(0,0,0,0.07)",
-                      }}
-                    >
-                      <Text
-                        class={`text-[11px] font-semibold ${
-                          outboundIp().info?.viaProxy
-                            ? "text-[#146C2E] dark:text-[#30D158]"
-                            : "text-[#515156] dark:text-[#AEAEB2]"
-                        }`}
-                      >
-                        {outboundIp().info?.viaProxy ? t("outboundIpViaProxy") : t("outboundIpDirect")}
-                      </Text>
-                    </View>
-                  )}
-                </View>
-                <View
-                  role="button"
-                  accessible
-                  accessibilityLabel={t("outboundIpRefresh")}
-                  onPress={() => {
-                    if (!outboundIp().loading) void refreshOutboundIp();
-                  }}
-                  class="w-8 h-8 items-center justify-center rounded-full active:opacity-60 shrink-0 bg-white/82 dark:bg-[#1C1C1E]/80 border border-black/[0.08] dark:border-white/[0.14]"
-                >
-                  <RefreshCwIcon
-                    size={15}
-                    color={outboundIp().loading ? accent().icon : dark() ? "#F5F5F7" : "#1D1D1F"}
-                  />
-                </View>
-              </View>
-
-              <View class="flex-col gap-1 max-w-[68%] min-w-0">
-                {(() => {
-                  const cur = outboundIp().info;
-                  const masked = privacyMode();
-                  if (!cur) {
-                    return (
-                      <View
-                        role="button"
-                        accessible
-                        onPress={() => {
-                          if (!outboundIp().loading) void refreshOutboundIp();
-                        }}
-                        class="py-1 active:opacity-70"
-                      >
-                        <Text class="text-[15.5px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
-                          {outboundIp().loading
-                            ? t("outboundIpLoading")
-                            : outboundIp().error
-                              ? t("outboundIpFailed")
-                              : t("outboundIpUnknown")}
-                        </Text>
-                      </View>
-                    );
-                  }
-                  return (
-                    <>
-                      <View
-                        role="button"
-                        accessible
-                        accessibilityLabel={t("outboundIpCopyHint")}
-                        onPress={() => void copyOutboundIp()}
-                        class="flex-row items-center gap-1.5 active:opacity-65"
-                      >
-                        <Text
-                          class="text-[19px] font-bold tracking-[-0.02em] text-[#000000] dark:text-[#FFFFFF] truncate"
-                          style={TABULAR_NUMS_STYLE}
-                        >
-                          {maskDomainOrIp(cur.ip, masked)}
-                        </Text>
-                        <CopyIcon size={13} color={dark() ? "#AEAEB2" : "#515156"} />
-                      </View>
-                      <View class="flex-row items-center gap-1.5 min-w-0">
-                        <View
-                          class="px-1.5 py-0.5 rounded-[5px] shrink-0"
-                          style={{ backgroundColor: accent().softBg }}
-                        >
-                          <Text
-                            class="text-[11px] font-bold"
-                            style={{ color: accent().icon }}
-                          >
-                            {masked ? "••" : cur.countryCode || "--"}
-                          </Text>
-                        </View>
-                        <Text class="text-[13.5px] font-medium text-[#3A3A3C] dark:text-[#E5E5EA] truncate flex-1">
-                          {formatOutboundLocation(cur, masked, prefs().language)}
-                        </Text>
-                      </View>
-                      <Text class="text-[12.5px] text-[#515156] dark:text-[#C7C7CC] truncate">
-                        {formatOutboundAsnIsp(cur, masked)}
-                      </Text>
-                    </>
-                  );
-                })()}
-              </View>
-            </View>
-          </View>
-        )}
-
-        {/* Quick Navigation Row (iOS Settings-style squircle icons) */}
-        <View class="flex-row gap-3 min-w-0">
-          <View
-            testID="mobile-open-connections"
-            role="button"
-            accessible
-            accessibilityLabel={t("navConnections")}
-            onPress={() => activeTab.set("connections")}
-            class="flex-1 min-w-0 rounded-[16px] bg-white dark:bg-[#1C1C1E] px-3.5 py-4 flex-row items-center justify-between gap-2 active:opacity-75"
-          >
-            <View class="flex-row items-center gap-3 flex-1 min-w-0">
-              <View class="w-[38px] h-[38px] rounded-[10px] bg-[#007AFF] dark:bg-[#0A84FF] items-center justify-center shrink-0">
-                <ActivityIcon size={19} color="#FFFFFF" />
-              </View>
-              <View class="flex-1 min-w-0 gap-0.5">
-                <Text class="text-[16.5px] font-semibold text-[#000000] dark:text-[#FFFFFF] truncate">
-                  {t("navConnections")}
-                </Text>
-                <Text class="text-[13.5px] text-[#636366] dark:text-[#AEAEB2] truncate" style={TABULAR_NUMS_STYLE}>
-                  {`${activeConns()} ${t("connFilterActive")}`}
-                </Text>
-              </View>
-            </View>
-            <ChevronRightIcon size={16} color={dark() ? "#8E8E93" : "#AEAEB2"} />
+            <Text
+              class="text-[22px] font-bold tracking-[-0.02em] text-[#000000] dark:text-[#FFFFFF] truncate"
+              style={TABULAR_NUMS_STYLE}
+            >
+              {formatSpeed(stats().downloadSpeed)}
+            </Text>
+            <Text class="text-[13px] text-[#636366] dark:text-[#AEAEB2]" style={TABULAR_NUMS_STYLE}>
+              {`${t("statTotal")} ${formatBytes(stats().downloadTotal)}`}
+            </Text>
           </View>
 
-          <View
-            testID="mobile-open-logs"
-            role="button"
-            accessible
-            accessibilityLabel={t("navLogs")}
-            onPress={() => activeTab.set("logs")}
-            class="flex-1 min-w-0 rounded-[16px] bg-white dark:bg-[#1C1C1E] px-3.5 py-4 flex-row items-center justify-between gap-2 active:opacity-75"
-          >
-            <View class="flex-row items-center gap-3 flex-1 min-w-0">
-              <View class="w-[38px] h-[38px] rounded-[10px] bg-[#FF9500] dark:bg-[#FF9F0A] items-center justify-center shrink-0">
-                <TerminalSquareIcon size={19} color="#FFFFFF" />
-              </View>
-              <View class="flex-1 min-w-0 gap-0.5">
-                <Text class="text-[16.5px] font-semibold text-[#000000] dark:text-[#FFFFFF] truncate">
-                  {t("navLogs")}
-                </Text>
-                <Text class="text-[13.5px] text-[#636366] dark:text-[#AEAEB2] truncate" style={TABULAR_NUMS_STYLE}>
-                  {`${logs().length} ${t("logsCountUnit")}`}
-                </Text>
-              </View>
+          <View class="flex-1 min-w-0 gap-1">
+            <View class="flex-row items-center gap-1.5">
+              <View class="w-2.5 h-2.5 rounded-full bg-[#D97706] dark:bg-[#FF9F0A]" />
+              <Text class="text-[13.5px] font-medium text-[#636366] dark:text-[#AEAEB2]">
+                {t("cardUpload")}
+              </Text>
             </View>
-            <ChevronRightIcon size={16} color={dark() ? "#8E8E93" : "#AEAEB2"} />
+            <Text
+              class="text-[22px] font-bold tracking-[-0.02em] text-[#000000] dark:text-[#FFFFFF] truncate"
+              style={TABULAR_NUMS_STYLE}
+            >
+              {formatSpeed(stats().uploadSpeed)}
+            </Text>
+            <Text class="text-[13px] text-[#636366] dark:text-[#AEAEB2]" style={TABULAR_NUMS_STYLE}>
+              {`${t("statTotal")} ${formatBytes(stats().uploadTotal)}`}
+            </Text>
           </View>
         </View>
 
-        {/* Idle: Clean iOS Inset Grouped Profile Picker */}
-        {showStartupSelector() && (
-          <View class="flex-col min-w-0">
-            <View class="flex-row items-center justify-between px-3 pb-2">
-              <Text class="text-[14px] font-medium text-[#636366] dark:text-[#AEAEB2]">
-                {t("cardStartupProfile")}
-              </Text>
-              <View
-                role="button"
-                accessible
-                onPress={() => activeTab.set("profiles")}
-                class="active:opacity-65"
-              >
-                <Text class="text-[14px] font-medium" style={{ color: accent().icon }}>
-                  {t("startupGoCreate")}
-                </Text>
-              </View>
-            </View>
+        <TrafficChart
+          height={76}
+          data={stats().downloadHistory}
+          lineColor={dark() ? "#30D158" : "#1A7F37"}
+          fillTopColor={dark() ? "rgba(48,209,88,0.22)" : "rgba(26,127,55,0.18)"}
+          fillBottomColor="rgba(26,127,55,0.0)"
+          secondaryData={stats().uploadHistory}
+          secondaryLineColor={dark() ? "#FF9F0A" : "#D97706"}
+          secondaryFillTopColor={dark() ? "rgba(255,159,10,0.18)" : "rgba(217,119,6,0.14)"}
+          secondaryFillBottomColor="rgba(217,119,6,0.0)"
+        />
 
-            <View class="rounded-[16px] bg-white dark:bg-[#1C1C1E] overflow-hidden">
-              {profiles().length === 0 ? (
-                <View class="py-8 px-4 items-center justify-center gap-3">
-                  <Text class="text-[15px] text-[#636366] dark:text-[#AEAEB2] text-center">
-                    {t("startupProfileEmptyHint")}
-                  </Text>
-                  <AppleButton
-                    size="sm"
-                    variant="primary"
-                    label={t("profilesAdd")}
-                    onPress={() => activeTab.set("profiles")}
-                  />
-                </View>
-              ) : (
-                profiles().map((item, idx) => {
-                  const selected = () => selectedProfile()?.id === item.id;
-                  return (
-                    <View
-                      role="button"
-                      accessible
-                      onPress={() => {
-                        if (!busy()) void selectProfile(item.id);
-                      }}
-                      class={`flex-row items-center justify-between gap-3 px-4 py-3.5 active:bg-black/[0.04] dark:active:bg-white/[0.06] ${
-                        idx > 0 ? "border-t border-black/[0.06] dark:border-white/[0.07]" : ""
-                      }`}
-                    >
-                      <View class="flex-1 min-w-0 gap-0.5">
-                        <Text
-                          class={`text-[16.5px] truncate ${
-                            selected()
-                              ? "font-semibold text-[#000000] dark:text-[#FFFFFF]"
-                              : "font-medium text-[#1D1D1F] dark:text-[#E5E5EA]"
-                          }`}
-                        >
-                          {item.name}
-                        </Text>
-                        <Text class="text-[13.5px] text-[#636366] dark:text-[#AEAEB2] truncate" style={TABULAR_NUMS_STYLE}>
-                          {`${item.type === "remote" ? t("profilesRemote") : t("profilesLocal")} · ${formatDateTime(item.updatedAt)}`}
-                        </Text>
-                      </View>
-                      {selected() && (
-                        <CheckIcon size={19} color={accent().icon} />
-                      )}
-                    </View>
-                  );
-                })
-              )}
-            </View>
-
-            {Boolean(lastStartError()) && (
-              <View class="mt-3 px-4 py-3 rounded-[14px] bg-[#FF3B30]/10 dark:bg-[#FF453A]/15">
-                <Text class="text-[14px] text-[#D70015] dark:text-[#FF6961] line-clamp-3">
-                  {lastStartError()}
-                </Text>
-              </View>
-            )}
+        <View class="flex-row items-center justify-between gap-2 pt-3 border-t border-black/[0.06] dark:border-white/[0.08]">
+          <View class="flex-1 min-w-0 gap-0.5">
+            <Text class="text-[13px] text-[#636366] dark:text-[#AEAEB2]">{t("mobileStatCore")}</Text>
+            <Text
+              class="text-[15.5px] font-semibold text-[#000000] dark:text-[#FFFFFF] truncate"
+              style={TABULAR_NUMS_STYLE}
+            >
+              {kernelInfo().installed ? `v${kernelInfo().version}` : "—"}
+            </Text>
           </View>
-        )}
+          <View class="flex-1 min-w-0 gap-0.5">
+            <Text class="text-[13px] text-[#636366] dark:text-[#AEAEB2]">{t("statMemory")}</Text>
+            <Text
+              class="text-[15.5px] font-semibold text-[#000000] dark:text-[#FFFFFF] truncate"
+              style={TABULAR_NUMS_STYLE}
+            >
+              {stats().memoryBytes > 0 ? formatBytes(stats().memoryBytes) : "—"}
+            </Text>
+          </View>
+          <View
+            role="button"
+            accessible
+            accessibilityLabel={t("navGroups")}
+            onPress={() => activeTab.set("groups")}
+            class="flex-[1.3] min-w-0 gap-0.5 active:opacity-70"
+          >
+            <Text class="text-[13px] text-[#636366] dark:text-[#AEAEB2]">{t("mobileStatNode")}</Text>
+            <Text
+              class="text-[15.5px] font-semibold truncate"
+              style={{ color: primaryGroup()?.now ? accent().icon : dark() ? "#FFFFFF" : "#000000" }}
+            >
+              {primaryGroup()?.now ?? `${summary().inboundCount} ${t("statInbound")}`}
+            </Text>
+          </View>
+        </View>
+      </View>
+    );
 
-        {/* Running: Clean iOS Inset Grouped Connectivity Card */}
-        {showDashboardMetrics() && (
-          <View class="flex-col min-w-0">
-            <View class="flex-row items-center justify-between px-3 pb-2">
-              <Text class="text-[14px] font-medium text-[#636366] dark:text-[#AEAEB2]">
-                {t("cardConnectivity")}
+    const renderMobileOutboundIpCard = (stretch = false) => (
+      <View
+        class={`rounded-[20px] relative overflow-hidden bg-white dark:bg-[#1C1C1E] ${
+          isTabletWide() ? "min-h-[158px]" : "min-h-[144px]"
+        } ${stretch ? "flex-1" : ""} min-w-0`}
+      >
+        <View class="pointer-events-none absolute inset-0">
+          <OutboundMapCanvas
+            latitude={privacyMode() ? null : (outboundIp().info?.latitude ?? null)}
+            longitude={privacyMode() ? null : (outboundIp().info?.longitude ?? null)}
+            countryCode={privacyMode() ? "" : (outboundIp().info?.countryCode || "")}
+            active={Boolean(outboundIp().info?.viaProxy)}
+            loading={outboundIp().loading}
+            accentColor={accent().solid}
+            lang={prefs().language}
+            label={(() => {
+              const cur = outboundIp().info;
+              return cur ? formatOutboundPinLabel(cur, privacyMode(), prefs().language) : "";
+            })()}
+            focusX={0.78}
+            focusY={0.55}
+          />
+        </View>
+        <View class="relative flex-col justify-between p-4 gap-2 min-w-0">
+          <View class="flex-row items-center justify-between gap-2">
+            <View class="flex-row items-center gap-1.5 min-w-0">
+              <Text class="text-[14px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">
+                {t("cardOutboundIp")}
               </Text>
-              <View
-                role="button"
-                accessible
-                accessibilityLabel={t("testConnectivity")}
-                onPress={() => void testConnectivityAll()}
-                class="flex-row items-center gap-1 active:opacity-65"
-              >
-                <ZapIcon size={14} color={accent().icon} />
-                <Text class="text-[14px] font-medium" style={{ color: accent().icon }}>
-                  {t("testConnectivity")}
-                </Text>
-              </View>
-            </View>
-
-            <View class="rounded-[16px] bg-white dark:bg-[#1C1C1E] overflow-hidden">
-              {connectivityResults().map((item, idx) => {
-                const label = t(item.labelKey as Parameters<typeof t>[0]);
-                const badgeColor = () => {
-                  if (item.testing) return "text-[#B54B00] dark:text-[#FF9F0A]";
-                  if (item.latencyMs === null) return "text-[#636366] dark:text-[#AEAEB2]";
-                  if (item.latencyMs < 180) return "text-[#1A7F37] dark:text-[#30D158]";
-                  if (item.latencyMs < 450) return "text-[#B54B00] dark:text-[#FF9F0A]";
-                  return "text-[#D70015] dark:text-[#FF453A]";
-                };
-                const valText = () => {
-                  if (item.testing) return "...";
-                  if (item.latencyMs === null) return "—";
-                  return `${item.latencyMs} ms`;
-                };
-                return (
-                  <View
-                    class={`flex-row items-center justify-between gap-2 px-4 py-3.5 ${
-                      idx > 0 ? "border-t border-black/[0.06] dark:border-white/[0.07]" : ""
+              {outboundIp().info && (
+                <View
+                  class="px-2 py-0.5 rounded-full shrink-0"
+                  style={{
+                    backgroundColor: outboundIp().info?.viaProxy
+                      ? dark()
+                        ? "rgba(48,209,88,0.22)"
+                        : "rgba(26,127,55,0.14)"
+                      : dark()
+                        ? "rgba(255,255,255,0.12)"
+                        : "rgba(0,0,0,0.07)",
+                  }}
+                >
+                  <Text
+                    class={`text-[11px] font-semibold ${
+                      outboundIp().info?.viaProxy
+                        ? "text-[#146C2E] dark:text-[#30D158]"
+                        : "text-[#515156] dark:text-[#AEAEB2]"
                     }`}
                   >
-                    <Text class="text-[16.5px] text-[#000000] dark:text-[#FFFFFF] truncate">{label}</Text>
-                    <Text class={`text-[15.5px] font-semibold ${badgeColor()}`} style={TABULAR_NUMS_STYLE}>
-                      {valText()}
+                    {outboundIp().info?.viaProxy ? t("outboundIpViaProxy") : t("outboundIpDirect")}
+                  </Text>
+                </View>
+              )}
+            </View>
+            <View
+              role="button"
+              accessible
+              accessibilityLabel={t("outboundIpRefresh")}
+              onPress={() => {
+                if (!outboundIp().loading) void refreshOutboundIp();
+              }}
+              class="w-8 h-8 items-center justify-center rounded-full active:opacity-60 shrink-0 bg-white/82 dark:bg-[#1C1C1E]/80 border border-black/[0.08] dark:border-white/[0.14]"
+            >
+              <RefreshCwIcon
+                size={15}
+                color={outboundIp().loading ? accent().icon : dark() ? "#F5F5F7" : "#1D1D1F"}
+              />
+            </View>
+          </View>
+
+          <View class="flex-col gap-1 max-w-[68%] min-w-0">
+            {(() => {
+              const cur = outboundIp().info;
+              const masked = privacyMode();
+              if (!cur) {
+                return (
+                  <View
+                    role="button"
+                    accessible
+                    onPress={() => {
+                      if (!outboundIp().loading) void refreshOutboundIp();
+                    }}
+                    class="py-1 active:opacity-70"
+                  >
+                    <Text class="text-[15.5px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
+                      {outboundIp().loading
+                        ? t("outboundIpLoading")
+                        : outboundIp().error
+                          ? t("outboundIpFailed")
+                          : t("outboundIpUnknown")}
                     </Text>
                   </View>
                 );
-              })}
+              }
+              return (
+                <>
+                  <View
+                    role="button"
+                    accessible
+                    accessibilityLabel={t("outboundIpCopyHint")}
+                    onPress={() => void copyOutboundIp()}
+                    class="flex-row items-center gap-1.5 active:opacity-65"
+                  >
+                    <Text
+                      class="text-[19px] font-bold tracking-[-0.02em] text-[#000000] dark:text-[#FFFFFF] truncate"
+                      style={TABULAR_NUMS_STYLE}
+                    >
+                      {maskDomainOrIp(cur.ip, masked)}
+                    </Text>
+                    <CopyIcon size={13} color={dark() ? "#D1D1D6" : "#515156"} />
+                  </View>
+                  <View class="flex-row items-center gap-1.5 min-w-0">
+                    <View
+                      class="px-1.5 py-0.5 rounded-[5px] shrink-0"
+                      style={{ backgroundColor: accent().softBg }}
+                    >
+                      <Text
+                        class="text-[11px] font-bold"
+                        style={{ color: accent().icon }}
+                      >
+                        {masked ? "••" : cur.countryCode || "--"}
+                      </Text>
+                    </View>
+                    <Text class="text-[13.5px] font-medium text-[#3A3A3C] dark:text-[#E5E5EA] truncate flex-1">
+                      {formatOutboundLocation(cur, masked, prefs().language)}
+                    </Text>
+                  </View>
+                  <Text class="text-[12.5px] text-[#515156] dark:text-[#C7C7CC] truncate">
+                    {formatOutboundAsnIsp(cur, masked)}
+                  </Text>
+                </>
+              );
+            })()}
+          </View>
+        </View>
+      </View>
+    );
+
+    const renderMobileQuickNavRow = () => (
+      <View class="flex-row gap-3 min-w-0">
+        <View
+          testID="mobile-open-connections"
+          role="button"
+          accessible
+          accessibilityLabel={t("navConnections")}
+          onPress={() => activeTab.set("connections")}
+          class="flex-1 min-w-0 rounded-[16px] bg-white dark:bg-[#1C1C1E] px-3.5 py-4 flex-row items-center justify-between gap-2 active:opacity-75"
+        >
+          <View class="flex-row items-center gap-3 flex-1 min-w-0">
+            <View class="w-[38px] h-[38px] rounded-[10px] bg-[#007AFF] dark:bg-[#0A84FF] items-center justify-center shrink-0">
+              <ActivityIcon size={19} color="#FFFFFF" />
+            </View>
+            <View class="flex-1 min-w-0 gap-0.5">
+              <Text class="text-[16.5px] font-semibold text-[#000000] dark:text-[#FFFFFF] truncate">
+                {t("navConnections")}
+              </Text>
+              <Text class="text-[13.5px] text-[#636366] dark:text-[#AEAEB2] truncate" style={TABULAR_NUMS_STYLE}>
+                {`${activeConns()} ${t("connFilterActive")}`}
+              </Text>
             </View>
           </View>
+          <ChevronRightIcon size={16} color={dark() ? "#8E8E93" : "#AEAEB2"} />
+        </View>
+
+        <View
+          testID="mobile-open-logs"
+          role="button"
+          accessible
+          accessibilityLabel={t("navLogs")}
+          onPress={() => activeTab.set("logs")}
+          class="flex-1 min-w-0 rounded-[16px] bg-white dark:bg-[#1C1C1E] px-3.5 py-4 flex-row items-center justify-between gap-2 active:opacity-75"
+        >
+          <View class="flex-row items-center gap-3 flex-1 min-w-0">
+            <View class="w-[38px] h-[38px] rounded-[10px] bg-[#FF9500] dark:bg-[#FF9F0A] items-center justify-center shrink-0">
+              <TerminalSquareIcon size={19} color="#FFFFFF" />
+            </View>
+            <View class="flex-1 min-w-0 gap-0.5">
+              <Text class="text-[16.5px] font-semibold text-[#000000] dark:text-[#FFFFFF] truncate">
+                {t("navLogs")}
+              </Text>
+              <Text class="text-[13.5px] text-[#636366] dark:text-[#AEAEB2] truncate" style={TABULAR_NUMS_STYLE}>
+                {`${logs().length} ${t("logsCountUnit")}`}
+              </Text>
+            </View>
+          </View>
+          <ChevronRightIcon size={16} color={dark() ? "#8E8E93" : "#AEAEB2"} />
+        </View>
+      </View>
+    );
+
+    const renderMobileStartupProfiles = () => (
+      <View class="flex-col min-w-0">
+        <View class="flex-row items-center justify-between px-3 pb-2">
+          <Text class="text-[14px] font-medium text-[#636366] dark:text-[#AEAEB2]">
+            {t("cardStartupProfile")}
+          </Text>
+          <View
+            role="button"
+            accessible
+            onPress={() => activeTab.set("profiles")}
+            class="active:opacity-65"
+          >
+            <Text class="text-[14px] font-medium" style={{ color: accent().icon }}>
+              {t("startupGoCreate")}
+            </Text>
+          </View>
+        </View>
+
+        <View class="rounded-[16px] bg-white dark:bg-[#1C1C1E] overflow-hidden">
+          {profiles().length === 0 ? (
+            <View class="py-8 px-4 items-center justify-center gap-3">
+              <Text class="text-[15px] text-[#636366] dark:text-[#AEAEB2] text-center">
+                {t("startupProfileEmptyHint")}
+              </Text>
+              <AppleButton
+                size="sm"
+                variant="primary"
+                label={t("profilesAdd")}
+                onPress={() => activeTab.set("profiles")}
+              />
+            </View>
+          ) : (
+            profiles().map((item, idx) => {
+              const selected = () => selectedProfile()?.id === item.id;
+              return (
+                <View
+                  role="button"
+                  accessible
+                  onPress={() => {
+                    if (!busy()) void selectProfile(item.id);
+                  }}
+                  class={`flex-row items-center justify-between gap-3 px-4 py-3.5 active:bg-black/[0.04] dark:active:bg-white/[0.06] ${
+                    idx > 0 ? "border-t border-black/[0.06] dark:border-white/[0.07]" : ""
+                  }`}
+                >
+                  <View class="flex-1 min-w-0 gap-0.5">
+                    <Text
+                      class={`text-[16.5px] truncate ${
+                        selected()
+                          ? "font-semibold text-[#000000] dark:text-[#FFFFFF]"
+                          : "font-medium text-[#1D1D1F] dark:text-[#E5E5EA]"
+                      }`}
+                    >
+                      {item.name}
+                    </Text>
+                    <Text class="text-[13.5px] text-[#636366] dark:text-[#AEAEB2] truncate" style={TABULAR_NUMS_STYLE}>
+                      {`${item.type === "remote" ? t("profilesRemote") : t("profilesLocal")} · ${formatDateTime(item.updatedAt)}`}
+                    </Text>
+                  </View>
+                  {selected() && (
+                    <CheckIcon size={19} color={accent().icon} />
+                  )}
+                </View>
+              );
+            })
+          )}
+        </View>
+
+        {Boolean(lastStartError()) && (
+          <View class="mt-3 px-4 py-3 rounded-[14px] bg-[#FF3B30]/10 dark:bg-[#FF453A]/15">
+            <Text class="text-[14px] text-[#D70015] dark:text-[#FF6961] line-clamp-3">
+              {lastStartError()}
+            </Text>
+          </View>
         )}
-      </Scroll>
+      </View>
+    );
+
+    const renderMobileConnectivityCard = () => {
+      const items = connectivityResults();
+      const renderBadgeColor = (item: (typeof items)[number]) => {
+        if (item.testing) return "text-[#B54B00] dark:text-[#FF9F0A]";
+        if (item.latencyMs === null) return "text-[#636366] dark:text-[#AEAEB2]";
+        if (item.latencyMs < 180) return "text-[#1A7F37] dark:text-[#30D158]";
+        if (item.latencyMs < 450) return "text-[#B54B00] dark:text-[#FF9F0A]";
+        return "text-[#D70015] dark:text-[#FF453A]";
+      };
+      const renderVal = (item: (typeof items)[number]) => {
+        if (item.testing) return "...";
+        if (item.latencyMs === null) return "—";
+        return `${item.latencyMs} ms`;
+      };
+
+      return (
+        <View class="flex-col min-w-0">
+          <View class="flex-row items-center justify-between px-3 pb-2">
+            <Text class="text-[14px] font-medium text-[#636366] dark:text-[#AEAEB2]">
+              {t("cardConnectivity")}
+            </Text>
+            <View
+              role="button"
+              accessible
+              accessibilityLabel={t("testConnectivity")}
+              onPress={() => void testConnectivityAll()}
+              class="flex-row items-center gap-1 active:opacity-65"
+            >
+              <ZapIcon size={14} color={accent().icon} />
+              <Text class="text-[14px] font-medium" style={{ color: accent().icon }}>
+                {t("testConnectivity")}
+              </Text>
+            </View>
+          </View>
+
+          {isTabletWide() ? (
+            <View class="rounded-[16px] bg-white dark:bg-[#1C1C1E] px-4 py-3.5 flex-col gap-3">
+              {(() => {
+                const pairs: (typeof items)[] = [];
+                for (let i = 0; i < items.length; i += 2) {
+                  pairs.push(items.slice(i, i + 2));
+                }
+                return pairs.map((pair, idx) => (
+                  <View
+                    class={`flex-row items-center gap-4 ${
+                      idx > 0 ? "pt-3 border-t border-black/[0.06] dark:border-white/[0.07]" : ""
+                    }`}
+                  >
+                    {pair.map((item, colIdx) => (
+                      <>
+                        {colIdx > 0 && (
+                          <View class="w-[1px] self-stretch bg-black/[0.06] dark:bg-white/[0.07]" />
+                        )}
+                        <View class="flex-1 min-w-0 flex-row items-center justify-between gap-2">
+                          <Text class="text-[14.5px] text-[#000000] dark:text-[#FFFFFF] truncate">
+                            {t(item.labelKey as Parameters<typeof t>[0])}
+                          </Text>
+                          <Text
+                            class={`text-[14px] font-semibold shrink-0 ${renderBadgeColor(item)}`}
+                            style={TABULAR_NUMS_STYLE}
+                          >
+                            {renderVal(item)}
+                          </Text>
+                        </View>
+                      </>
+                    ))}
+                  </View>
+                ));
+              })()}
+            </View>
+          ) : (
+            <View class="rounded-[16px] bg-white dark:bg-[#1C1C1E] overflow-hidden">
+              {items.map((item, idx) => (
+                <View
+                  class={`flex-row items-center justify-between gap-2 px-4 py-3.5 ${
+                    idx > 0 ? "border-t border-black/[0.06] dark:border-white/[0.07]" : ""
+                  }`}
+                >
+                  <Text class="text-[16.5px] text-[#000000] dark:text-[#FFFFFF] truncate">
+                    {t(item.labelKey as Parameters<typeof t>[0])}
+                  </Text>
+                  <Text class={`text-[15.5px] font-semibold ${renderBadgeColor(item)}`} style={TABULAR_NUMS_STYLE}>
+                    {renderVal(item)}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          )}
+        </View>
+      );
+    };
+
+    return (
+      <View
+        class="flex-1 min-h-0 min-w-0"
+        onLayout={({ bounds }) => {
+          if (bounds.size.width > 0) mobileWidth.set(bounds.size.width);
+        }}
+      >
+        <Scroll
+          class="flex-1 min-h-0"
+          contentClass={isTabletWide() ? "px-5 pt-1 pb-6 flex-col gap-4" : "px-4 pt-2 pb-6 flex-col gap-5"}
+        >
+          {isTabletWide() ? (
+            <>
+              <View class="flex-row gap-4 items-stretch min-w-0">
+                <View style={{ flexGrow: 1.1, flexShrink: 1, flexBasis: 0 }} class="min-w-0 flex-col">
+                  {renderMobileHeroCard(true)}
+                </View>
+                {availableModes().length > 1 && (
+                  <View
+                    style={{ flexGrow: 1, flexShrink: 1, flexBasis: 0 }}
+                    class="rounded-[20px] bg-white dark:bg-[#1C1C1E] p-3.5 flex-col justify-center gap-2 min-w-0"
+                  >
+                    <Text class="px-1 text-[12.5px] font-medium text-[#636366] dark:text-[#AEAEB2]">
+                      {t("cardMode")}
+                    </Text>
+                    {renderMobileModeSwitcher()}
+                  </View>
+                )}
+              </View>
+
+              {showDashboardMetrics() && (
+                <>
+                  <View class="flex-row gap-4 items-stretch min-w-0">
+                    <View
+                      style={{ flexGrow: 1.1, flexShrink: 1, flexBasis: 0 }}
+                      class="flex-col min-w-0"
+                    >
+                      {renderMobileTrafficCard(true)}
+                    </View>
+                    <View
+                      style={{ flexGrow: 1, flexShrink: 1, flexBasis: 0 }}
+                      class="flex-col min-w-0"
+                    >
+                      {renderMobileOutboundIpCard(true)}
+                    </View>
+                  </View>
+
+                  <View class="flex-row gap-4 items-end min-w-0">
+                    <View
+                      style={{ flexGrow: 1.1, flexShrink: 1, flexBasis: 0 }}
+                      class="min-w-0"
+                    >
+                      {renderMobileQuickNavRow()}
+                    </View>
+                    <View
+                      style={{ flexGrow: 1, flexShrink: 1, flexBasis: 0 }}
+                      class="min-w-0"
+                    >
+                      {renderMobileConnectivityCard()}
+                    </View>
+                  </View>
+                </>
+              )}
+
+              {showStartupSelector() && (
+                <View class="flex-row gap-4 items-start min-w-0">
+                  <View
+                    style={{ flexGrow: 1.1, flexShrink: 1, flexBasis: 0 }}
+                    class="flex-col min-w-0 pt-[28px]"
+                  >
+                    {renderMobileQuickNavRow()}
+                  </View>
+                  <View
+                    style={{ flexGrow: 1, flexShrink: 1, flexBasis: 0 }}
+                    class="min-w-0"
+                  >
+                    {renderMobileStartupProfiles()}
+                  </View>
+                </View>
+              )}
+            </>
+          ) : (
+            <>
+              {renderMobileHeroCard()}
+              {availableModes().length > 1 && renderMobileModeSwitcher()}
+              {showDashboardMetrics() && renderMobileTrafficCard()}
+              {showDashboardMetrics() && renderMobileOutboundIpCard()}
+              {renderMobileQuickNavRow()}
+              {showStartupSelector() && renderMobileStartupProfiles()}
+              {showDashboardMetrics() && renderMobileConnectivityCard()}
+            </>
+          )}
+        </Scroll>
+      </View>
     );
   }
 
