@@ -283,9 +283,11 @@ export function DashboardPage() {
           <OutboundMapCanvas
             latitude={masked() ? null : (info()?.latitude ?? null)}
             longitude={masked() ? null : (info()?.longitude ?? null)}
+            countryCode={masked() ? "" : (info()?.countryCode || "")}
             active={Boolean(info()?.viaProxy)}
             loading={ipState().loading}
             accentColor={accent().solid}
+            label={masked() ? "" : (info()?.city || info()?.region || info()?.country || "")}
             focusX={0.75}
             focusY={0.54}
           />
@@ -985,9 +987,11 @@ export function DashboardPage() {
               <OutboundMapCanvas
                 latitude={privacyMode() ? null : (outboundIp().info?.latitude ?? null)}
                 longitude={privacyMode() ? null : (outboundIp().info?.longitude ?? null)}
+                countryCode={privacyMode() ? "" : (outboundIp().info?.countryCode || "")}
                 active={Boolean(outboundIp().info?.viaProxy)}
                 loading={outboundIp().loading}
                 accentColor={accent().solid}
+                label={privacyMode() ? "" : (outboundIp().info?.city || outboundIp().info?.region || outboundIp().info?.country || "")}
                 focusX={0.78}
                 focusY={0.55}
               />
