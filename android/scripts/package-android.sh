@@ -156,9 +156,18 @@ if [ "$SKIP_CORE_BUILD" -eq 0 ] && [ -z "$CORE_LIB" ]; then
       if [ "$ABI" = "armeabi-v7a" ]; then
         export ANDROID_ARM_NEON="TRUE"
       fi
+      TOOLCHAIN_WRAPPER="$CONCORD_SRC/mio-android-${ABI}.cmake"
+      {
+        echo "set(ANDROID_ABI \"${ABI}\")"
+        echo 'set(ANDROID_PLATFORM "android-26")'
+        if [ "$ABI" = "armeabi-v7a" ]; then
+          echo 'set(ANDROID_ARM_NEON TRUE)'
+        fi
+        echo "include(\"${ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake\")"
+      } > "$TOOLCHAIN_WRAPPER"
       export CMAKE_GENERATOR="Ninja"
-      export CMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake"
-      export "CMAKE_TOOLCHAIN_FILE_${RUST_TARGET//-/_}=$CMAKE_TOOLCHAIN_FILE"
+      export CMAKE_TOOLCHAIN_FILE="$TOOLCHAIN_WRAPPER"
+      export "CMAKE_TOOLCHAIN_FILE_${RUST_TARGET//-/_}=$TOOLCHAIN_WRAPPER"
       export BORING_BSSL_RUST_CPPLIB="c++_static"
       export RUSTFLAGS="-C link-arg=-lc++abi"
       export "CFLAGS_${RUST_TARGET//-/_}=-DNDEBUG"
