@@ -27,7 +27,7 @@ export function preflightProxyGroupTool(tool: string, args: JsonObj, ctx: Prefli
       ctx.mutating = true;
       ctx.wouldChange.push(`select "${node}" in group "${group}"`);
       if (serviceStatus() !== "running") {
-        ctx.warnings.push("服务当前未运行，切换节点需要内核处于运行状态。");
+        ctx.warnings.push("Service is not running; switching nodes requires an active core.");
       }
       return true;
     }
@@ -39,7 +39,7 @@ export function preflightProxyGroupTool(tool: string, args: JsonObj, ctx: Prefli
     }
     case "test_proxy_delay": {
       if (serviceStatus() !== "running") {
-        ctx.warnings.push("服务当前未运行，无法执行节点延迟测试。");
+        ctx.warnings.push("Service is not running; node delay test cannot be executed.");
       }
       return true;
     }
@@ -80,7 +80,7 @@ export async function dispatchProxyGroupTool(tool: string, args: JsonObj): Promi
       const groupName = reqString(args, "group");
       const nodeName = reqString(args, "node");
       if (serviceStatus() !== "running") {
-        throw new CapabilityError(409, "service_not_running", "服务未运行，无法切换节点");
+        throw new CapabilityError(409, "service_not_running", "Service is not running; cannot switch node");
       }
       await selectGroupNode(groupName, nodeName);
       const updated = groups().find((g) => g.name === groupName);
@@ -93,7 +93,7 @@ export async function dispatchProxyGroupTool(tool: string, args: JsonObj): Promi
     case "unfix_proxy": {
       const groupName = reqString(args, "group");
       if (serviceStatus() !== "running") {
-        throw new CapabilityError(409, "service_not_running", "服务未运行，无法取消固定节点");
+        throw new CapabilityError(409, "service_not_running", "Service is not running; cannot unfix node");
       }
       await unfixGroupNode(groupName);
       return { handled: true, value: { group: groupName, ok: true } };
@@ -101,7 +101,7 @@ export async function dispatchProxyGroupTool(tool: string, args: JsonObj): Promi
 
     case "test_proxy_delay": {
       if (serviceStatus() !== "running") {
-        throw new CapabilityError(409, "service_not_running", "服务未运行，无法执行延迟测试");
+        throw new CapabilityError(409, "service_not_running", "Service is not running; cannot test delay");
       }
       const groupName = optTrimmedString(args, "group");
       const nodeName = optTrimmedString(args, "node");

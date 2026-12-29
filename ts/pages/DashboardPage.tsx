@@ -1,4 +1,4 @@
-import { Scroll, Text, View, platform, signal } from "nsh";
+import { Scroll, Text, View, platform, signal, type ViewStyle } from "nsh";
 import { Input, Menu, MenuItem, MenuSeparator } from "nsh/base";
 import {
   AppleButton,
@@ -37,6 +37,7 @@ import {
   formatCoordinates,
   formatOutboundAsnIsp,
   formatOutboundLocation,
+  formatOutboundPinLabel,
 } from "../outboundIp";
 import { maskDomainOrIp } from "../privacy";
 import {
@@ -76,6 +77,10 @@ import {
 } from "../store";
 import { useAccentPalette } from "../theme";
 import type { LogLevel, OutboundMode, ProxyScope } from "../types";
+
+const DESKTOP_MAIN_COL_STYLE: ViewStyle = { flexGrow: 1.6, flexShrink: 1, flexBasis: 0 };
+const DESKTOP_SIDE_COL_STYLE: ViewStyle = { flexGrow: 1, flexShrink: 1, flexBasis: 0 };
+const DESKTOP_EVEN_COL_STYLE: ViewStyle = { flexGrow: 1, flexShrink: 1, flexBasis: 0 };
 
 const LOG_LEVEL_ITEMS = [
   { value: "trace", title: "trace" },
@@ -117,16 +122,16 @@ export function DashboardPage() {
     }
   };
 
-  const getModeMeta = (mode: OutboundMode): { label: string; desc: string } => {
+  const getModeLabel = (mode: OutboundMode): string => {
     switch (mode.toLowerCase()) {
       case "global":
-        return { label: t("modeGlobal"), desc: t("modeGlobalDesc") };
+        return t("modeGlobal");
       case "direct":
-        return { label: t("modeDirect"), desc: t("modeDirectDesc") };
+        return t("modeDirect");
       case "rule":
-        return { label: t("modeRule"), desc: t("modeRuleDesc") };
+        return t("modeRule");
       default:
-        return { label: mode, desc: "" };
+        return mode;
     }
   };
 
@@ -277,7 +282,8 @@ export function DashboardPage() {
 
     return (
       <View
-        class={`rounded-[14px] ${cardSurfaceClass()} relative overflow-hidden flex-[1.6] min-w-0 flex-col`}
+        class={`rounded-[14px] ${cardSurfaceClass()} relative overflow-hidden min-w-0 flex-col`}
+        style={DESKTOP_MAIN_COL_STYLE}
       >
         <View class="pointer-events-none absolute inset-0">
           <OutboundMapCanvas
@@ -287,7 +293,11 @@ export function DashboardPage() {
             active={Boolean(info()?.viaProxy)}
             loading={ipState().loading}
             accentColor={accent().solid}
-            label={masked() ? "" : (info()?.city || info()?.region || info()?.country || "")}
+            lang={prefs().language}
+            label={(() => {
+              const cur = info();
+              return cur ? formatOutboundPinLabel(cur, masked(), prefs().language) : "";
+            })()}
             focusX={0.75}
             focusY={0.54}
           />
@@ -382,7 +392,7 @@ export function DashboardPage() {
                       </Text>
                     </View>
                     <Text class="text-[12.5px] font-medium text-[#3A3A3C] dark:text-[#E5E5EA] truncate flex-1">
-                      {formatOutboundLocation(cur, masked())}
+                      {formatOutboundLocation(cur, masked(), prefs().language)}
                     </Text>
                   </View>
 
@@ -431,16 +441,16 @@ export function DashboardPage() {
   const renderVerticalModeCard = () => {
     const accent = () => useAccentPalette();
     return (
-      <AppleCard title={t("cardMode")} class="flex-1 min-w-0">
+      <AppleCard title={t("cardMode")} class="min-w-0" style={DESKTOP_SIDE_COL_STYLE}>
         <View class="flex-col gap-1.5">
           {availableModes().map((mode) => {
             const selected = () => prefs().outboundMode === mode;
-            const meta = getModeMeta(mode);
+            const label = getModeLabel(mode);
             return (
               <View
                 role="button"
                 accessible
-                accessibilityLabel={meta.label}
+                accessibilityLabel={label}
                 onPress={() => void setOutboundModeAction(mode)}
                 class={`h-[34px] px-2.5 rounded-[9px] flex-row items-center justify-between gap-2 border transition-colors duration-150 active:scale-[0.985] motion-reduce:active:scale-100 ${
                   selected()
@@ -455,19 +465,14 @@ export function DashboardPage() {
                     style={{ backgroundColor: selected() ? accent().solid : "transparent" }}
                   />
                   <Text
-                    class={`text-[12.5px] shrink-0 ${
+                    class={`text-[12.5px] truncate ${
                       selected()
                         ? "font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]"
                         : "font-medium text-[#3A3A3C] dark:text-[#E5E5EA]"
                     }`}
                   >
-                    {meta.label}
+                    {label}
                   </Text>
-                  {Boolean(meta.desc) && (
-                    <Text class="text-[11px] text-[#636366] dark:text-[#98989D] truncate flex-1">
-                      {meta.desc}
-                    </Text>
-                  )}
                 </View>
                 {selected() ? (
                   <View
@@ -616,45 +621,48 @@ export function DashboardPage() {
       </View>
 
       <View class="flex-row gap-3 items-stretch min-w-0">
-        <AppleCard title={t("cardStatus")} class="flex-1 min-w-0">
-          <View class="flex-col gap-2">
-            <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-[12.5px] text-[#515156] dark:text-[#98989D]">{t("statMemory")}</Text>
-              <Text class="text-[12.5px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]" style={TABULAR_NUMS_STYLE}>
-                {stats().memoryBytes > 0 ? formatBytes(stats().memoryBytes) : "—"}
-              </Text>
+        <View class="flex-row gap-3 items-stretch min-w-0" style={DESKTOP_MAIN_COL_STYLE}>
+          <AppleCard title={t("cardStatus")} class="min-w-0" style={DESKTOP_EVEN_COL_STYLE}>
+            <View class="flex-col gap-2">
+              <View class="flex-row items-center justify-between gap-2">
+                <Text class="text-[12.5px] text-[#515156] dark:text-[#98989D]">{t("statMemory")}</Text>
+                <Text class="text-[12.5px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]" style={TABULAR_NUMS_STYLE}>
+                  {stats().memoryBytes > 0 ? formatBytes(stats().memoryBytes) : "—"}
+                </Text>
+              </View>
+              <View class="flex-row items-center justify-between gap-2 pt-2 border-t border-black/[0.05] dark:border-white/[0.06]">
+                <Text class="text-[12.5px] text-[#515156] dark:text-[#98989D]">{t("kernelCurrent")}</Text>
+                <Text class="text-[12.5px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]" style={TABULAR_NUMS_STYLE}>
+                  {kernelInfo().installed ? kernelInfo().version : "—"}
+                </Text>
+              </View>
             </View>
-            <View class="flex-row items-center justify-between gap-2 pt-2 border-t border-black/[0.05] dark:border-white/[0.06]">
-              <Text class="text-[12.5px] text-[#515156] dark:text-[#98989D]">{t("kernelCurrent")}</Text>
-              <Text class="text-[12.5px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]" style={TABULAR_NUMS_STYLE}>
-                {kernelInfo().installed ? kernelInfo().version : "—"}
-              </Text>
-            </View>
-          </View>
-        </AppleCard>
+          </AppleCard>
 
-        <AppleCard title={t("cardConnections")} class="flex-1 min-w-0">
-          <View class="flex-col gap-2">
-            <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-[12.5px] text-[#515156] dark:text-[#98989D]">{t("statInbound")}</Text>
-              <Text class="text-[12.5px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]" style={TABULAR_NUMS_STYLE}>
-                {summary().inboundCount}
-              </Text>
+          <AppleCard title={t("cardConnections")} class="min-w-0" style={DESKTOP_EVEN_COL_STYLE}>
+            <View class="flex-col gap-2">
+              <View class="flex-row items-center justify-between gap-2">
+                <Text class="text-[12.5px] text-[#515156] dark:text-[#98989D]">{t("statInbound")}</Text>
+                <Text class="text-[12.5px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]" style={TABULAR_NUMS_STYLE}>
+                  {summary().inboundCount}
+                </Text>
+              </View>
+              <View class="flex-row items-center justify-between gap-2 pt-2 border-t border-black/[0.05] dark:border-white/[0.06]">
+                <Text class="text-[12.5px] text-[#515156] dark:text-[#98989D]">
+                  {t("statOutbound")} / {t("connFilterActive")}
+                </Text>
+                <Text class="text-[12.5px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]" style={TABULAR_NUMS_STYLE}>
+                  {summary().outboundCount} / {activeConns() > 0 ? activeConns() : "—"}
+                </Text>
+              </View>
             </View>
-            <View class="flex-row items-center justify-between gap-2 pt-2 border-t border-black/[0.05] dark:border-white/[0.06]">
-              <Text class="text-[12.5px] text-[#515156] dark:text-[#98989D]">
-                {t("statOutbound")} / {t("connFilterActive")}
-              </Text>
-              <Text class="text-[12.5px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]" style={TABULAR_NUMS_STYLE}>
-                {summary().outboundCount} / {activeConns() > 0 ? activeConns() : "—"}
-              </Text>
-            </View>
-          </View>
-        </AppleCard>
+          </AppleCard>
+        </View>
 
         <AppleCard
           title={t("cardConnectivity")}
-          class="flex-[1.35] min-w-0"
+          class="min-w-0"
+          style={DESKTOP_SIDE_COL_STYLE}
           right={
             <AppleIconButton
               size="xs"
@@ -944,7 +952,7 @@ export function DashboardPage() {
 
             <View class="flex-row items-center justify-between gap-2 pt-3 border-t border-black/[0.06] dark:border-white/[0.08]">
               <View class="flex-1 min-w-0 gap-0.5">
-                <Text class="text-[13px] text-[#636366] dark:text-[#AEAEB2]">{t("navSettings") === "设置" ? "内核" : "Core"}</Text>
+                <Text class="text-[13px] text-[#636366] dark:text-[#AEAEB2]">{t("mobileStatCore")}</Text>
                 <Text
                   class="text-[15.5px] font-semibold text-[#000000] dark:text-[#FFFFFF] truncate"
                   style={TABULAR_NUMS_STYLE}
@@ -968,7 +976,7 @@ export function DashboardPage() {
                 onPress={() => activeTab.set("groups")}
                 class="flex-[1.3] min-w-0 gap-0.5 active:opacity-70"
               >
-                <Text class="text-[13px] text-[#636366] dark:text-[#AEAEB2]">{t("navSettings") === "设置" ? "当前节点" : "Node"}</Text>
+                <Text class="text-[13px] text-[#636366] dark:text-[#AEAEB2]">{t("mobileStatNode")}</Text>
                 <Text
                   class="text-[15.5px] font-semibold truncate"
                   style={{ color: primaryGroup()?.now ? accent().icon : dark() ? "#FFFFFF" : "#000000" }}
@@ -991,7 +999,11 @@ export function DashboardPage() {
                 active={Boolean(outboundIp().info?.viaProxy)}
                 loading={outboundIp().loading}
                 accentColor={accent().solid}
-                label={privacyMode() ? "" : (outboundIp().info?.city || outboundIp().info?.region || outboundIp().info?.country || "")}
+                lang={prefs().language}
+                label={(() => {
+                  const cur = outboundIp().info;
+                  return cur ? formatOutboundPinLabel(cur, privacyMode(), prefs().language) : "";
+                })()}
                 focusX={0.78}
                 focusY={0.55}
               />
@@ -1097,7 +1109,7 @@ export function DashboardPage() {
                           </Text>
                         </View>
                         <Text class="text-[13.5px] font-medium text-[#3A3A3C] dark:text-[#E5E5EA] truncate flex-1">
-                          {formatOutboundLocation(cur, masked)}
+                          {formatOutboundLocation(cur, masked, prefs().language)}
                         </Text>
                       </View>
                       <Text class="text-[12.5px] text-[#515156] dark:text-[#C7C7CC] truncate">
@@ -1302,7 +1314,8 @@ export function DashboardPage() {
       <View class="flex-row gap-3 items-stretch min-w-0">
         <AppleCard
           title={t("cardOverride")}
-          class={isMobile ? "min-w-0" : "flex-[1.6] min-w-0"}
+          class="min-w-0"
+          style={isMobile ? undefined : DESKTOP_MAIN_COL_STYLE}
           right={
             <View class="flex-row items-center gap-1.5">
               {!isMobile && (
@@ -1474,7 +1487,7 @@ export function DashboardPage() {
         </AppleCard>
 
         {!isMobile && (
-          <AppleCard title={t("cardSwitches")} class="flex-1 min-w-0">
+          <AppleCard title={t("cardSwitches")} class="min-w-0" style={DESKTOP_SIDE_COL_STYLE}>
             <View class="flex-col gap-3">
               {!isMobile && (
                 <View class="flex-row items-center justify-between gap-2 min-h-[30px]">

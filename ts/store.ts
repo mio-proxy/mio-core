@@ -156,8 +156,7 @@ const DEFAULT_BRAND: AppBrandConfig = {
   orgUrl: "https://github.com/mio-proxy",
   githubUrl: "https://github.com/mio-proxy/miobox",
   telegramUrl: "https://t.me/+fwutL7igOTk3ZmFl",
-  subtitleZh: "Mio Proxy · Apple 风格跨平台原生客户端",
-  subtitleEn: "Native Apple HIG cross-platform client by Mio Proxy",
+  subtitleKey: "brandSubtitleDefault",
 };
 
 let activeBrand: AppBrandConfig = DEFAULT_BRAND;
@@ -1217,7 +1216,7 @@ export async function saveCustomRuleTemplate(
 export async function duplicateRuleTemplate(sourceId: string): Promise<RuleTemplateItem | null> {
   const src = allRuleTemplates().find((t) => t.id === sourceId);
   if (!src) return null;
-  const suffix = preferences().language === "en" ? "Copy" : "副本";
+  const suffix = t("copySuffix");
   return await saveCustomRuleTemplate({
     name: `${src.name} (${suffix})`,
     description: src.description,
@@ -3027,7 +3026,7 @@ export async function openProfileInExternalEditor(profile: ProfileItem): Promise
 export async function copyProfileAsLocal(profile: ProfileItem): Promise<ProfileItem> {
   const content = await readProfileContent(profile);
   const created = await saveProfile({
-    name: `${profile.name} (${preferences().language === "en" ? "Local" : "本地"})`,
+    name: `${profile.name} (${t("localSuffix")})`,
     type: "local",
     content,
   });

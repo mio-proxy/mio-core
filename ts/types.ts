@@ -617,8 +617,7 @@ export interface AppBrandConfig {
   orgUrl?: string;
   githubUrl: string;
   telegramUrl?: string;
-  subtitleZh: string;
-  subtitleEn: string;
+  subtitleKey: import("./i18n").TranslationKey;
 }
 
 export interface CoreCapabilities {

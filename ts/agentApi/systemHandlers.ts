@@ -101,7 +101,7 @@ export function preflightSystemTool(tool: string, args: JsonObj, ctx: PreflightD
     case "control_service": {
       const action = reqString(args, "action");
       if (!["start", "stop", "restart", "reload", "toggle"].includes(action)) {
-        throw new CapabilityError(400, "validation_error", `不支持的 action: ${action}`);
+        throw new CapabilityError(400, "validation_error", `Unsupported action: ${action}`);
       }
       ctx.mutating = true;
       ctx.dangerous = action === "stop" || action === "restart";
@@ -117,7 +117,7 @@ export function preflightSystemTool(tool: string, args: JsonObj, ctx: PreflightD
     case "set_system_proxy": {
       const enabled = optBool(args, "enabled");
       if (enabled === undefined) {
-        throw new CapabilityError(400, "validation_error", "需要 boolean 参数 enabled");
+        throw new CapabilityError(400, "validation_error", "Expected boolean parameter enabled");
       }
       ctx.mutating = true;
       ctx.wouldChange.push(`systemProxyEnabled -> ${enabled}`);
@@ -126,13 +126,13 @@ export function preflightSystemTool(tool: string, args: JsonObj, ctx: PreflightD
     case "set_tun": {
       const enabled = optBool(args, "enabled");
       if (enabled === undefined) {
-        throw new CapabilityError(400, "validation_error", "需要 boolean 参数 enabled");
+        throw new CapabilityError(400, "validation_error", "Expected boolean parameter enabled");
       }
       ctx.mutating = true;
       ctx.dangerous = true;
       ctx.wouldChange.push(`tunEnabled -> ${enabled}`);
       if (enabled && !privilegeStatus().isElevated) {
-        ctx.warnings.push("当前未以管理员权限运行，开启 TUN 可能需要界面提权或已安装无感提权服务。");
+        ctx.warnings.push("Not running as administrator; enabling TUN may require elevation or helper service.");
       }
       return true;
     }
@@ -142,13 +142,13 @@ export function preflightSystemTool(tool: string, args: JsonObj, ctx: PreflightD
       const stab = optTrimmedString(args, "settings_tab");
       if (tab) {
         if (!VALID_NAV_TABS.has(tab as NavTab)) {
-          throw new CapabilityError(400, "validation_error", `未知页签 tab: ${tab}`);
+          throw new CapabilityError(400, "validation_error", `Unknown tab: ${tab}`);
         }
         ctx.wouldChange.push(`activeTab -> ${tab}`);
       }
       if (stab) {
         if (!VALID_SETTINGS_TABS.has(stab as SettingsCategory)) {
-          throw new CapabilityError(400, "validation_error", `未知设置分区 settings_tab: ${stab}`);
+          throw new CapabilityError(400, "validation_error", `Unknown settings tab: ${stab}`);
         }
         ctx.wouldChange.push(`settingsActiveTab -> ${stab}`);
       }
@@ -163,7 +163,7 @@ export function preflightSystemTool(tool: string, args: JsonObj, ctx: PreflightD
     case "update_preferences": {
       const keys = Object.keys(args);
       if (keys.length === 0) {
-        throw new CapabilityError(400, "validation_error", "至少需要提供一个要修改的偏好字段");
+        throw new CapabilityError(400, "validation_error", "At least one preference field is required");
       }
       buildPreferencePatch(args);
       ctx.mutating = true;
@@ -177,7 +177,7 @@ export function preflightSystemTool(tool: string, args: JsonObj, ctx: PreflightD
         throw new CapabilityError(
           400,
           "validation_error",
-          `当前应用不支持内核 "${kt}"；可用值: ${allowed.join(", ")}`,
+          `Kernel "${kt}" is not supported by this app; allowed: ${allowed.join(", ")}`,
         );
       }
       ctx.mutating = true;
@@ -193,7 +193,7 @@ export function preflightSystemTool(tool: string, args: JsonObj, ctx: PreflightD
       ctx.mutating = true;
       ctx.wouldChange.push("update GeoIP / GeoSite data files");
       if (serviceStatus() !== "running") {
-        ctx.warnings.push("内核当前未运行，Geo 更新需要内核处于运行状态。");
+        ctx.warnings.push("Core is not running; Geo update requires an active core.");
       }
       return true;
     }
@@ -207,7 +207,7 @@ export function preflightSystemTool(tool: string, args: JsonObj, ctx: PreflightD
       const connId = optTrimmedString(args, "connection_id");
       const all = optBool(args, "all") === true;
       if (!connId && !all) {
-        throw new CapabilityError(400, "validation_error", "需要提供 connection_id 或 all: true");
+        throw new CapabilityError(400, "validation_error", "connection_id or all: true is required");
       }
       ctx.mutating = true;
       ctx.dangerous = all;
@@ -232,7 +232,7 @@ function buildPreferencePatch(args: JsonObj): Partial<AppPreferences> {
   if (mixedPort !== undefined) {
     const p = Math.round(mixedPort);
     if (p < 1024 || p > 65535) {
-      throw new CapabilityError(400, "validation_error", "mixedPort 必须在 1024–65535 之间");
+      throw new CapabilityError(400, "validation_error", "mixedPort must be between 1024 and 65535");
     }
     patch.mixedPort = p;
   }
@@ -243,7 +243,7 @@ function buildPreferencePatch(args: JsonObj): Partial<AppPreferences> {
   const coreLogLevel = optTrimmedString(args, "coreLogLevel");
   if (coreLogLevel !== undefined) {
     if (!VALID_LOG_LEVELS.has(coreLogLevel as LogLevel)) {
-      throw new CapabilityError(400, "validation_error", `不支持的 coreLogLevel: ${coreLogLevel}`);
+      throw new CapabilityError(400, "validation_error", `Unsupported coreLogLevel: ${coreLogLevel}`);
     }
     patch.coreLogLevel = coreLogLevel as LogLevel;
   }
@@ -251,7 +251,7 @@ function buildPreferencePatch(args: JsonObj): Partial<AppPreferences> {
   const downloadMirror = optNumber(args, "downloadMirror");
   if (downloadMirror !== undefined) {
     if (downloadMirror !== 0 && downloadMirror !== 1) {
-      throw new CapabilityError(400, "validation_error", "downloadMirror 只能为 0 (mirrorFirst) 或 1 (directFirst)");
+      throw new CapabilityError(400, "validation_error", "downloadMirror must be 0 (mirrorFirst) or 1 (directFirst)");
     }
     patch.downloadMirror = downloadMirror as DownloadMirrorMode;
   }
@@ -259,7 +259,7 @@ function buildPreferencePatch(args: JsonObj): Partial<AppPreferences> {
   const geoip = optNumber(args, "geoipDataSource");
   if (geoip !== undefined) {
     if (![0, 1, 2, 3].includes(geoip)) {
-      throw new CapabilityError(400, "validation_error", "geoipDataSource 只能为 0 | 1 | 2 | 3");
+      throw new CapabilityError(400, "validation_error", "geoipDataSource must be 0 | 1 | 2 | 3");
     }
     patch.geoipDataSource = geoip as GeoipDataSourceCode;
   }
@@ -267,7 +267,7 @@ function buildPreferencePatch(args: JsonObj): Partial<AppPreferences> {
   const geosite = optNumber(args, "geositeDataSource");
   if (geosite !== undefined) {
     if (![0, 1, 2, 3].includes(geosite)) {
-      throw new CapabilityError(400, "validation_error", "geositeDataSource 只能为 0 | 1 | 2 | 3");
+      throw new CapabilityError(400, "validation_error", "geositeDataSource must be 0 | 1 | 2 | 3");
     }
     patch.geositeDataSource = geosite as GeositeDataSourceCode;
   }
@@ -292,7 +292,7 @@ function buildPreferencePatch(args: JsonObj): Partial<AppPreferences> {
   const cachePolicy = optTrimmedString(args, "kernelCacheCleanupPolicy");
   if (cachePolicy !== undefined) {
     if (!VALID_CACHE_POLICIES.has(cachePolicy as KernelCacheCleanupPolicy)) {
-      throw new CapabilityError(400, "validation_error", `不支持的 kernelCacheCleanupPolicy: ${cachePolicy}`);
+      throw new CapabilityError(400, "validation_error", `Unsupported kernelCacheCleanupPolicy: ${cachePolicy}`);
     }
     patch.kernelCacheCleanupPolicy = cachePolicy as KernelCacheCleanupPolicy;
   }
@@ -300,7 +300,7 @@ function buildPreferencePatch(args: JsonObj): Partial<AppPreferences> {
   const theme = optTrimmedString(args, "theme");
   if (theme !== undefined) {
     if (!VALID_THEMES.has(theme as ThemeMode)) {
-      throw new CapabilityError(400, "validation_error", `不支持的 theme: ${theme}`);
+      throw new CapabilityError(400, "validation_error", `Unsupported theme: ${theme}`);
     }
     patch.theme = theme as ThemeMode;
   }
@@ -308,7 +308,7 @@ function buildPreferencePatch(args: JsonObj): Partial<AppPreferences> {
   const backdrop = optTrimmedString(args, "windowBackdrop");
   if (backdrop !== undefined) {
     if (!VALID_BACKDROPS.has(backdrop as WindowBackdropMode)) {
-      throw new CapabilityError(400, "validation_error", `不支持的 windowBackdrop: ${backdrop}`);
+      throw new CapabilityError(400, "validation_error", `Unsupported windowBackdrop: ${backdrop}`);
     }
     patch.windowBackdrop = backdrop as WindowBackdropMode;
   }
@@ -316,7 +316,7 @@ function buildPreferencePatch(args: JsonObj): Partial<AppPreferences> {
   const accent = optTrimmedString(args, "accentColor");
   if (accent !== undefined) {
     if (!VALID_ACCENTS.has(accent as AccentColor)) {
-      throw new CapabilityError(400, "validation_error", `不支持的 accentColor: ${accent}`);
+      throw new CapabilityError(400, "validation_error", `Unsupported accentColor: ${accent}`);
     }
     patch.accentColor = accent as AccentColor;
   }
@@ -324,7 +324,7 @@ function buildPreferencePatch(args: JsonObj): Partial<AppPreferences> {
   const lang = optTrimmedString(args, "language");
   if (lang !== undefined) {
     if (!VALID_LANGS.has(lang as LanguageCode)) {
-      throw new CapabilityError(400, "validation_error", `不支持的 language: ${lang}`);
+      throw new CapabilityError(400, "validation_error", `Unsupported language: ${lang}`);
     }
     patch.language = lang as LanguageCode;
   }
@@ -413,12 +413,12 @@ export async function dispatchSystemTool(tool: string, args: JsonObj): Promise<H
       }
       if (action === "reload") {
         if (serviceStatus() !== "running") {
-          throw new CapabilityError(409, "service_not_running", "服务未运行，无法热重载");
+          throw new CapabilityError(409, "service_not_running", "Service is not running; cannot hot-reload");
         }
         const ok = await applyLiveConfigReload();
         return { handled: true, value: { ok, serviceStatus: serviceStatus() } };
       }
-      throw new CapabilityError(400, "validation_error", `不支持的 action: ${action}`);
+      throw new CapabilityError(400, "validation_error", `Unsupported action: ${action}`);
     }
 
     case "set_outbound_mode": {
@@ -430,7 +430,7 @@ export async function dispatchSystemTool(tool: string, args: JsonObj): Promise<H
     case "set_system_proxy": {
       const enabled = optBool(args, "enabled");
       if (enabled === undefined) {
-        throw new CapabilityError(400, "validation_error", "需要 boolean 参数 enabled");
+        throw new CapabilityError(400, "validation_error", "Expected boolean parameter enabled");
       }
       await updatePreferences({ systemProxyEnabled: enabled });
       return { handled: true, value: { systemProxyEnabled: preferences().systemProxyEnabled } };
@@ -439,7 +439,7 @@ export async function dispatchSystemTool(tool: string, args: JsonObj): Promise<H
     case "set_tun": {
       const enabled = optBool(args, "enabled");
       if (enabled === undefined) {
-        throw new CapabilityError(400, "validation_error", "需要 boolean 参数 enabled");
+        throw new CapabilityError(400, "validation_error", "Expected boolean parameter enabled");
       }
       await requestTunToggle(enabled);
       return { handled: true, value: { tunEnabled: preferences().tunEnabled } };
@@ -452,13 +452,13 @@ export async function dispatchSystemTool(tool: string, args: JsonObj): Promise<H
       const priv = optBool(args, "privacy_mode");
       if (tab) {
         if (!VALID_NAV_TABS.has(tab as NavTab)) {
-          throw new CapabilityError(400, "validation_error", `未知页签 tab: ${tab}`);
+          throw new CapabilityError(400, "validation_error", `Unknown tab: ${tab}`);
         }
         activeTab.set(tab as NavTab);
       }
       if (stab) {
         if (!VALID_SETTINGS_TABS.has(stab as SettingsCategory)) {
-          throw new CapabilityError(400, "validation_error", `未知设置分区 settings_tab: ${stab}`);
+          throw new CapabilityError(400, "validation_error", `Unknown settings tab: ${stab}`);
         }
         activeTab.set("settings");
         settingsActiveTab.set(stab as SettingsCategory);
@@ -520,7 +520,7 @@ export async function dispatchSystemTool(tool: string, args: JsonObj): Promise<H
         throw new CapabilityError(
           400,
           "validation_error",
-          `当前应用不支持内核 "${kt}"；可用值: ${allowed.join(", ")}`,
+          `Kernel "${kt}" is not supported by this app; allowed: ${allowed.join(", ")}`,
         );
       }
       await updatePreferences({ kernelType: kt });
@@ -601,7 +601,7 @@ export async function dispatchSystemTool(tool: string, args: JsonObj): Promise<H
         return { handled: true, value: { closedAll: true } };
       }
       if (!connId) {
-        throw new CapabilityError(400, "validation_error", "需要提供 connection_id 或 all: true");
+        throw new CapabilityError(400, "validation_error", "connection_id or all: true is required");
       }
       await closeConnectionById(connId);
       return { handled: true, value: { closedId: connId } };

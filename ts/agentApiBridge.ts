@@ -130,7 +130,7 @@ function ensureDispatchLoop(): void {
             false,
             400,
             "invalid_json",
-            `无效参数 JSON: ${String(err)}`,
+            `Invalid arguments JSON: ${String(err)}`,
           );
           setTimeout(refreshAgentApiHistory, 25);
           continue;
@@ -149,7 +149,7 @@ function ensureDispatchLoop(): void {
             currentApi.respond(req.id, false, err.statusCode, err.code, err.message);
           } else {
             const msg = err instanceof Error ? err.message : String(err);
-            const isNotFound = msg.includes("未找到") || msg.includes("不存在");
+            const isNotFound = msg.toLowerCase().includes("not found");
             currentApi.respond(
               req.id,
               false,
@@ -358,7 +358,7 @@ function preflightCapability(tool: string, args: JsonObj) {
     preflightRulesAndOverridesTool(tool, args, ctx) ||
     preflightProxyGroupTool(tool, args, ctx);
   if (!handled) {
-    throw new CapabilityError(404, "capability_not_found", `未知能力 "${tool}"`);
+    throw new CapabilityError(404, "capability_not_found", `Unknown capability "${tool}"`);
   }
   return {
     valid: true,
@@ -384,7 +384,7 @@ async function dispatchTool(tool: string, args: JsonObj): Promise<unknown> {
   throw new CapabilityError(
     404,
     "capability_not_found",
-    `未知能力 "${tool}"；请先调用 GET /api/ai/capabilities`,
+    `Unknown capability "${tool}"; call GET /api/ai/capabilities first`,
   );
 }
 

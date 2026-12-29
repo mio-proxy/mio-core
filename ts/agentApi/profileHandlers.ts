@@ -35,13 +35,13 @@ function parseConvertConfigArg(
 ): ProfileConvertConfig | undefined {
   if (raw === undefined || raw === null) return undefined;
   if (typeof raw !== "object" || Array.isArray(raw)) {
-    throw new CapabilityError(400, "validation_error", "convert_config 必须是对象");
+    throw new CapabilityError(400, "validation_error", "convert_config must be an object");
   }
   const obj = raw as JsonObj;
   let ruleMode: ConvertRuleMode = existing?.ruleMode ?? "preserve";
   if (obj.ruleMode !== undefined) {
     if (typeof obj.ruleMode !== "string") {
-      throw new CapabilityError(400, "validation_error", "convert_config.ruleMode 必须是字符串");
+      throw new CapabilityError(400, "validation_error", "convert_config.ruleMode must be a string");
     }
     const rm = obj.ruleMode.trim();
     if (rm === "overwrite" || rm === "template") {
@@ -52,7 +52,7 @@ function parseConvertConfigArg(
       throw new CapabilityError(
         400,
         "validation_error",
-        `不支持的 convert_config.ruleMode: ${rm}（可选 preserve | overwrite）`,
+        `Unsupported convert_config.ruleMode: ${rm} (expected preserve | overwrite)`,
       );
     }
   }
@@ -83,7 +83,7 @@ function validateImportRuleMode(raw: string | undefined): void {
     throw new CapabilityError(
       400,
       "validation_error",
-      `不支持的 rule_mode: ${raw}（可选 preserve | overwrite | none）`,
+      `Unsupported rule_mode: ${raw} (expected preserve | overwrite | none)`,
     );
   }
 }
@@ -126,7 +126,7 @@ export function preflightProfileTool(tool: string, args: JsonObj, ctx: Preflight
     case "sync_profile": {
       const target = resolveProfile(args, { allowSelectedFallback: true });
       if (target.type !== "remote") {
-        ctx.warnings.push(`配置 "${target.name}" 是本地配置，无法执行远端同步。`);
+        ctx.warnings.push(`Profile "${target.name}" is local and cannot be synced remotely.`);
       }
       ctx.mutating = true;
       ctx.wouldChange.push(`sync remote profile "${target.name}"`);
@@ -231,7 +231,7 @@ export async function dispatchProfileTool(tool: string, args: JsonObj): Promise<
       const input = reqString(args, "input");
       const parsed = parseExternalImportInput(input);
       if (!parsed) {
-        throw new CapabilityError(400, "validation_error", "无法识别导入内容");
+        throw new CapabilityError(400, "validation_error", "Unrecognized import content");
       }
 
       const name = optTrimmedString(args, "name");
@@ -365,7 +365,7 @@ export async function dispatchProfileTool(tool: string, args: JsonObj): Promise<
     case "sync_profile": {
       const target = resolveProfile(args, { allowSelectedFallback: true });
       if (target.type !== "remote") {
-        throw new CapabilityError(400, "invalid_profile_type", `配置 "${target.name}" 不是远端订阅`);
+        throw new CapabilityError(400, "invalid_profile_type", `Profile "${target.name}" is not a remote subscription`);
       }
       await syncRemoteProfile(target.id);
       return { handled: true, value: { ok: true, profileId: target.id } };

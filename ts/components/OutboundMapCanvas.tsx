@@ -1,5 +1,7 @@
 import { Canvas, cleanup, effect, reduceMotion, signal } from "nsh";
-import { activeTab, windowVisible } from "../store";
+import { localizeCity } from "../i18n";
+import { activeTab, preferences, windowVisible } from "../store";
+import type { LanguageCode } from "../types";
 import { isDark } from "./AppleUI";
 import {
   REFERENCE_CITIES,
@@ -16,6 +18,7 @@ export interface OutboundMapCanvasProps {
   loading?: boolean;
   accentColor?: string;
   label?: string;
+  lang?: LanguageCode;
   focusX?: number;
   focusY?: number;
 }
@@ -240,6 +243,7 @@ export function OutboundMapCanvas(props: OutboundMapCanvasProps) {
         if (w <= 4 || h <= 4) return;
 
         const dark = isDark();
+        const lang: LanguageCode = props.lang ?? preferences().language;
         const accent = hexToRgb(props.accentColor);
         const activeCc = (props.countryCode ?? "").trim().toUpperCase();
         const hasCoords = props.latitude !== null && props.longitude !== null;
@@ -425,13 +429,20 @@ export function OutboundMapCanvas(props: OutboundMapCanvasProps) {
         for (const wrapOffset of [-360, 0, 360]) {
           for (let i = 0; i < PRECOMPUTED_CITIES.length; i++) {
             const c = PRECOMPUTED_CITIES[i]!;
-            if (activeLabelLower && c.name.toLowerCase() === activeLabelLower) continue;
+            const displayName = localizeCity(lang, c.name);
+            if (
+              activeLabelLower &&
+              (c.name.toLowerCase() === activeLabelLower ||
+                displayName.toLowerCase() === activeLabelLower)
+            ) {
+              continue;
+            }
             const x = toX(c.lon, wrapOffset);
             const y = toY(c.merc);
             if (x < w * 0.46 || x > w - 26 || y < 20 || y > h - 18) continue;
             if (hasCoords && Math.hypot(x - tx, y - ty) < 28) continue;
 
-            const tw = cx.measureText(c.name).width;
+            const tw = cx.measureText(displayName).width;
             const candidate: LabelBox = { x0: x - 3, y0: y - 7, x1: x + 10 + tw, y1: y + 7 };
             if (candidate.x1 > w - 10) continue;
             if (placedBoxes.some((b) => boxesOverlap(candidate, b))) continue;
@@ -442,7 +453,7 @@ export function OutboundMapCanvas(props: OutboundMapCanvasProps) {
             cx.fillStyle = refDotColor;
             cx.fill();
             cx.fillStyle = refTextColor;
-            cx.fillText(c.name, x + 4.5, y + 0.5);
+            cx.fillText(displayName, x + 4.5, y + 0.5);
           }
         }
 

@@ -1073,7 +1073,7 @@ export function ProfilesPage() {
       <Scroll class="flex-1 min-h-0" contentClass={isMobile ? "px-4 pt-3 flex-col gap-3 pb-6" : "p-3.5 flex-col gap-3 pb-6"}>
         <View class="flex-row items-center justify-between">
           <Text class={`${isMobile ? "text-[15px]" : "text-[13px]"} font-medium text-[#636366] dark:text-[#AEAEB2]`}>
-            {preferences().language === "en" ? `${profiles().length} Profiles` : `${profiles().length} 个配置`}
+            {t("profilesCountLabel", { count: String(profiles().length) })}
           </Text>
           <AppleButton
             size="md"

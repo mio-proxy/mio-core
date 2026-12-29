@@ -1,4 +1,5 @@
 import { Image, Scroll, Text, View, openUrl, platform, signal } from "nsh";
+import { getLocaleOptions } from "../i18n";
 import type { JSX } from "nsh/jsx-runtime";
 import { AlertDialog, Input } from "nsh/base";
 import { BackHandler } from "nsh/mobile";
@@ -895,7 +896,7 @@ export function SettingsPage() {
                     <View class="flex-row items-center gap-3 shrink-0">
                       <MobileSettingIcon bg="#32ADE6" icon={<GlobeIcon size={17} color="#FFFFFF" />} />
                       <Text class="text-[16.5px] font-medium text-[#000000] dark:text-[#FFFFFF]">
-                        {t("navSettings") === "设置" ? "订阅 UA" : "User-Agent"}
+                        {t("settingsSubUaShort")}
                       </Text>
                     </View>
                     <View class="flex-row items-center gap-1.5 flex-1 min-w-0 justify-end">
@@ -942,7 +943,7 @@ export function SettingsPage() {
                     <View class="flex-row items-center gap-3 shrink-0">
                       <MobileSettingIcon bg="#34C759" icon={<GlobeIcon size={17} color="#FFFFFF" />} />
                       <Text class="text-[16.5px] font-medium text-[#000000] dark:text-[#FFFFFF]">
-                        {t("navSettings") === "设置" ? "访问范围" : "Access"}
+                        {t("settingsAccessScope")}
                       </Text>
                     </View>
                     <AppleSegmented<ProxyScope>
@@ -1202,7 +1203,7 @@ export function SettingsPage() {
 
                 <View class="flex-row items-center justify-between gap-3 pt-3 border-t border-black/[0.06] dark:border-white/[0.07]">
                   <Text class="text-[15.5px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
-                    {t("navSettings") === "设置" ? "访问范围" : "Access"}
+                    {t("settingsAccessScope")}
                   </Text>
                   <AppleSegmented<ProxyScope>
                     size="sm"
@@ -1479,10 +1480,7 @@ export function SettingsPage() {
                   size="sm"
                   class={isMobile ? "w-full" : "w-[210px]"}
                   value={prefs().language}
-                  options={[
-                    { value: "zh-CN", label: "简体中文" },
-                    { value: "en", label: "English" },
-                  ]}
+                  options={getLocaleOptions()}
                   onChange={(language) => void updatePreferences({ language })}
                 />
               </View>

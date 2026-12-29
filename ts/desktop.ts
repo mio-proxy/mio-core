@@ -165,7 +165,7 @@ export function setupDesktopIntegration(): () => void {
 
     const menuItems: (MenuItem | false | null | undefined)[] = [
       {
-        label: lang === "en" ? "File" : "文件",
+        label: t("menuFile"),
         submenu: [
           {
             label: isRunning ? t("actionStop") : t("actionStart"),
@@ -179,7 +179,7 @@ export function setupDesktopIntegration(): () => void {
         ],
       },
       {
-        label: lang === "en" ? "View" : "视图",
+        label: t("menuView"),
         submenu: [
           { label: t("navDashboard"), shortcut: "mod+1", onSelect: () => activeTab.set("dashboard") },
           { label: t("navGroups"), shortcut: "mod+2", onSelect: () => activeTab.set("groups") },
@@ -190,7 +190,7 @@ export function setupDesktopIntegration(): () => void {
         ],
       },
       {
-        label: lang === "en" ? "Proxy" : "代理",
+        label: t("menuProxy"),
         submenu: [
           {
             label: t("modeRule"),

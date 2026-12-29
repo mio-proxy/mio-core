@@ -60,8 +60,8 @@ export function RuleTemplatesPanel() {
   const editingId = signal<string | undefined>(undefined);
   const draftName = signal("");
   const draftDesc = signal("");
-  const draftPrimaryGroup = signal("🚀 节点选择");
-  const draftAutoGroup = signal("♻️ 自动选择");
+  const draftPrimaryGroup = signal(t("ruleGroupPrimary"));
+  const draftAutoGroup = signal(t("ruleGroupAuto"));
   const draftFinalTarget = signal("PROXY");
   const draftExtraGroups = signal<RuleTemplateGroupItem[]>([]);
   const draftRuleSets = signal<RuleTemplateSetItem[]>([]);
@@ -124,8 +124,8 @@ export function RuleTemplatesPanel() {
     readOnly.set(false);
     draftName.set("");
     draftDesc.set("");
-    draftPrimaryGroup.set("🚀 节点选择");
-    draftAutoGroup.set("♻️ 自动选择");
+    draftPrimaryGroup.set(t("ruleGroupPrimary"));
+    draftAutoGroup.set(t("ruleGroupAuto"));
     draftFinalTarget.set("PROXY");
     draftExtraGroups.set([]);
     draftRuleSets.set([]);

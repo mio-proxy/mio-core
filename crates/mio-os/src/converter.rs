@@ -371,6 +371,9 @@ fn parse_singbox_rules(arr: &[JsonValue], route_final: Option<&str>, skipped: &m
         if matches!(action, "sniff" | "hijack-dns" | "resolve") {
             continue;
         }
+        if obj.contains_key("clash_mode") {
+            continue;
+        }
         let target = if action == "reject" {
             "REJECT".to_owned()
         } else if let Some(ob) = obj.get("outbound").and_then(JsonValue::as_str) {
@@ -919,9 +922,16 @@ fn emit_singbox_json(
             .unwrap_or_else(|| "direct".to_owned());
     }
 
+    let global_target = if emitted_outbounds.contains("GLOBAL") {
+        "GLOBAL"
+    } else {
+        primary_selector.as_str()
+    };
     let mut sb_rules = vec![
         json!({ "action": "sniff" }),
         json!({ "protocol": "dns", "action": "hijack-dns" }),
+        json!({ "clash_mode": "global", "outbound": global_target }),
+        json!({ "clash_mode": "direct", "outbound": "direct" }),
     ];
     let mut final_tag = primary_selector.clone();
     let mut sb_rule_sets: Vec<JsonValue> = Vec::new();
@@ -1117,6 +1127,10 @@ fn emit_singbox_json(
     doc_map.insert(
         "experimental".into(),
         json!({
+            "clash_api": {
+                "external_controller": "",
+                "default_mode": "rule"
+            },
             "cache_file": {
                 "enabled": true,
                 "path": "cache.db",
@@ -1889,6 +1903,89 @@ rules:
         assert_eq!(res.skipped_rules.len(), 1);
         assert!(res.content.contains("DOMAIN-SUFFIX,github.com,proxy"));
         assert!(res.content.contains("MATCH,proxy"));
+    }
+
+    #[test]
+    fn emits_three_clash_modes_for_converted_singbox_and_skips_on_reverse() {
+        let clash = r#"
+proxies:
+  - name: "HK-01"
+    type: ss
+    server: hk.example.com
+    port: 8388
+    cipher: aes-256-gcm
+    password: pw
+proxy-groups:
+  - name: "Proxy"
+    type: select
+    proxies: [HK-01, DIRECT]
+rules:
+  - DOMAIN-SUFFIX,openai.com,Proxy
+  - MATCH,Proxy
+"#;
+        for rule_mode in ["preserve", "overwrite"] {
+            let res = convert_subscription_config(&ConvertConfigRequest {
+                download_mirror: 0,
+                raw_content: clash.into(),
+                target_format: "json".into(),
+                rule_mode: rule_mode.into(),
+                auto_region_groups: false,
+                filter_info_nodes: false,
+                template: None,
+            })
+            .unwrap();
+            let doc: JsonValue = serde_json::from_str(&res.content).unwrap();
+            assert_eq!(doc["experimental"]["clash_api"]["external_controller"], "");
+            assert_eq!(doc["experimental"]["clash_api"]["default_mode"], "rule");
+            let rules = doc["route"]["rules"].as_array().unwrap();
+            let hijack_idx = rules.iter().position(|r| r["action"] == "hijack-dns").unwrap();
+            let global_idx = rules.iter().position(|r| r["clash_mode"] == "global").unwrap();
+            let direct_idx = rules.iter().position(|r| r["clash_mode"] == "direct").unwrap();
+            assert!(hijack_idx < global_idx && global_idx < direct_idx);
+            assert_eq!(rules[global_idx]["outbound"], if rule_mode == "preserve" { "Proxy" } else { doc["outbounds"][0]["tag"].as_str().unwrap() });
+            assert_eq!(rules[direct_idx]["outbound"], "direct");
+
+            let back = convert_subscription_config(&ConvertConfigRequest {
+                download_mirror: 0,
+                raw_content: res.content.clone(),
+                target_format: "yaml".into(),
+                rule_mode: "preserve".into(),
+                auto_region_groups: false,
+                filter_info_nodes: false,
+                template: None,
+            })
+            .unwrap();
+            assert!(
+                back.skipped_rules.is_empty(),
+                "clash_mode rules should be ignored on reverse conversion, got: {:?}",
+                back.skipped_rules
+            );
+        }
+
+        // Uses GLOBAL outbound when present
+        let clash_with_global = r#"
+proxies:
+  - { name: "US-01", type: ss, server: us.example.com, port: 8388, cipher: aes-256-gcm, password: pw }
+proxy-groups:
+  - { name: "Proxy", type: select, proxies: [US-01, DIRECT] }
+  - { name: "GLOBAL", type: select, proxies: [Proxy, US-01, DIRECT] }
+rules:
+  - MATCH,Proxy
+"#;
+        let res_global = convert_subscription_config(&ConvertConfigRequest {
+            download_mirror: 0,
+            raw_content: clash_with_global.into(),
+            target_format: "json".into(),
+            rule_mode: "preserve".into(),
+            auto_region_groups: false,
+            filter_info_nodes: false,
+            template: None,
+        })
+        .unwrap();
+        let doc_global: JsonValue = serde_json::from_str(&res_global.content).unwrap();
+        let rules_global = doc_global["route"]["rules"].as_array().unwrap();
+        let global_rule = rules_global.iter().find(|r| r["clash_mode"] == "global").unwrap();
+        assert_eq!(global_rule["outbound"], "GLOBAL");
     }
 
     #[test]

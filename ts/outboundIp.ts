@@ -1,4 +1,5 @@
-import type { OutboundIpInfo, ProxyCoreAdapter } from "./types";
+import { localizeCity, localizeCountry } from "./i18n";
+import type { LanguageCode, OutboundIpInfo, ProxyCoreAdapter } from "./types";
 
 export const COUNTRY_CENTROIDS: Record<string, readonly [number, number]> = {
   HK: [22.32, 114.17],
@@ -255,16 +256,36 @@ export async function fetchOutboundIp(
   throw new Error(lastError);
 }
 
-export function formatOutboundLocation(info: OutboundIpInfo, masked: boolean): string {
+export function formatOutboundLocation(
+  info: OutboundIpInfo,
+  masked: boolean,
+  lang: LanguageCode = "zh-CN",
+): string {
   if (masked) return "••• · •••";
   const parts: string[] = [];
-  const country = info.country.trim();
-  const detail = info.city.trim() || info.region.trim();
+  const country = localizeCountry(lang, info.countryCode, info.country).trim();
+  const detailRaw = info.city.trim() || info.region.trim();
+  const detail = localizeCity(lang, detailRaw).trim();
   if (country) parts.push(country);
-  if (detail && detail.toLowerCase() !== country.toLowerCase()) {
+  if (
+    detail &&
+    detail.toLowerCase() !== country.toLowerCase() &&
+    !country.toLowerCase().endsWith(detail.toLowerCase())
+  ) {
     parts.push(detail);
   }
   return parts.join(" · ") || info.countryCode || "—";
+}
+
+export function formatOutboundPinLabel(
+  info: OutboundIpInfo,
+  masked: boolean,
+  lang: LanguageCode = "zh-CN",
+): string {
+  if (masked) return "";
+  const rawCity = info.city.trim() || info.region.trim();
+  if (rawCity) return localizeCity(lang, rawCity);
+  return localizeCountry(lang, info.countryCode, info.country);
 }
 
 export function formatOutboundAsnIsp(info: OutboundIpInfo, masked: boolean): string {

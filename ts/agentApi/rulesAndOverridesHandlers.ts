@@ -61,7 +61,7 @@ function buildDnsPatch(args: JsonObj): Partial<DnsOverrideConfig> {
   const mode = optTrimmedString(args, "mode");
   if (mode !== undefined) {
     if (!VALID_DNS_MODES.has(mode as DnsOverrideMode)) {
-      throw new CapabilityError(400, "validation_error", `不支持的 DNS mode: ${mode}（可选 follow | anti-leak | custom）`);
+      throw new CapabilityError(400, "validation_error", `Unsupported DNS mode: ${mode} (expected follow | anti-leak | custom)`);
     }
     patch.mode = mode as DnsOverrideMode;
   }
@@ -101,7 +101,7 @@ export function preflightRulesAndOverridesTool(
     case "add_custom_rule": {
       const mt = reqString(args, "matchType") as CustomRuleMatchType;
       if (!VALID_MATCH_TYPES.has(mt)) {
-        throw new CapabilityError(400, "validation_error", `不支持的 matchType: ${mt}`);
+        throw new CapabilityError(400, "validation_error", `Unsupported matchType: ${mt}`);
       }
       const val = reqString(args, "value");
       const target = reqString(args, "target");
@@ -112,7 +112,7 @@ export function preflightRulesAndOverridesTool(
     case "toggle_custom_rule": {
       reqString(args, "rule_id");
       if (optBool(args, "enabled") === undefined) {
-        throw new CapabilityError(400, "validation_error", "需要 boolean 参数 enabled");
+        throw new CapabilityError(400, "validation_error", "Expected boolean parameter enabled");
       }
       ctx.mutating = true;
       ctx.wouldChange.push(`toggle rule ${args.rule_id} -> ${args.enabled}`);
@@ -135,7 +135,7 @@ export function preflightRulesAndOverridesTool(
       const name = reqString(args, "name");
       const kind = reqString(args, "kind") as OverrideKind;
       if (!VALID_OVERRIDE_KINDS.has(kind)) {
-        throw new CapabilityError(400, "validation_error", `不支持的 override kind: ${kind}（可选 merge | script）`);
+        throw new CapabilityError(400, "validation_error", `Unsupported override kind: ${kind} (expected merge | script)`);
       }
       ctx.mutating = true;
       ctx.wouldChange.push(`save ${kind} override "${name}"`);
@@ -144,7 +144,7 @@ export function preflightRulesAndOverridesTool(
     case "toggle_override": {
       const ov = resolveOverride(args);
       if (optBool(args, "enabled") === undefined) {
-        throw new CapabilityError(400, "validation_error", "需要 boolean 参数 enabled");
+        throw new CapabilityError(400, "validation_error", "Expected boolean parameter enabled");
       }
       ctx.mutating = true;
       ctx.wouldChange.push(`toggle override "${ov.name}" -> ${args.enabled}`);
@@ -154,7 +154,7 @@ export function preflightRulesAndOverridesTool(
       const ov = resolveOverride(args);
       const dir = reqString(args, "direction");
       if (dir !== "up" && dir !== "down") {
-        throw new CapabilityError(400, "validation_error", "direction 必须是 up 或 down");
+        throw new CapabilityError(400, "validation_error", "direction must be up or down");
       }
       ctx.mutating = true;
       ctx.wouldChange.push(`move override "${ov.name}" ${dir}`);
@@ -177,7 +177,7 @@ export function preflightRulesAndOverridesTool(
       const target = resolveProfile(args, { allowSelectedFallback: true });
       const ids = optStringArray(args, "override_ids");
       if (!ids) {
-        throw new CapabilityError(400, "validation_error", "需要数组参数 override_ids");
+        throw new CapabilityError(400, "validation_error", "Expected array parameter override_ids");
       }
       ctx.mutating = true;
       ctx.wouldChange.push(`bind ${ids.length} override(s) to profile "${target.name}"`);
@@ -240,7 +240,7 @@ export async function dispatchRulesAndOverridesTool(
     case "add_custom_rule": {
       const matchType = reqString(args, "matchType") as CustomRuleMatchType;
       if (!VALID_MATCH_TYPES.has(matchType)) {
-        throw new CapabilityError(400, "validation_error", `不支持的 matchType: ${matchType}`);
+        throw new CapabilityError(400, "validation_error", `Unsupported matchType: ${matchType}`);
       }
       const value = reqString(args, "value");
       const target = reqString(args, "target");
@@ -252,7 +252,7 @@ export async function dispatchRulesAndOverridesTool(
         { profileId, notify: false },
       );
       if (!rule) {
-        throw new CapabilityError(400, "operation_failed", "添加自定义规则失败");
+        throw new CapabilityError(400, "operation_failed", "Failed to add custom rule");
       }
       return { handled: true, value: { rule, profileId: profileId ?? null } };
     }
@@ -261,7 +261,7 @@ export async function dispatchRulesAndOverridesTool(
       const ruleId = reqString(args, "rule_id");
       const enabled = optBool(args, "enabled");
       if (enabled === undefined) {
-        throw new CapabilityError(400, "validation_error", "需要 boolean 参数 enabled");
+        throw new CapabilityError(400, "validation_error", "Expected boolean parameter enabled");
       }
       const profileId = optTrimmedString(args, "profile_id");
       await toggleCustomRule(ruleId, enabled, profileId);
@@ -293,15 +293,15 @@ export async function dispatchRulesAndOverridesTool(
       const name = reqString(args, "name");
       const kind = reqString(args, "kind") as OverrideKind;
       if (!VALID_OVERRIDE_KINDS.has(kind)) {
-        throw new CapabilityError(400, "validation_error", `不支持的 override kind: ${kind}（可选 merge | script）`);
+        throw new CapabilityError(400, "validation_error", `Unsupported override kind: ${kind} (expected merge | script)`);
       }
       const rawScope = optTrimmedString(args, "scope") ?? "global";
       if (!VALID_OVERRIDE_SCOPES.has(rawScope as OverrideScope)) {
-        throw new CapabilityError(400, "validation_error", `不支持的 scope: ${rawScope}`);
+        throw new CapabilityError(400, "validation_error", `Unsupported scope: ${rawScope}`);
       }
       const rawSource = optTrimmedString(args, "sourceType") ?? "local";
       if (!VALID_OVERRIDE_SOURCES.has(rawSource as OverrideSourceType)) {
-        throw new CapabilityError(400, "validation_error", `不支持的 sourceType: ${rawSource}`);
+        throw new CapabilityError(400, "validation_error", `Unsupported sourceType: ${rawSource}`);
       }
       const item = await saveOverrideItem({
         id: optTrimmedString(args, "id"),
@@ -320,7 +320,7 @@ export async function dispatchRulesAndOverridesTool(
       const ov = resolveOverride(args);
       const enabled = optBool(args, "enabled");
       if (enabled === undefined) {
-        throw new CapabilityError(400, "validation_error", "需要 boolean 参数 enabled");
+        throw new CapabilityError(400, "validation_error", "Expected boolean parameter enabled");
       }
       await toggleOverrideItem(ov.id, enabled);
       return { handled: true, value: { id: ov.id, enabled } };
@@ -330,7 +330,7 @@ export async function dispatchRulesAndOverridesTool(
       const ov = resolveOverride(args);
       const dir = reqString(args, "direction");
       if (dir !== "up" && dir !== "down") {
-        throw new CapabilityError(400, "validation_error", "direction 必须是 up 或 down");
+        throw new CapabilityError(400, "validation_error", "direction must be up or down");
       }
       await moveOverrideItem(ov.id, dir);
       return { handled: true, value: { order: overrides().map((o) => ({ id: o.id, name: o.name })) } };
@@ -352,7 +352,7 @@ export async function dispatchRulesAndOverridesTool(
       const target = resolveProfile(args, { allowSelectedFallback: true });
       const ids = optStringArray(args, "override_ids");
       if (!ids) {
-        throw new CapabilityError(400, "validation_error", "需要数组参数 override_ids");
+        throw new CapabilityError(400, "validation_error", "Expected array parameter override_ids");
       }
       await setProfileOverrides(target.id, ids);
       return { handled: true, value: { profileId: target.id, overrideIds: ids } };
@@ -385,7 +385,7 @@ export async function dispatchRulesAndOverridesTool(
       const templateId = reqString(args, "template_id");
       const copy = await duplicateRuleTemplate(templateId);
       if (!copy) {
-        throw new CapabilityError(404, "resource_not_found", `未找到规则模板 "${templateId}"`);
+        throw new CapabilityError(404, "resource_not_found", `Rule template not found: "${templateId}"`);
       }
       return { handled: true, value: { template: copy } };
     }

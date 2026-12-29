@@ -32,7 +32,7 @@ export function reqString(args: JsonObj, key: string, label?: string): string {
     throw new CapabilityError(
       400,
       "validation_error",
-      `需要非空字符串参数 "${label ?? key}"`,
+      `Expected non-empty string parameter "${label ?? key}"`,
     );
   }
   return val.trim();
@@ -80,7 +80,7 @@ export function resolveProfile(
   if (id) {
     const found = list.find((p) => p.id === id);
     if (!found) {
-      throw new CapabilityError(404, "resource_not_found", `未找到配置 profile_id="${id}"`);
+      throw new CapabilityError(404, "resource_not_found", `Profile not found: profile_id="${id}"`);
     }
     return found;
   }
@@ -90,7 +90,7 @@ export function resolveProfile(
       list.find((p) => p.name === name) ??
       list.find((p) => p.name.toLowerCase() === lower);
     if (!found) {
-      throw new CapabilityError(404, "resource_not_found", `未找到配置 profile_name="${name}"`);
+      throw new CapabilityError(404, "resource_not_found", `Profile not found: profile_name="${name}"`);
     }
     return found;
   }
@@ -98,7 +98,7 @@ export function resolveProfile(
     const sel = selectedProfile();
     if (sel) return sel;
   }
-  throw new CapabilityError(404, "resource_not_found", "未找到指定配置，且当前无选中配置");
+  throw new CapabilityError(404, "resource_not_found", "Profile not found, and no active profile is selected");
 }
 
 export function resolveOverride(args: JsonObj): OverrideItem {
@@ -108,7 +108,7 @@ export function resolveOverride(args: JsonObj): OverrideItem {
   if (id) {
     const found = list.find((o) => o.id === id);
     if (!found) {
-      throw new CapabilityError(404, "resource_not_found", `未找到覆写 override_id="${id}"`);
+      throw new CapabilityError(404, "resource_not_found", `Override not found: override_id="${id}"`);
     }
     return found;
   }
@@ -118,11 +118,11 @@ export function resolveOverride(args: JsonObj): OverrideItem {
       list.find((o) => o.name === name) ??
       list.find((o) => o.name.toLowerCase() === lower);
     if (!found) {
-      throw new CapabilityError(404, "resource_not_found", `未找到覆写 override_name="${name}"`);
+      throw new CapabilityError(404, "resource_not_found", `Override not found: override_name="${name}"`);
     }
     return found;
   }
-  throw new CapabilityError(400, "validation_error", "需要提供 override_id 或 override_name");
+  throw new CapabilityError(400, "validation_error", "override_id or override_name is required");
 }
 
 export function sanitizePreferencesForAi(prefs: Record<string, unknown>): Record<string, unknown> {
