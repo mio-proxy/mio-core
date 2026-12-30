@@ -1,8 +1,14 @@
-import { Canvas, Easing, View, cleanup, createMotion, effect, reduceMotion, signal, type MotionFrame } from "nsh";
+import { Canvas, Image, View, cleanup, effect, reduceMotion, signal } from "nsh";
 import { localizeCity } from "../i18n";
 import { activeTab, preferences, windowFocused, windowVisible } from "../store";
 import type { LanguageCode } from "../types";
 import { isDark } from "./AppleUI";
+import {
+  RADAR_RIPPLE_DIRECT_DARK,
+  RADAR_RIPPLE_DIRECT_LIGHT,
+  RADAR_RIPPLE_PROXY_DARK,
+  RADAR_RIPPLE_PROXY_LIGHT,
+} from "./radarRippleData";
 import {
   REFERENCE_CITIES,
   US_STATE_LINES,
@@ -168,16 +174,14 @@ export function OutboundMapCanvas(props: OutboundMapCanvasProps) {
   let lastFrameMs = 0;
   let rafId = 0;
 
-  const ring1Motion = createMotion({ initial: { opacity: 0, scale: 0.22 } });
-  const ring2Motion = createMotion({ initial: { opacity: 0, scale: 0.22 } });
-  const packetMotion = createMotion({ initial: { opacity: 0, translateX: -100, translateY: -100 } });
-
-  const beaconRgb = (): [number, number, number] =>
+  const radarRippleSrc = (): string =>
     props.active
       ? isDark()
-        ? [48, 209, 88]
-        : [26, 127, 55]
-      : hexToRgb(props.accentColor);
+        ? RADAR_RIPPLE_PROXY_DARK
+        : RADAR_RIPPLE_PROXY_LIGHT
+      : isDark()
+        ? RADAR_RIPPLE_DIRECT_DARK
+        : RADAR_RIPPLE_DIRECT_LIGHT;
 
   const pinPos = () => ({
     x: viewW() * (props.focusX ?? 0.75),
@@ -390,77 +394,6 @@ export function OutboundMapCanvas(props: OutboundMapCanvasProps) {
         cancelAnimationFrame(rafId);
         rafId = 0;
       }
-    });
-  });
-
-  // Pure native Core Animation GPU overlay loops (0 QuickJS frames, 0 CABackingStore redraws)
-  effect(() => {
-    const visible = windowVisible();
-    const focused = windowFocused();
-    const onDashboard = activeTab() === "dashboard";
-    const still = reduceMotion();
-    const isSettled = settled();
-    const hasCoords = props.latitude !== null && props.longitude !== null;
-    const w = viewW();
-    const h = viewH();
-    const fx = props.focusX ?? 0.75;
-    const fy = props.focusY ?? 0.54;
-
-    if (!visible || !focused || !onDashboard || still || !isSettled || !hasCoords || w <= 4 || h <= 4) {
-      ring1Motion.reset();
-      ring2Motion.reset();
-      packetMotion.reset();
-      return;
-    }
-
-    const px = w * fx;
-    const py = h * fy;
-    const startX = w * 0.36;
-    const startY = h * 0.92;
-    const ctrlX = (startX + px) * 0.5 - w * 0.03;
-    const ctrlY = Math.min(startY, py) - h * 0.24;
-
-    const steps = 20;
-    const packetFrames: MotionFrame[] = [];
-    for (let i = 0; i <= steps; i++) {
-      const t = i / steps;
-      const [bx, by] = evalQuadBezier(startX, startY, ctrlX, ctrlY, px, py, t);
-      const opacity = i === 0 || i === steps ? 0 : i === 1 ? 0.65 : i === steps - 1 ? 0.8 : 1;
-      packetFrames.push({
-        offset: t,
-        translateX: bx - 8,
-        translateY: by - 8,
-        opacity,
-      });
-    }
-
-    void ring1Motion.play({
-      keyframes: { scale: [0.22, 1.0], opacity: [isDark() ? 0.72 : 0.58, 0] },
-      duration: 2400,
-      easing: Easing.out(Easing.quad),
-      iterations: "infinite",
-      frameRate: 24,
-    });
-    void ring2Motion.play({
-      keyframes: { scale: [0.22, 1.0], opacity: [isDark() ? 0.72 : 0.58, 0] },
-      duration: 2400,
-      delay: 1200,
-      easing: Easing.out(Easing.quad),
-      iterations: "infinite",
-      frameRate: 24,
-    });
-    void packetMotion.play({
-      keyframes: packetFrames,
-      duration: 2800,
-      easing: Easing.linear,
-      iterations: "infinite",
-      frameRate: 24,
-    });
-
-    cleanup(() => {
-      ring1Motion.stop();
-      ring2Motion.stop();
-      packetMotion.stop();
     });
   });
 
@@ -710,8 +643,8 @@ export function OutboundMapCanvas(props: OutboundMapCanvasProps) {
 
           // 9. Static curved route arc, ambient halo, crosshair ticks, pin & city pill
           if (hasCoords) {
-            const startX = w * 0.36;
-            const startY = h * 0.92;
+            const startX = w * 0.38;
+            const startY = h * 0.86;
             const ctrlX = (startX + tx) * 0.5 - w * 0.03;
             const ctrlY = Math.min(startY, ty) - h * 0.24;
 
@@ -779,48 +712,18 @@ export function OutboundMapCanvas(props: OutboundMapCanvasProps) {
         }}
       />
 
-      {/* Native GPU-composited radar ripple rings & traveling glow packet */}
+      {/* Seamless Retina animated WebP dual-ring radar ripple (no tint -> macOS WindowServer CAKeyframeAnimation, 0.0% app CPU) */}
       <If when={showLiveOverlay()}>
-        <View
+        <Image
+          src={radarRippleSrc()}
           class="pointer-events-none absolute"
           style={{
-            ...ring1Motion.style,
             left: pinPos().x - 32,
             top: pinPos().y - 32,
             width: 64,
             height: 64,
-            borderRadius: 32,
-            borderWidth: 1.5,
-            borderColor: rgba(beaconRgb(), 1),
           }}
         />
-        <View
-          class="pointer-events-none absolute"
-          style={{
-            ...ring2Motion.style,
-            left: pinPos().x - 32,
-            top: pinPos().y - 32,
-            width: 64,
-            height: 64,
-            borderRadius: 32,
-            borderWidth: 1.5,
-            borderColor: rgba(beaconRgb(), 1),
-          }}
-        />
-        <View
-          class="pointer-events-none absolute items-center justify-center"
-          style={{
-            ...packetMotion.style,
-            left: 0,
-            top: 0,
-            width: 16,
-            height: 16,
-            borderRadius: 8,
-            backgroundColor: rgba(beaconRgb(), isDark() ? 0.40 : 0.32),
-          }}
-        >
-          <View class="w-[6px] h-[6px] rounded-full bg-white" />
-        </View>
       </If>
     </View>
   );
