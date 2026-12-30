@@ -119,6 +119,13 @@ function emptyHistory(): number[] {
   return Array.from({ length: HISTORY_LEN }, () => 0);
 }
 
+export function appendTrafficSample(history: number[], nextVal: number): number[] {
+  if (nextVal <= 0 && history.every((v) => v <= 0)) {
+    return history;
+  }
+  return [...history.slice(1), nextVal];
+}
+
 function normalizeLogLevel(raw: string): LogLevel {
   const lower = raw.toLowerCase() as LogLevel;
   return VALID_LOG_LEVELS.has(lower) ? lower : "info";
@@ -377,6 +384,7 @@ export async function ensureAppDirs(): Promise<AppPaths> {
 export const activeTab = signal<NavTab>("dashboard");
 export const settingsActiveTab = signal<SettingsCategory>(platform.desktop ? "kernel" : "general");
 export const windowVisible = signal<boolean>(true);
+export const windowFocused = signal<boolean>(true);
 export const serviceStatus = signal<ServiceStatus>("stopped");
 export const uptimeSeconds = signal<number>(0);
 
@@ -832,21 +840,45 @@ function pollOnce(forceDrainLogs = false): void {
       effectiveMemoryBytes = androidVpnMemoryBytes;
     }
 
-    trafficStats.update((prev) => ({
-      ...prev,
-      uploadSpeed: snap.uploadSpeed >= 0 ? snap.uploadSpeed : prev.uploadSpeed,
-      downloadSpeed: snap.downloadSpeed >= 0 ? snap.downloadSpeed : prev.downloadSpeed,
-      uploadTotal: snap.uploadTotal >= 0 ? snap.uploadTotal : prev.uploadTotal,
-      downloadTotal: snap.downloadTotal >= 0 ? snap.downloadTotal : prev.downloadTotal,
-      memoryBytes: effectiveMemoryBytes,
-      goroutines: snap.goroutines,
-      uploadHistory:
-        snap.uploadSpeed >= 0 ? [...prev.uploadHistory.slice(1), snap.uploadSpeed] : prev.uploadHistory,
-      downloadHistory:
-        snap.downloadSpeed >= 0
-          ? [...prev.downloadHistory.slice(1), snap.downloadSpeed]
-          : prev.downloadHistory,
-    }));
+    const onDashboard = activeTab() === "dashboard";
+    trafficStats.update((prev) => {
+      const nextUploadSpeed = snap.uploadSpeed >= 0 ? snap.uploadSpeed : prev.uploadSpeed;
+      const nextDownloadSpeed = snap.downloadSpeed >= 0 ? snap.downloadSpeed : prev.downloadSpeed;
+      const nextUploadTotal = snap.uploadTotal >= 0 ? snap.uploadTotal : prev.uploadTotal;
+      const nextDownloadTotal = snap.downloadTotal >= 0 ? snap.downloadTotal : prev.downloadTotal;
+      const nextUploadHistory =
+        onDashboard && snap.uploadSpeed >= 0
+          ? appendTrafficSample(prev.uploadHistory, snap.uploadSpeed)
+          : prev.uploadHistory;
+      const nextDownloadHistory =
+        onDashboard && snap.downloadSpeed >= 0
+          ? appendTrafficSample(prev.downloadHistory, snap.downloadSpeed)
+          : prev.downloadHistory;
+
+      if (
+        nextUploadSpeed === prev.uploadSpeed &&
+        nextDownloadSpeed === prev.downloadSpeed &&
+        nextUploadTotal === prev.uploadTotal &&
+        nextDownloadTotal === prev.downloadTotal &&
+        effectiveMemoryBytes === prev.memoryBytes &&
+        snap.goroutines === prev.goroutines &&
+        nextUploadHistory === prev.uploadHistory &&
+        nextDownloadHistory === prev.downloadHistory
+      ) {
+        return prev;
+      }
+
+      return {
+        uploadSpeed: nextUploadSpeed,
+        downloadSpeed: nextDownloadSpeed,
+        uploadTotal: nextUploadTotal,
+        downloadTotal: nextDownloadTotal,
+        memoryBytes: effectiveMemoryBytes,
+        goroutines: snap.goroutines,
+        uploadHistory: nextUploadHistory,
+        downloadHistory: nextDownloadHistory,
+      };
+    });
 
     if (
       typeof snap.groupsRevision === "number" &&
@@ -918,7 +950,7 @@ function drainCoreLogsOnce(): void {
 
 function startCorePolling(): void {
   stopCorePolling();
-  pollTimer = setInterval(pollOnce, 500);
+  pollTimer = setInterval(pollOnce, 1000);
 }
 
 function startAutoUpdateTimer(): void {
@@ -997,12 +1029,14 @@ export function onAboutTabOpened(): void {
 }
 
 export function onWindowFocusChanged(focused: boolean): void {
+  windowFocused.set(focused);
   if (focused && preferences().autoCheckAppUpdate) {
     void checkAppUpdate(true);
   }
 }
 
 export function onWindowVisibilityChanged(visible: boolean): void {
+  windowFocused.set(visible);
   if (trayTrimTimer !== null) {
     clearTimeout(trayTrimTimer);
     trayTrimTimer = null;

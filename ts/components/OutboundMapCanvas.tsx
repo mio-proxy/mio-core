@@ -1,6 +1,6 @@
-import { Canvas, View, cleanup, effect, reduceMotion, signal } from "nsh";
+import { Canvas, Easing, View, cleanup, createMotion, effect, reduceMotion, signal, type MotionFrame } from "nsh";
 import { localizeCity } from "../i18n";
-import { activeTab, preferences, windowVisible } from "../store";
+import { activeTab, preferences, windowFocused, windowVisible } from "../store";
 import type { LanguageCode } from "../types";
 import { isDark } from "./AppleUI";
 import {
@@ -158,15 +158,42 @@ function targetLonSpan(countryCode: string | undefined, hasCoords: boolean): num
 
 export function OutboundMapCanvas(props: OutboundMapCanvasProps) {
   const baseTick = signal(0);
-  const overlayTick = signal(0);
+  const settled = signal(false);
+  const viewW = signal(0);
+  const viewH = signal(0);
   let camLon = props.longitude ?? 116;
   let camMercY = latToMercY(props.latitude ?? 30);
   let camSpan = targetLonSpan(props.countryCode, props.latitude !== null && props.longitude !== null);
   let camSettled = false;
-  let pulsePhase = 0;
-  let arcPhase = 0.56;
   let lastFrameMs = 0;
   let rafId = 0;
+
+  const ring1Motion = createMotion({ initial: { opacity: 0, scale: 0.22 } });
+  const ring2Motion = createMotion({ initial: { opacity: 0, scale: 0.22 } });
+  const packetMotion = createMotion({ initial: { opacity: 0, translateX: -100, translateY: -100 } });
+
+  const beaconRgb = (): [number, number, number] =>
+    props.active
+      ? isDark()
+        ? [48, 209, 88]
+        : [26, 127, 55]
+      : hexToRgb(props.accentColor);
+
+  const pinPos = () => ({
+    x: viewW() * (props.focusX ?? 0.75),
+    y: viewH() * (props.focusY ?? 0.54),
+  });
+
+  const showLiveOverlay = () =>
+    windowVisible() &&
+    windowFocused() &&
+    activeTab() === "dashboard" &&
+    settled() &&
+    props.latitude !== null &&
+    props.longitude !== null &&
+    !reduceMotion() &&
+    viewW() > 4 &&
+    viewH() > 4;
 
   const computePinAndPill = (
     cx: { font: string; measureText(text: string): { width: number } },
@@ -206,6 +233,7 @@ export function OutboundMapCanvas(props: OutboundMapCanvasProps) {
 
   effect(() => {
     const visible = windowVisible();
+    const focused = windowFocused();
     const onDashboard = activeTab() === "dashboard";
     const still = reduceMotion();
     const lat = props.latitude;
@@ -228,17 +256,10 @@ export function OutboundMapCanvas(props: OutboundMapCanvasProps) {
       rafId = 0;
     }
 
-    if (still) {
-      if (hasCoords) {
-        camLon = lon;
-        camMercY = latToMercY(lat);
-      }
-      camSpan = desiredSpan;
-      camSettled = true;
+    if (!visible || !onDashboard) {
       queueMicrotask(() => {
         if (!disposed) {
-          baseTick.update((n) => n + 1);
-          overlayTick.update((n) => n + 1);
+          settled.set(false);
         }
       });
       cleanup(() => {
@@ -247,27 +268,86 @@ export function OutboundMapCanvas(props: OutboundMapCanvasProps) {
       return;
     }
 
-    if (!visible || !onDashboard) {
+    if (still || !focused) {
+      if (hasCoords) {
+        camLon = lon;
+        camMercY = latToMercY(lat);
+      } else if (!loading) {
+        camLon = 116;
+        camMercY = latToMercY(30);
+      }
+      camSpan = desiredSpan;
+      camSettled = true;
+      queueMicrotask(() => {
+        if (!disposed) {
+          settled.set(hasCoords && !loading);
+          baseTick.update((n) => n + 1);
+        }
+      });
+      cleanup(() => {
+        disposed = true;
+      });
       return;
+    }
+
+    // Stopped / masked / no coords and not loading: static world view, 0 RAF
+    if (!hasCoords && !loading) {
+      camLon = 116;
+      camMercY = latToMercY(30);
+      camSpan = 155;
+      camSettled = true;
+      queueMicrotask(() => {
+        if (!disposed) {
+          settled.set(false);
+          baseTick.update((n) => n + 1);
+        }
+      });
+      cleanup(() => {
+        disposed = true;
+      });
+      return;
+    }
+
+    if (hasCoords && !loading) {
+      const targetMerc = latToMercY(lat);
+      const dLon = wrapDeltaLon(lon - camLon);
+      const dMerc = targetMerc - camMercY;
+      const dSpan = desiredSpan - camSpan;
+      if (Math.abs(dLon) <= 0.002 && Math.abs(dMerc) <= 0.0002 && Math.abs(dSpan) <= 0.02) {
+        camLon = lon;
+        camMercY = targetMerc;
+        camSpan = desiredSpan;
+        camSettled = true;
+        queueMicrotask(() => {
+          if (!disposed) {
+            settled.set(true);
+            baseTick.update((n) => n + 1);
+          }
+        });
+        cleanup(() => {
+          disposed = true;
+        });
+        return;
+      }
     }
 
     camSettled = false;
     queueMicrotask(() => {
       if (!disposed) {
+        settled.set(false);
         baseTick.update((n) => n + 1);
-        overlayTick.update((n) => n + 1);
       }
     });
 
     lastFrameMs = Date.now();
+    const frameIntervalMs = hasCoords && !loading ? 40 : 50;
     const step = () => {
+      if (disposed) return;
       const now = Date.now();
       const elapsed = now - lastFrameMs;
-      if (elapsed >= 40) {
+      if (elapsed >= frameIntervalMs) {
         const dt = Math.min(0.1, elapsed / 1000);
         lastFrameMs = now;
-        pulsePhase = (pulsePhase + dt * 0.56) % 1;
-        arcPhase = (arcPhase + dt * 0.42) % 1;
 
         if (hasCoords && !loading) {
           const targetMerc = latToMercY(lat);
@@ -281,24 +361,24 @@ export function OutboundMapCanvas(props: OutboundMapCanvasProps) {
             camSpan += dSpan * damp;
             camSettled = false;
             baseTick.update((n) => n + 1);
-          } else if (!camSettled) {
+          } else {
             camLon = lon;
             camMercY = targetMerc;
             camSpan = desiredSpan;
             camSettled = true;
+            rafId = 0;
             baseTick.update((n) => n + 1);
+            settled.set(true);
+            return;
           }
         } else {
-          const driftSpeed = loading ? 11 : 4.2;
-          camLon = wrapDeltaLon(camLon + dt * driftSpeed);
+          camLon = wrapDeltaLon(camLon + dt * 11);
           const damp = 1 - Math.exp(-dt * 2.5);
           camMercY += (latToMercY(26) - camMercY) * damp;
           camSpan += (155 - camSpan) * damp;
           camSettled = false;
           baseTick.update((n) => n + 1);
         }
-
-        overlayTick.update((n) => n + 1);
       }
       rafId = requestAnimationFrame(step);
     };
@@ -313,9 +393,90 @@ export function OutboundMapCanvas(props: OutboundMapCanvasProps) {
     });
   });
 
+  // Pure native Core Animation GPU overlay loops (0 QuickJS frames, 0 CABackingStore redraws)
+  effect(() => {
+    const visible = windowVisible();
+    const focused = windowFocused();
+    const onDashboard = activeTab() === "dashboard";
+    const still = reduceMotion();
+    const isSettled = settled();
+    const hasCoords = props.latitude !== null && props.longitude !== null;
+    const w = viewW();
+    const h = viewH();
+    const fx = props.focusX ?? 0.75;
+    const fy = props.focusY ?? 0.54;
+
+    if (!visible || !focused || !onDashboard || still || !isSettled || !hasCoords || w <= 4 || h <= 4) {
+      ring1Motion.reset();
+      ring2Motion.reset();
+      packetMotion.reset();
+      return;
+    }
+
+    const px = w * fx;
+    const py = h * fy;
+    const startX = w * 0.36;
+    const startY = h * 0.92;
+    const ctrlX = (startX + px) * 0.5 - w * 0.03;
+    const ctrlY = Math.min(startY, py) - h * 0.24;
+
+    const steps = 20;
+    const packetFrames: MotionFrame[] = [];
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const [bx, by] = evalQuadBezier(startX, startY, ctrlX, ctrlY, px, py, t);
+      const opacity = i === 0 || i === steps ? 0 : i === 1 ? 0.65 : i === steps - 1 ? 0.8 : 1;
+      packetFrames.push({
+        offset: t,
+        translateX: bx - 8,
+        translateY: by - 8,
+        opacity,
+      });
+    }
+
+    void ring1Motion.play({
+      keyframes: { scale: [0.22, 1.0], opacity: [isDark() ? 0.72 : 0.58, 0] },
+      duration: 2400,
+      easing: Easing.out(Easing.quad),
+      iterations: "infinite",
+      frameRate: 24,
+    });
+    void ring2Motion.play({
+      keyframes: { scale: [0.22, 1.0], opacity: [isDark() ? 0.72 : 0.58, 0] },
+      duration: 2400,
+      delay: 1200,
+      easing: Easing.out(Easing.quad),
+      iterations: "infinite",
+      frameRate: 24,
+    });
+    void packetMotion.play({
+      keyframes: packetFrames,
+      duration: 2800,
+      easing: Easing.linear,
+      iterations: "infinite",
+      frameRate: 24,
+    });
+
+    cleanup(() => {
+      ring1Motion.stop();
+      ring2Motion.stop();
+      packetMotion.stop();
+    });
+  });
+
   return (
-    <View class="relative w-full h-full">
-      {/* Layer 1: Static Natural Earth cartography (0 redraws/sec once camera settles) */}
+    <View
+      class="relative w-full h-full overflow-hidden"
+      onLayout={({ bounds }) => {
+        const w = bounds.size.width;
+        const h = bounds.size.height;
+        if (w > 4 && h > 4 && (Math.abs(w - viewW()) > 0.5 || Math.abs(h - viewH()) > 0.5)) {
+          viewW.set(w);
+          viewH.set(h);
+        }
+      }}
+    >
+      {/* Single static Natural Earth cartography + route + pin canvas (0 redraws/sec once camera settles) */}
       <Canvas
         class="absolute inset-0 w-full h-full"
         draw={(cx, dim) => {
@@ -471,7 +632,7 @@ export function OutboundMapCanvas(props: OutboundMapCanvasProps) {
 
           // Compute active target pin & pill bounds ahead so reference labels cull cleanly
           const cityLabel = props.label?.trim() ?? "";
-          const { tx, ty, pillBox } = computePinAndPill(
+          const { tx, ty, pillBox, pillW, pillH, pillX, pillY } = computePinAndPill(
             cx,
             w,
             h,
@@ -546,143 +707,121 @@ export function OutboundMapCanvas(props: OutboundMapCanvasProps) {
           }
           cx.fillStyle = scrim;
           cx.fillRect(0, 0, w * 0.7, h);
-        }}
-      />
 
-      {/* Layer 2: Lightweight animated beacon & route arc overlay */}
-      <Canvas
-        class="pointer-events-none absolute inset-0 w-full h-full"
-        draw={(cx, dim) => {
-          overlayTick();
-          const w = dim.width;
-          const h = dim.height;
-          if (w <= 4 || h <= 4) return;
-          cx.clearRect(0, 0, w, h);
+          // 9. Static curved route arc, ambient halo, crosshair ticks, pin & city pill
+          if (hasCoords) {
+            const startX = w * 0.36;
+            const startY = h * 0.92;
+            const ctrlX = (startX + tx) * 0.5 - w * 0.03;
+            const ctrlY = Math.min(startY, ty) - h * 0.24;
 
-          const hasCoords = props.latitude !== null && props.longitude !== null;
-          if (!hasCoords) return;
+            const arcGrad = cx.createLinearGradient(startX, startY, tx, ty);
+            arcGrad.addColorStop(0, rgba(beaconRgb, 0.04));
+            arcGrad.addColorStop(0.5, rgba(beaconRgb, dark ? 0.44 : 0.36));
+            arcGrad.addColorStop(1, rgba(beaconRgb, dark ? 0.9 : 0.8));
 
-          const dark = isDark();
-          const accent = hexToRgb(props.accentColor);
-          const focusX = props.focusX ?? 0.75;
-          const pinX = w * focusX;
-          const pxPerDeg = w / camSpan;
-          const pxPerMerc = pxPerDeg * (180 / Math.PI);
-          const cityLabel = props.label?.trim() ?? "";
-          const { tx, ty, pillBox, pillW, pillH, pillX, pillY } = computePinAndPill(
-            cx,
-            w,
-            h,
-            true,
-            props.longitude,
-            props.latitude,
-            cityLabel,
-            pinX,
-            pxPerDeg,
-            pxPerMerc,
-          );
-
-          const beaconRgb: [number, number, number] = props.active
-            ? dark
-              ? [48, 209, 88]
-              : [26, 127, 55]
-            : accent;
-
-          // 9. Curved route arc + traveling glow packet + pulsing beacon pin + city pill
-          const startX = w * 0.36;
-          const startY = h * 0.92;
-          const ctrlX = (startX + tx) * 0.5 - w * 0.03;
-          const ctrlY = Math.min(startY, ty) - h * 0.24;
-
-          const arcGrad = cx.createLinearGradient(startX, startY, tx, ty);
-          arcGrad.addColorStop(0, rgba(beaconRgb, 0.04));
-          arcGrad.addColorStop(0.5, rgba(beaconRgb, dark ? 0.44 : 0.36));
-          arcGrad.addColorStop(1, rgba(beaconRgb, dark ? 0.9 : 0.8));
-
-          cx.beginPath();
-          cx.moveTo(startX, startY);
-          cx.quadraticCurveTo(ctrlX, ctrlY, tx, ty);
-          cx.strokeStyle = arcGrad;
-          cx.lineWidth = 1.8;
-          cx.lineCap = "round";
-          cx.stroke();
-
-          if (!reduceMotion()) {
-            const [px, py] = evalQuadBezier(startX, startY, ctrlX, ctrlY, tx, ty, arcPhase);
-            const packetGlow = cx.createRadialGradient(px, py, 0, px, py, 10);
-            packetGlow.addColorStop(0, rgba(beaconRgb, 0.92));
-            packetGlow.addColorStop(0.5, rgba(beaconRgb, 0.34));
-            packetGlow.addColorStop(1, rgba(beaconRgb, 0));
             cx.beginPath();
-            cx.arc(px, py, 10, 0, Math.PI * 2);
-            cx.fillStyle = packetGlow;
+            cx.moveTo(startX, startY);
+            cx.quadraticCurveTo(ctrlX, ctrlY, tx, ty);
+            cx.strokeStyle = arcGrad;
+            cx.lineWidth = 1.8;
+            cx.lineCap = "round";
+            cx.stroke();
+
+            // Ambient radial beacon halo
+            const halo = cx.createRadialGradient(tx, ty, 2, tx, ty, 32);
+            halo.addColorStop(0, rgba(beaconRgb, dark ? 0.48 : 0.34));
+            halo.addColorStop(0.5, rgba(beaconRgb, dark ? 0.15 : 0.1));
+            halo.addColorStop(1, rgba(beaconRgb, 0));
+            cx.beginPath();
+            cx.arc(tx, ty, 32, 0, Math.PI * 2);
+            cx.fillStyle = halo;
             cx.fill();
+
+            // Subtle precision crosshair ticks
+            cx.strokeStyle = rgba(beaconRgb, dark ? 0.36 : 0.28);
+            cx.lineWidth = 0.9;
+            for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+              cx.beginPath();
+              cx.moveTo(tx + dx * 9.5, ty + dy * 9.5);
+              cx.lineTo(tx + dx * 15, ty + dy * 15);
+              cx.stroke();
+            }
+
+            // Crisp white-ringed Apple Find My style pin
             cx.beginPath();
-            cx.arc(px, py, 2.5, 0, Math.PI * 2);
+            cx.arc(tx, ty, 6.2, 0, Math.PI * 2);
             cx.fillStyle = "#FFFFFF";
             cx.fill();
-          }
 
-          // Ambient radial beacon halo
-          const halo = cx.createRadialGradient(tx, ty, 2, tx, ty, 32);
-          halo.addColorStop(0, rgba(beaconRgb, dark ? 0.48 : 0.34));
-          halo.addColorStop(0.5, rgba(beaconRgb, dark ? 0.15 : 0.1));
-          halo.addColorStop(1, rgba(beaconRgb, 0));
-          cx.beginPath();
-          cx.arc(tx, ty, 32, 0, Math.PI * 2);
-          cx.fillStyle = halo;
-          cx.fill();
-
-          // Staggered radar ripple rings
-          for (const offset of [0, 0.5]) {
-            const p = (pulsePhase + offset) % 1;
-            const ringR = 6 + p * 25;
             cx.beginPath();
-            cx.arc(tx, ty, ringR, 0, Math.PI * 2);
-            cx.strokeStyle = rgba(beaconRgb, (1 - p) * (dark ? 0.65 : 0.52));
-            cx.lineWidth = 1.25;
-            cx.stroke();
-          }
-
-          // Subtle precision crosshair ticks
-          cx.strokeStyle = rgba(beaconRgb, dark ? 0.36 : 0.28);
-          cx.lineWidth = 0.9;
-          for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
-            cx.beginPath();
-            cx.moveTo(tx + dx * 9.5, ty + dy * 9.5);
-            cx.lineTo(tx + dx * 15, ty + dy * 15);
-            cx.stroke();
-          }
-
-          // Crisp white-ringed Apple Find My style pin
-          cx.beginPath();
-          cx.arc(tx, ty, 6.2, 0, Math.PI * 2);
-          cx.fillStyle = "#FFFFFF";
-          cx.fill();
-
-          cx.beginPath();
-          cx.arc(tx, ty, 4.4, 0, Math.PI * 2);
-          cx.fillStyle = rgba(beaconRgb, 1);
-          cx.fill();
-
-          // Floating frosted city pill
-          if (cityLabel && pillBox) {
-            cx.beginPath();
-            cx.roundRect(pillX, pillY, pillW, pillH, pillH * 0.5);
-            cx.fillStyle = dark ? "rgba(22,26,34,0.88)" : "rgba(255,255,255,0.92)";
+            cx.arc(tx, ty, 4.4, 0, Math.PI * 2);
+            cx.fillStyle = rgba(beaconRgb, 1);
             cx.fill();
-            cx.strokeStyle = dark ? "rgba(255,255,255,0.18)" : "rgba(0,0,0,0.10)";
-            cx.lineWidth = 0.9;
-            cx.stroke();
 
-            cx.font = "600 10.5px sans-serif";
-            cx.fillStyle = dark ? "#F5F5F7" : "#1D1D1F";
-            cx.textAlign = "center";
-            cx.textBaseline = "middle";
-            cx.fillText(cityLabel, pillX + pillW * 0.5, pillY + pillH * 0.5 + 0.5);
+            // Floating frosted city pill
+            if (cityLabel && pillBox) {
+              cx.beginPath();
+              cx.roundRect(pillX, pillY, pillW, pillH, pillH * 0.5);
+              cx.fillStyle = dark ? "rgba(22,26,34,0.88)" : "rgba(255,255,255,0.92)";
+              cx.fill();
+              cx.strokeStyle = dark ? "rgba(255,255,255,0.18)" : "rgba(0,0,0,0.10)";
+              cx.lineWidth = 0.9;
+              cx.stroke();
+
+              cx.font = "600 10.5px sans-serif";
+              cx.fillStyle = dark ? "#F5F5F7" : "#1D1D1F";
+              cx.textAlign = "center";
+              cx.textBaseline = "middle";
+              cx.fillText(cityLabel, pillX + pillW * 0.5, pillY + pillH * 0.5 + 0.5);
+            }
           }
         }}
       />
+
+      {/* Native GPU-composited radar ripple rings & traveling glow packet */}
+      <If when={showLiveOverlay()}>
+        <View
+          class="pointer-events-none absolute"
+          style={{
+            ...ring1Motion.style,
+            left: pinPos().x - 32,
+            top: pinPos().y - 32,
+            width: 64,
+            height: 64,
+            borderRadius: 32,
+            borderWidth: 1.5,
+            borderColor: rgba(beaconRgb(), 1),
+          }}
+        />
+        <View
+          class="pointer-events-none absolute"
+          style={{
+            ...ring2Motion.style,
+            left: pinPos().x - 32,
+            top: pinPos().y - 32,
+            width: 64,
+            height: 64,
+            borderRadius: 32,
+            borderWidth: 1.5,
+            borderColor: rgba(beaconRgb(), 1),
+          }}
+        />
+        <View
+          class="pointer-events-none absolute items-center justify-center"
+          style={{
+            ...packetMotion.style,
+            left: 0,
+            top: 0,
+            width: 16,
+            height: 16,
+            borderRadius: 8,
+            backgroundColor: rgba(beaconRgb(), isDark() ? 0.40 : 0.32),
+          }}
+        >
+          <View class="w-[6px] h-[6px] rounded-full bg-white" />
+        </View>
+      </If>
     </View>
   );
 }

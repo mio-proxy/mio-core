@@ -1,4 +1,4 @@
-import { Scroll, Text, View, platform, signal, type ViewStyle } from "nsh";
+import { Scroll, Text, View, computed, platform, signal, type ViewStyle } from "nsh";
 import { Input, Menu, MenuItem, MenuSeparator } from "nsh/base";
 import {
   AppleButton,
@@ -100,6 +100,8 @@ export function DashboardPage() {
 
   const prefs = () => preferences();
   const stats = () => trafficStats();
+  const uploadHistory = computed(() => trafficStats().uploadHistory);
+  const downloadHistory = computed(() => trafficStats().downloadHistory);
   const summary = () => ioSummary();
   const dark = () => isDark();
   const activeConns = () => connections().filter((c) => c.active).length;
@@ -555,7 +557,7 @@ export function DashboardPage() {
           <View class="flex-col gap-1.5">
             <TrafficChart
               height={56}
-              data={stats().uploadHistory}
+              data={uploadHistory()}
               lineColor={dark() ? "#FF9F0A" : "#D97706"}
               fillTopColor={dark() ? "rgba(255,159,10,0.26)" : "rgba(217,119,6,0.22)"}
               fillBottomColor="rgba(217,119,6,0.0)"
@@ -564,7 +566,7 @@ export function DashboardPage() {
               <View class="flex-row items-center gap-1 min-w-0">
                 <Text class="text-[11px] text-[#5C5C62] dark:text-[#98989D] shrink-0">{t("peakRate")}</Text>
                 <Text class="text-[11.5px] font-medium text-[#515156] dark:text-[#AEAEB2] truncate" style={TABULAR_NUMS_STYLE}>
-                  {formatSpeed(Math.max(0, ...stats().uploadHistory))}
+                  {formatSpeed(Math.max(0, ...uploadHistory()))}
                 </Text>
               </View>
               <View class="flex-row items-center gap-1 shrink-0">
@@ -592,7 +594,7 @@ export function DashboardPage() {
           <View class="flex-col gap-1.5">
             <TrafficChart
               height={56}
-              data={stats().downloadHistory}
+              data={downloadHistory()}
               lineColor={dark() ? "#30D158" : "#34C759"}
               fillTopColor={dark() ? "rgba(48,209,88,0.28)" : "rgba(52,199,89,0.22)"}
               fillBottomColor="rgba(52,199,89,0.0)"
@@ -601,7 +603,7 @@ export function DashboardPage() {
               <View class="flex-row items-center gap-1 min-w-0">
                 <Text class="text-[11px] text-[#5C5C62] dark:text-[#98989D] shrink-0">{t("peakRate")}</Text>
                 <Text class="text-[11.5px] font-medium text-[#515156] dark:text-[#AEAEB2] truncate" style={TABULAR_NUMS_STYLE}>
-                  {formatSpeed(Math.max(0, ...stats().downloadHistory))}
+                  {formatSpeed(Math.max(0, ...downloadHistory()))}
                 </Text>
               </View>
               <View class="flex-row items-center gap-1 shrink-0">
@@ -947,11 +949,11 @@ export function DashboardPage() {
 
         <TrafficChart
           height={76}
-          data={stats().downloadHistory}
+          data={downloadHistory()}
           lineColor={dark() ? "#30D158" : "#1A7F37"}
           fillTopColor={dark() ? "rgba(48,209,88,0.22)" : "rgba(26,127,55,0.18)"}
           fillBottomColor="rgba(26,127,55,0.0)"
-          secondaryData={stats().uploadHistory}
+          secondaryData={uploadHistory()}
           secondaryLineColor={dark() ? "#FF9F0A" : "#D97706"}
           secondaryFillTopColor={dark() ? "rgba(255,159,10,0.18)" : "rgba(217,119,6,0.14)"}
           secondaryFillBottomColor="rgba(217,119,6,0.0)"

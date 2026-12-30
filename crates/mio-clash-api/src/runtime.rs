@@ -394,7 +394,7 @@ fn spawn_ws_collector<F>(
             }
             match connect_clash_ws(&ws_url, &secret) {
                 Ok((mut socket, _)) => {
-                    backoff_ms = 120;
+                    let connected_at = Instant::now();
                     if let tungstenite::stream::MaybeTlsStream::Plain(tcp) = socket.get_mut() {
                         let _ = tcp.set_read_timeout(Some(Duration::from_millis(450)));
                     }
@@ -420,6 +420,17 @@ fn spawn_ws_collector<F>(
                         }
                     }
                     let _ = socket.close(None);
+                    if !stop_flag.load(Ordering::Relaxed)
+                        && running_flag.load(Ordering::Relaxed)
+                        && ui_active.load(Ordering::Relaxed)
+                    {
+                        backoff_ms = if connected_at.elapsed() >= Duration::from_secs(2) {
+                            120
+                        } else {
+                            (backoff_ms * 2).min(1500)
+                        };
+                        std::thread::sleep(Duration::from_millis(backoff_ms));
+                    }
                 }
                 Err(_) => {
                     if ui_active.load(Ordering::Relaxed) {
@@ -1358,7 +1369,7 @@ fn spawn_mihomo_collectors(
                 }
                 match connect_clash_ws(&ws_url, &secret) {
                     Ok((mut socket, _)) => {
-                        backoff_ms = 120;
+                        let connected_at = Instant::now();
                         if let tungstenite::stream::MaybeTlsStream::Plain(tcp) = socket.get_mut() {
                             let _ = tcp.set_read_timeout(Some(Duration::from_millis(450)));
                         }
@@ -1401,6 +1412,17 @@ fn spawn_mihomo_collectors(
                             }
                         }
                         let _ = socket.close(None);
+                        if !sf.load(Ordering::Relaxed)
+                            && rf.load(Ordering::Relaxed)
+                            && active_flag.load(Ordering::Relaxed)
+                        {
+                            backoff_ms = if connected_at.elapsed() >= Duration::from_secs(2) {
+                                120
+                            } else {
+                                (backoff_ms * 2).min(1500)
+                            };
+                            std::thread::sleep(Duration::from_millis(backoff_ms));
+                        }
                     }
                     Err(_) => {
                         if active_flag.load(Ordering::Relaxed) {
@@ -1431,8 +1453,8 @@ fn spawn_mihomo_collectors(
                 }
                 match connect_clash_ws(&ws_url, &secret) {
                     Ok((mut socket, _)) => {
+                        let connected_at = Instant::now();
                         ws_conn.store(true, Ordering::SeqCst);
-                        backoff_ms = 120;
                         if let tungstenite::stream::MaybeTlsStream::Plain(tcp) = socket.get_mut() {
                             let _ = tcp.set_read_timeout(Some(Duration::from_millis(450)));
                         }
@@ -1468,6 +1490,17 @@ fn spawn_mihomo_collectors(
                         }
                         ws_conn.store(false, Ordering::SeqCst);
                         let _ = socket.close(None);
+                        if !sf.load(Ordering::Relaxed)
+                            && rf.load(Ordering::Relaxed)
+                            && ui_active.load(Ordering::Relaxed)
+                        {
+                            backoff_ms = if connected_at.elapsed() >= Duration::from_secs(2) {
+                                120
+                            } else {
+                                (backoff_ms * 2).min(1500)
+                            };
+                            std::thread::sleep(Duration::from_millis(backoff_ms));
+                        }
                     }
                     Err(_) => {
                         ws_conn.store(false, Ordering::SeqCst);
