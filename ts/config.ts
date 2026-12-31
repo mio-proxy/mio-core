@@ -280,6 +280,7 @@ export function buildDefaultPreferences(brand: AppBrandConfig): AppPreferences {
     agentApiEnabled: false,
     androidPerAppMode: "off",
     androidPerAppPackages: [],
+    androidNotificationSpeed: true,
     editorFontSize: 13,
     lastApiHost: "",
     lastApiPort: 0,
@@ -303,6 +304,7 @@ export const LOCAL_PREFERENCE_KEYS = [
   "agentApiEnabled",
   "androidPerAppMode",
   "androidPerAppPackages",
+  "androidNotificationSpeed",
   "selectedProfileId",
   "lastInstalledKernelType",
   "lastApiHost",
@@ -481,6 +483,10 @@ export function mergeAppPreferences(
         ),
       )
     : [];
+  const androidNotificationSpeed =
+    typeof merged.androidNotificationSpeed === "boolean"
+      ? merged.androidNotificationSpeed
+      : defaults.androidNotificationSpeed;
   const customRules = sanitizeCustomRules(merged.customRules);
   const dnsOverride = sanitizeDnsOverride(merged.dnsOverride);
   const systemProxyBypass = Array.isArray(merged.systemProxyBypass)
@@ -514,6 +520,7 @@ export function mergeAppPreferences(
     agentApiEnabled,
     androidPerAppMode,
     androidPerAppPackages,
+    androidNotificationSpeed,
   };
 }
 

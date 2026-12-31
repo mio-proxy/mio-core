@@ -17,6 +17,7 @@ import { AgentApiSettingsSection } from "../components/AgentApiSettingsSection";
 import { BackupSyncSection } from "../components/BackupSyncSection";
 import { refreshAgentApiStatus } from "../agentApiBridge";
 import {
+  ActivityIcon,
   CheckIcon,
   ChevronRightIcon,
   CopyIcon,
@@ -92,10 +93,13 @@ import {
   openDataDirectory,
   preferences,
   privacyMode,
+  flushFakeIpCacheAction,
+  openDnsOverridesSettings,
   privilegeStatus,
   relaunchAsAdmin,
   resetAllDataAction,
   serviceStatus,
+  setAndroidNotificationSpeedAction,
   setPortableModeAction,
   settingsActiveTab,
   t,
@@ -853,9 +857,14 @@ export function SettingsPage() {
                   <View class="px-4 py-3.5 min-h-[58px] border-t border-black/[0.06] dark:border-white/[0.07] flex-row items-center justify-between gap-3">
                     <View class="flex-row items-center gap-3 flex-1 min-w-0">
                       <MobileSettingIcon bg="#5856D6" icon={<EyeOffIcon size={17} color="#FFFFFF" />} />
-                      <Text class="text-[16.5px] font-medium text-[#000000] dark:text-[#FFFFFF] truncate">
-                        {t("privacyMode")}
-                      </Text>
+                      <View class="flex-1 min-w-0">
+                        <Text class="text-[16.5px] font-medium text-[#000000] dark:text-[#FFFFFF] truncate">
+                          {t("privacyMode")}
+                        </Text>
+                        <Text class="text-[12px] leading-[16px] text-[#636366] dark:text-[#AEAEB2] mt-0.5">
+                          {t("privacyModeDescMobile")}
+                        </Text>
+                      </View>
                     </View>
                     <AppleSwitch
                       checked={privacyMode()}
@@ -865,11 +874,16 @@ export function SettingsPage() {
                   </View>
 
                   <View class="px-4 py-3 min-h-[58px] border-t border-black/[0.06] dark:border-white/[0.07] flex-row items-center justify-between gap-3">
-                    <View class="flex-row items-center gap-3 shrink-0">
+                    <View class="flex-row items-center gap-3 flex-1 min-w-0">
                       <MobileSettingIcon bg="#FF9500" icon={<DownloadIcon size={17} color="#FFFFFF" />} />
-                      <Text class="text-[16.5px] font-medium text-[#000000] dark:text-[#FFFFFF]">
-                        {t("kernelMirror")}
-                      </Text>
+                      <View class="flex-1 min-w-0">
+                        <Text class="text-[16.5px] font-medium text-[#000000] dark:text-[#FFFFFF]">
+                          {t("kernelMirror")}
+                        </Text>
+                        <Text class="text-[12px] leading-[16px] text-[#636366] dark:text-[#AEAEB2] mt-0.5">
+                          {t("kernelMirrorDescMobile")}
+                        </Text>
+                      </View>
                     </View>
                     <AppleSelect
                       class="w-[164px] shrink-0"
@@ -908,10 +922,6 @@ export function SettingsPage() {
                   </View>
                 </View>
               </AppleCard>
-
-              <Text class="px-3 -mt-2.5 text-[13px] leading-[19px] text-[#636366] dark:text-[#AEAEB2]">
-                {`${t("kernelMirrorDescMobile")} · ${t("privacyModeDescMobile")}`}
-              </Text>
 
               <AppleCard title={t("cardOverride")}>
                 <View class="flex-col -mx-4 -my-4">
@@ -1001,6 +1011,41 @@ export function SettingsPage() {
                       </Text>
                       <ChevronRightIcon size={16} color={dark() ? "#8E8E93" : "#AEAEB2"} />
                     </View>
+                  </View>
+
+                  <View class="px-4 py-3 min-h-[58px] border-t border-black/[0.06] dark:border-white/[0.07] flex-row items-center justify-between gap-3">
+                    <View class="flex-row items-center gap-3 flex-1 min-w-0 pr-2">
+                      <MobileSettingIcon bg="#0A84FF" icon={<ActivityIcon size={17} color="#FFFFFF" />} />
+                      <View class="flex-1 min-w-0">
+                        <Text class="text-[16.5px] font-medium text-[#000000] dark:text-[#FFFFFF]">
+                          {t("androidNotifSpeedTitle")}
+                        </Text>
+                        <Text class="text-[12px] leading-[16px] text-[#636366] dark:text-[#AEAEB2] mt-0.5">
+                          {t("androidNotifSpeedDesc")}
+                        </Text>
+                      </View>
+                    </View>
+                    <AppleSwitch
+                      checked={Boolean(prefs().androidNotificationSpeed)}
+                      accessibilityLabel={t("androidNotifSpeedTitle")}
+                      onChange={(enabled) => void setAndroidNotificationSpeedAction(enabled)}
+                    />
+                  </View>
+
+                  <View
+                    role="button"
+                    accessible
+                    accessibilityLabel={t("dnsFlushFakeIp")}
+                    onPress={() => void flushFakeIpCacheAction()}
+                    class="px-4 py-3.5 min-h-[58px] border-t border-black/[0.06] dark:border-white/[0.07] flex-row items-center justify-between gap-3 active:bg-black/[0.04] dark:active:bg-white/[0.06]"
+                  >
+                    <View class="flex-row items-center gap-3 shrink-0">
+                      <MobileSettingIcon bg="#32ADE6" icon={<RefreshCwIcon size={17} color="#FFFFFF" />} />
+                      <Text class="text-[16px] font-medium text-[#000000] dark:text-[#FFFFFF]">
+                        {t("dnsFlushFakeIp")}
+                      </Text>
+                    </View>
+                    <ChevronRightIcon size={16} color={dark() ? "#8E8E93" : "#AEAEB2"} />
                   </View>
                 </View>
               </AppleCard>
@@ -1240,6 +1285,44 @@ export function SettingsPage() {
               </View>
             </AppleCard>
           )}
+
+          <AppleCard title={t("dnsSettingsRowTitle")}>
+            <View class="flex-row items-center justify-between gap-3 flex-wrap">
+              <View class="flex-1 min-w-[200px]">
+                <View class="flex-row items-center gap-2">
+                  <Text class="text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
+                    {t("dnsFlushFakeIp")}
+                  </Text>
+                  <View class="px-2 py-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.08]">
+                    <Text class="text-[10.5px] font-semibold text-[#515156] dark:text-[#AEAEB2]">
+                      {prefs().dnsOverride.mode === "custom"
+                        ? t("dnsModeCustomShort")
+                        : prefs().dnsOverride.mode === "anti-leak"
+                          ? t("dnsModeAntiLeakShort")
+                          : t("dnsModeFollowShort")}
+                    </Text>
+                  </View>
+                </View>
+                <Text class="text-[11.5px] text-[#5C5C62] dark:text-[#8E8E93] mt-0.5">
+                  {t("dnsFlushFakeIpDesc")}
+                </Text>
+              </View>
+              <View class="flex-row items-center gap-2 shrink-0">
+                <AppleButton
+                  size="sm"
+                  variant="secondary"
+                  label={t("dnsFlushFakeIp")}
+                  onPress={() => void flushFakeIpCacheAction()}
+                />
+                <AppleButton
+                  size="sm"
+                  variant="secondary"
+                  label={t("dnsSettingsOpen")}
+                  onPress={openDnsOverridesSettings}
+                />
+              </View>
+            </View>
+          </AppleCard>
 
           <AppleCard title={t("generalUrlTestTitle")}>
             <View class="flex-col gap-2.5">

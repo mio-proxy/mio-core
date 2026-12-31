@@ -29,7 +29,64 @@ import {
   selectedProfile,
   t,
 } from "../store";
+import { useAccentPalette } from "../theme";
 import type { ConnectionFilter, ConnectionItem, CustomRuleMatchType, CustomRulePosition } from "../types";
+
+export interface ConnectionTrafficRankItem {
+  key: string;
+  label: string;
+  processPath: string;
+  count: number;
+  activeCount: number;
+  upload: number;
+  download: number;
+  total: number;
+  primaryChain: string;
+}
+
+function formatConnType(raw?: string): string {
+  const s = (raw ?? "").trim();
+  return s.toLowerCase() === "tun" ? "TUN" : s;
+}
+
+export function aggregateConnectionTraffic(
+  items: ConnectionItem[],
+  groupBy: "process" | "host",
+): ConnectionTrafficRankItem[] {
+  const buckets = new Map<string, ConnectionTrafficRankItem>();
+  for (const c of items) {
+    const procPath = (c.metadata.processPath || "").trim();
+    const procName = extractProcessName(procPath);
+    const hostName = (c.metadata.host || c.metadata.destinationIP || "").trim();
+    const rawKey = groupBy === "process" ? procName || procPath || "unknown" : hostName || "unknown";
+    const key = rawKey.toLowerCase();
+    const existing = buckets.get(key);
+    const up = Math.max(0, c.upload || 0);
+    const down = Math.max(0, c.download || 0);
+    if (existing) {
+      existing.count += 1;
+      if (c.active) existing.activeCount += 1;
+      existing.upload += up;
+      existing.download += down;
+      existing.total += up + down;
+      if (!existing.processPath && procPath) existing.processPath = procPath;
+      if (!existing.primaryChain && c.chains.length > 0) existing.primaryChain = c.chains[0]!;
+    } else {
+      buckets.set(key, {
+        key: rawKey,
+        label: rawKey,
+        processPath: groupBy === "process" ? procPath : "",
+        count: 1,
+        activeCount: c.active ? 1 : 0,
+        upload: up,
+        download: down,
+        total: up + down,
+        primaryChain: c.chains[0] ?? "",
+      });
+    }
+  }
+  return Array.from(buckets.values()).sort((a, b) => b.total - a.total || b.count - a.count);
+}
 
 function extractSuggestedSuffix(host: string): string {
   const parts = host.trim().toLowerCase().split(".").filter(Boolean);
@@ -45,6 +102,7 @@ export function ConnectionsPage() {
   const isMobile = !platform.desktop;
   const query = signal("");
   const filter = signal<ConnectionFilter>("all");
+  const viewMode = signal<"list" | "byProcess" | "byHost">("list");
   const selectedId = signal<string | null>(null);
   const ruleModalOpen = signal(false);
   const modalScope = signal<"profile" | "global">("profile");
@@ -147,6 +205,13 @@ export function ConnectionsPage() {
     });
   });
 
+  const rankedTraffic = computed<ConnectionTrafficRankItem[]>(() => {
+    const vm = viewMode();
+    if (vm === "list") return [];
+    return aggregateConnectionTraffic(filtered(), vm === "byProcess" ? "process" : "host");
+  });
+  const maxRankTotal = computed(() => Math.max(1, rankedTraffic()[0]?.total ?? 1));
+
   const selectedConn = computed<ConnectionItem | null>(() => {
     const id = selectedId();
     if (!id) return null;
@@ -215,27 +280,149 @@ export function ConnectionsPage() {
           />
         </View>
 
-        <View class={isMobile ? "flex-row items-center gap-2 w-full" : "flex-row items-center gap-2.5 shrink-0"}>
-          <AppleSegmented<ConnectionFilter>
-            size="sm"
-            class={isMobile ? "flex-1 min-w-[180px]" : "w-[216px]"}
-            value={filter()}
-            options={[
-              { value: "all", label: t("connFilterAll") },
-              { value: "active", label: t("connFilterActive") },
-              { value: "closed", label: t("connFilterClosed") },
-            ]}
-            onChange={filter.set}
-          />
-          <View class={`${isMobile ? "px-3 h-[40px]" : "px-2.5 h-[30px]"} rounded-full bg-black/[0.05] dark:bg-white/[0.08] items-center justify-center`}>
-            <Text class={`${isMobile ? "text-[14px]" : "text-[12px]"} font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]`} style={TABULAR_NUMS_STYLE}>
-              {filtered().length}
-            </Text>
+        {isMobile ? (
+          <View class="flex-col gap-2 w-full">
+            <View class="flex-row items-center gap-2 w-full">
+              <AppleSegmented<"list" | "byProcess" | "byHost">
+                size="sm"
+                class="flex-1 min-w-0"
+                value={viewMode()}
+                options={[
+                  { value: "list", label: t("connViewList") },
+                  { value: "byProcess", label: t("connViewByProcess") },
+                  { value: "byHost", label: t("connViewByHost") },
+                ]}
+                onChange={(next) => {
+                  viewMode.set(next);
+                  if (next !== "list") selectedId.set(null);
+                }}
+              />
+              <View class="px-3 h-[34px] rounded-full bg-black/[0.05] dark:bg-white/[0.08] items-center justify-center shrink-0">
+                <Text class="text-[13px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]" style={TABULAR_NUMS_STYLE}>
+                  {viewMode() === "list" ? filtered().length : rankedTraffic().length}
+                </Text>
+              </View>
+            </View>
+            <AppleSegmented<ConnectionFilter>
+              size="sm"
+              class="w-full"
+              value={filter()}
+              options={[
+                { value: "all", label: t("connFilterAll") },
+                { value: "active", label: t("connFilterActive") },
+                { value: "closed", label: t("connFilterClosed") },
+              ]}
+              onChange={filter.set}
+            />
           </View>
-        </View>
+        ) : (
+          <View class="flex-row items-center gap-2 shrink-0">
+            <AppleSegmented<"list" | "byProcess" | "byHost">
+              size="sm"
+              class="w-[210px]"
+              value={viewMode()}
+              options={[
+                { value: "list", label: t("connViewList") },
+                { value: "byProcess", label: t("connViewByProcess") },
+                { value: "byHost", label: t("connViewByHost") },
+              ]}
+              onChange={(next) => {
+                viewMode.set(next);
+                if (next !== "list") selectedId.set(null);
+              }}
+            />
+            <AppleSegmented<ConnectionFilter>
+              size="sm"
+              class="w-[200px]"
+              value={filter()}
+              options={[
+                { value: "all", label: t("connFilterAll") },
+                { value: "active", label: t("connFilterActive") },
+                { value: "closed", label: t("connFilterClosed") },
+              ]}
+              onChange={filter.set}
+            />
+            <View class="px-2.5 h-[30px] rounded-full bg-black/[0.05] dark:bg-white/[0.08] items-center justify-center">
+              <Text class="text-[12px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]" style={TABULAR_NUMS_STYLE}>
+                {viewMode() === "list" ? filtered().length : rankedTraffic().length}
+              </Text>
+            </View>
+          </View>
+        )}
       </View>
 
       <View class="relative flex-1 min-h-0 min-w-0">
+        {viewMode() !== "list" ? (
+          <List
+            class="flex-1 min-h-0"
+            contentClass="gap-2 pb-2"
+            style={isMobile ? { paddingBottom: Math.max(safeArea().bottom, 22) } : undefined}
+            estimatedItemSize={64}
+            each={rankedTraffic()}
+            keyExtractor={(item) => `${viewMode()}:${item.key}`}
+            empty={
+              <AppleCard class="mt-4">
+                <View class="py-12 items-center justify-center gap-2">
+                  <Text class="text-[13px] text-[#5C5C62] dark:text-[#98989D]">
+                    {t("connRankEmpty")}
+                  </Text>
+                </View>
+              </AppleCard>
+            }
+          >
+            {(getRank) => {
+              const r = () => getRank();
+              const ratio = () => Math.max(0.03, Math.min(1, r().total / maxRankTotal()));
+              const displayLabel = () =>
+                viewMode() === "byHost"
+                  ? maskDomainOrIp(r().label, privacyMode())
+                  : maskProcessPath(r().label, privacyMode());
+              return (
+                <View
+                  role="button"
+                  onPress={() => {
+                    query.set(r().label === "unknown" ? "" : r().label);
+                    viewMode.set("list");
+                  }}
+                  class={`rounded-[12px] px-3.5 py-2.5 ${cardSurfaceClass()} flex-row items-center gap-3 hover:bg-white/92 dark:hover:bg-[#323236]/84`}
+                >
+                  {viewMode() === "byProcess" && renderProcessIcon(r().processPath, "w-8 h-8", "w-5 h-5", 16)}
+                  <View class="flex-1 min-w-0 gap-1.5">
+                    <View class="flex-row items-center justify-between gap-2">
+                      <Text class={`${isMobile ? "text-[15.5px]" : "text-[13px]"} font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] flex-1 truncate`}>
+                        {displayLabel()}
+                      </Text>
+                      <Text
+                        class={`${isMobile ? "text-[14px]" : "text-[12.5px]"} font-semibold shrink-0`}
+                        style={{ ...TABULAR_NUMS_STYLE, color: useAccentPalette().icon }}
+                      >
+                        {formatBytes(r().total)}
+                      </Text>
+                    </View>
+                    <View class="h-[4px] w-full rounded-full bg-black/[0.06] dark:bg-white/[0.09] overflow-hidden">
+                      <View
+                        class="h-full rounded-full"
+                        style={{
+                          width: `${Math.round(ratio() * 100)}%`,
+                          backgroundColor: useAccentPalette().solid,
+                        }}
+                      />
+                    </View>
+                    <View class="flex-row items-center justify-between gap-2">
+                      <Text class={`${isMobile ? "text-[12.5px]" : "text-[11px]"} text-[#636366] dark:text-[#AEAEB2] truncate`}>
+                        {t("connRankConns", { count: String(r().count) })}
+                        {r().primaryChain ? ` · ${maskChain([r().primaryChain], privacyMode(), groupNameSet()).join(" / ")}` : ""}
+                      </Text>
+                      <Text class={`${isMobile ? "text-[12.5px]" : "text-[11px]"} text-[#515156] dark:text-[#AEAEB2] shrink-0`} style={TABULAR_NUMS_STYLE}>
+                        ↑ {formatBytes(r().upload)} · ↓ {formatBytes(r().download)}
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+              );
+            }}
+          </List>
+        ) : (
         <List
           testID="connections-list"
           class="flex-1 min-h-0"
@@ -321,7 +508,7 @@ export function ConnectionsPage() {
                   <View class="flex-row items-center justify-between gap-2 mt-1.5">
                     <Text class={`${isMobile ? "text-[13.5px]" : "text-[11.5px]"} text-[#636366] dark:text-[#AEAEB2] flex-1 truncate`}>
                       {procName() ? `${procName()} · ` : ""}
-                      {item().metadata.type} · {item().rule || "final"} →{" "}
+                      {formatConnType(item().metadata.type)} · {item().rule || "final"} →{" "}
                       {maskChain(item().chains, privacyMode(), groupNameSet()).join(" / ") || "direct"}
                     </Text>
                     <Text class={`${isMobile ? "text-[13.5px]" : "text-[11.5px]"} font-medium text-[#515156] dark:text-[#AEAEB2] shrink-0`} style={TABULAR_NUMS_STYLE}>
@@ -333,6 +520,7 @@ export function ConnectionsPage() {
             );
           }}
         </List>
+        )}
 
         {drawerOpen() && (
           <View class="absolute inset-0 flex-row justify-end">
@@ -380,7 +568,7 @@ export function ConnectionsPage() {
                 })}
                 {detailRowReactive(t("connDetailInbound"), () => {
                   const c = selectedConn();
-                  return c ? `${c.metadata.type} (${c.metadata.network})` : "";
+                  return c ? `${formatConnType(c.metadata.type)} (${c.metadata.network})` : "";
                 })}
                 {detailRowReactive(t("connDetailProtocol"), () => {
                   const c = selectedConn();

@@ -99,7 +99,10 @@ import type {
   ProfileRuntimeOverrides,
   ProfileType,
   ProxyCoreAdapter,
+  ProxyProviderItem,
+  RuleProviderItem,
   RuleTemplateItem,
+  RuntimeRuleItem,
   SaveCloudSyncInput,
   ServiceStatus,
   SettingsCategory,
@@ -519,6 +522,13 @@ export const privilegeStatus = signal<PrivilegeStatus>({
 });
 export const lastStartError = signal<string>("");
 export const availableModes = signal<string[]>(["rule", "global", "direct"]);
+export const runtimeRules = signal<RuntimeRuleItem[]>([]);
+export const proxyProviders = signal<ProxyProviderItem[]>([]);
+export const ruleProviders = signal<RuleProviderItem[]>([]);
+export const rulesProvidersLoading = signal<boolean>(false);
+export const updatingProviderName = signal<string | null>(null);
+export const pendingProfilesSegment = signal<"profiles" | "templates" | "overrides" | "liveRules" | null>(null);
+export const pendingOpenDns = signal<boolean>(false);
 
 export const selectedProfile = computed<ProfileItem | null>(() => {
   const list = profiles();
@@ -2119,6 +2129,7 @@ export async function startService(): Promise<boolean> {
     activeRuntimeEndpoint = prepared;
 
     await syncAndroidPerAppConfig(preferences());
+    await syncAndroidNotificationSpeed(preferences());
     await adapter.startCore({
       binPath: kernel.path,
       dataDir: paths.root,
@@ -2364,6 +2375,7 @@ export async function fastRestartCore(options?: {
     activeRuntimeEndpoint = prepared;
 
     await syncAndroidPerAppConfig(preferences());
+    await syncAndroidNotificationSpeed(preferences());
     await adapter.startCore({
       binPath: kernel.path,
       dataDir: paths.root,
@@ -2585,6 +2597,125 @@ export async function syncAndroidPerAppConfig(target?: AppPreferences): Promise<
   } catch {
     // Non-fatal: VPN service will fall back safely if file write fails.
   }
+}
+
+export async function syncAndroidNotificationSpeed(target?: AppPreferences): Promise<void> {
+  if (platform.os !== "android") return;
+  const adapter = activeAdapter;
+  if (!adapter?.setAndroidNotificationSpeed) return;
+  const p = target ?? preferences();
+  try {
+    await adapter.setAndroidNotificationSpeed(p.androidNotificationSpeed);
+  } catch {
+    // Non-fatal on older Android builds
+  }
+}
+
+export async function setAndroidNotificationSpeedAction(enabled: boolean): Promise<void> {
+  await updatePreferences({ androidNotificationSpeed: enabled });
+  await syncAndroidNotificationSpeed();
+}
+
+export async function scanAndroidQrAndImport(): Promise<void> {
+  const adapter = requireAdapter();
+  if (!adapter.scanAndroidQrCode) {
+    addToast("warning", t("quickImportScanQr"), t("qrScanUnsupported"));
+    return;
+  }
+  try {
+    const raw = await adapter.scanAndroidQrCode();
+    if (!raw || !raw.trim()) {
+      return;
+    }
+    await importProfileFromRawInput(raw.trim(), { switchTab: true });
+  } catch (err) {
+    addToast("error", t("qrScanFailed"), err instanceof Error ? err.message : String(err));
+  }
+}
+
+export async function refreshRulesAndProviders(): Promise<void> {
+  const adapter = activeAdapter;
+  if (!adapter) return;
+  const activeProf = selectedProfile();
+  let profileContent = "";
+  if (activeProf) {
+    try {
+      profileContent = await readProfileContent(activeProf);
+    } catch {
+      profileContent = "";
+    }
+  }
+  rulesProvidersLoading.set(true);
+  try {
+    const [rulesRes, proxyProvRes, ruleProvRes] = await Promise.allSettled([
+      adapter.fetchRules ? adapter.fetchRules(profileContent) : Promise.resolve([]),
+      adapter.fetchProxyProviders ? adapter.fetchProxyProviders() : Promise.resolve([]),
+      adapter.fetchRuleProviders ? adapter.fetchRuleProviders(profileContent) : Promise.resolve([]),
+    ]);
+    if (rulesRes.status === "fulfilled") runtimeRules.set(rulesRes.value);
+    if (proxyProvRes.status === "fulfilled") proxyProviders.set(proxyProvRes.value);
+    if (ruleProvRes.status === "fulfilled") ruleProviders.set(ruleProvRes.value);
+  } finally {
+    rulesProvidersLoading.set(false);
+  }
+}
+
+export async function updateProxyProviderAction(name: string): Promise<void> {
+  const adapter = activeAdapter;
+  if (!adapter?.updateProxyProvider || !name) return;
+  updatingProviderName.set(name);
+  try {
+    await adapter.updateProxyProvider(name);
+    addToast("success", t("providerUpdated"), name);
+    await Promise.all([refreshRulesAndProviders(), refreshGroups()]);
+  } catch (err) {
+    addToast("error", t("providerUpdateFailed"), err instanceof Error ? err.message : String(err));
+  } finally {
+    updatingProviderName.set(null);
+  }
+}
+
+export async function updateRuleProviderAction(name: string): Promise<void> {
+  const adapter = activeAdapter;
+  if (!adapter?.updateRuleProvider || !name) return;
+  updatingProviderName.set(name);
+  try {
+    await adapter.updateRuleProvider(name);
+    addToast("success", t("providerUpdated"), name);
+    await refreshRulesAndProviders();
+  } catch (err) {
+    addToast("error", t("providerUpdateFailed"), err instanceof Error ? err.message : String(err));
+  } finally {
+    updatingProviderName.set(null);
+  }
+}
+
+export async function flushFakeIpCacheAction(): Promise<void> {
+  const adapter = activeAdapter;
+  if (!adapter?.flushFakeIpCache) {
+    addToast("warning", t("dnsFlushFakeIp"), t("dnsFakeIpFlushFailed"));
+    return;
+  }
+  try {
+    await adapter.flushFakeIpCache(getAppPaths().root);
+    addToast("success", t("dnsFakeIpFlushed"));
+  } catch (err) {
+    addToast("error", t("dnsFakeIpFlushFailed"), err instanceof Error ? err.message : String(err));
+  }
+}
+
+export function openDnsOverridesSettings(): void {
+  pendingProfilesSegment.set("overrides");
+  pendingOpenDns.set(true);
+  activeTab.set("profiles");
+}
+
+export function supportsProxyProviderUpdate(): boolean {
+  return Boolean(activeAdapter?.updateProxyProvider);
+}
+
+export function supportsRuleProviderUpdate(): boolean {
+  return Boolean(activeAdapter?.updateRuleProvider);
 }
 
 export async function updatePreferences(
@@ -3386,8 +3517,43 @@ export async function importProfileFromRawInput(
       return created;
     }
 
-    const content = parsed.content;
-    const inspected = await adapter.inspectProfile(content);
+    let content = parsed.content;
+    let inspected = await adapter.inspectProfile(content);
+    let convertedSummary: string | undefined;
+    let uriSuggestedName: string | undefined;
+    if (!inspected.valid && adapter.convertSubscriptionConfig) {
+      const trimmedInline = content.trim();
+      if (!/\r?\n/.test(trimmedInline) && /^[a-z0-9+.-]+:\/\//i.test(trimmedInline)) {
+        const hashIdx = trimmedInline.indexOf("#");
+        if (hashIdx >= 0 && hashIdx < trimmedInline.length - 1) {
+          try {
+            uriSuggestedName = decodeURIComponent(trimmedInline.slice(hashIdx + 1)).trim() || undefined;
+          } catch {
+            uriSuggestedName = trimmedInline.slice(hashIdx + 1).trim() || undefined;
+          }
+        }
+      }
+      try {
+        const converted = await adapter.convertSubscriptionConfig({
+          rawContent: content,
+          targetFormat: activeBrand.configFormat,
+          ruleMode: "preserve",
+          autoRegionGroups: false,
+          filterInfoNodes: false,
+          downloadMirror: preferences().downloadMirror,
+        });
+        if (converted.content && converted.nodeCount > 0) {
+          const recheck = await adapter.inspectProfile(converted.content);
+          if (recheck.valid) {
+            content = converted.content;
+            inspected = recheck;
+            convertedSummary = t("convertSummaryOk", { nodes: String(converted.nodeCount) });
+          }
+        }
+      } catch {
+        // Fall through to format mismatch toast below.
+      }
+    }
     if (!inspected.valid) {
       addToast(
         "error",
@@ -3399,6 +3565,7 @@ export async function importProfileFromRawInput(
     const name =
       opts?.preferredName?.trim() ||
       parsed.suggestedName ||
+      uriSuggestedName ||
       `Imported ${new Date().toLocaleTimeString()}`;
     const created = await saveProfile({
       name,
@@ -3406,7 +3573,7 @@ export async function importProfileFromRawInput(
       content: adapter.formatProfileContent(content),
     });
     if (opts?.switchTab !== false) activeTab.set("profiles");
-    addToast("success", created.name, t("profilesSavedOk"));
+    addToast("success", created.name, convertedSummary || t("profilesSavedOk"));
     return created;
   } catch (err) {
     addToast("error", t("quickImportTitle"), err instanceof Error ? err.message : String(err));

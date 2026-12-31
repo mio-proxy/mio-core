@@ -15,6 +15,7 @@ import {
   ChevronRightIcon,
   ChevronsDownUpIcon,
   ChevronsUpDownIcon,
+  EyeOffIcon,
   LayersIcon,
   MoreHorizontalIcon,
   SearchIcon,
@@ -94,6 +95,10 @@ export function resolveDelayDisplay(delay: number, testing: boolean, mobile = fa
   };
 }
 
+export function filterAvailableNodes(nodes: OutboundNode[], currentNow: string): OutboundNode[] {
+  return nodes.filter((n) => n.delay !== 0 || n.name === currentNow);
+}
+
 export function sortGroupNodesByDelay(nodes: OutboundNode[]): OutboundNode[] {
   const rank = (delay: number): number => (delay > 0 ? 0 : delay < 0 ? 1 : 2);
   return [...nodes].sort((a, b) => {
@@ -125,12 +130,14 @@ export function GroupsPage() {
   const colCount = isMobile ? 2 : 3;
   const query = signal("");
   const sortByDelay = signal(false);
+  const hideUnavailable = signal(false);
   const dark = () => isDark();
   let prevGroupRows = new Map<
     string,
     {
       group: OutboundGroup;
       shouldSort: boolean;
+      shouldHideUnavailable: boolean;
       isFirst: boolean;
       rows: GroupVirtualRow[];
     }
@@ -139,6 +146,7 @@ export function GroupsPage() {
   const virtualRows = computed<GroupVirtualRow[]>(() => {
     const q = query().trim().toLowerCase();
     const shouldSort = sortByDelay();
+    const shouldHideUnavailable = hideUnavailable();
     const currentMode = preferences().outboundMode;
     const modeList = availableModes();
     const list = groups().filter((g) => shouldDisplayGroup(g.name, currentMode, modeList));
@@ -159,6 +167,7 @@ export function GroupsPage() {
       {
         group: OutboundGroup;
         shouldSort: boolean;
+        shouldHideUnavailable: boolean;
         isFirst: boolean;
         rows: GroupVirtualRow[];
       }
@@ -172,6 +181,7 @@ export function GroupsPage() {
         prevEntry &&
         prevEntry.group === baseGroup &&
         prevEntry.shouldSort === shouldSort &&
+        prevEntry.shouldHideUnavailable === shouldHideUnavailable &&
         prevEntry.isFirst === isFirst
       ) {
         nextCache.set(baseGroup.name, prevEntry);
@@ -179,7 +189,10 @@ export function GroupsPage() {
         continue;
       }
 
-      const orderedNodes = shouldSort ? sortGroupNodesByDelay(baseGroup.nodes) : baseGroup.nodes;
+      const visibleNodes = shouldHideUnavailable
+        ? filterAvailableNodes(baseGroup.nodes, baseGroup.now)
+        : baseGroup.nodes;
+      const orderedNodes = shouldSort ? sortGroupNodesByDelay(visibleNodes) : visibleNodes;
       const g = orderedNodes === baseGroup.nodes ? baseGroup : { ...baseGroup, nodes: orderedNodes };
       const groupRows: GroupVirtualRow[] = [];
       groupRows.push({ kind: "header", key: `h:${g.name}`, group: g, isFirst });
@@ -189,7 +202,11 @@ export function GroupsPage() {
         }
       } else {
         let prevRowsByKey: Map<string, Extract<GroupVirtualRow, { kind: "nodeRow" }>> | null = null;
-        if (prevEntry && prevEntry.shouldSort === shouldSort) {
+        if (
+          prevEntry &&
+          prevEntry.shouldSort === shouldSort &&
+          prevEntry.shouldHideUnavailable === shouldHideUnavailable
+        ) {
           prevRowsByKey = new Map();
           for (const pr of prevEntry.rows) {
             if (pr.kind === "nodeRow") prevRowsByKey.set(pr.key, pr);
@@ -234,6 +251,7 @@ export function GroupsPage() {
         nextCache.set(baseGroup.name, {
           group: baseGroup,
           shouldSort,
+          shouldHideUnavailable,
           isFirst,
           rows: groupRows,
         });
@@ -328,6 +346,15 @@ export function GroupsPage() {
               </MenuItem>
               <MenuItem
                 class="px-3.5 py-3 rounded-[9px]"
+                onSelect={() => hideUnavailable.update((v) => !v)}
+              >
+                <View class="flex-row items-center justify-between gap-3 w-full">
+                  <Text class="text-[16px] text-[#1D1D1F] dark:text-[#F5F5F7]">{t("groupsHideUnavailable")}</Text>
+                  {hideUnavailable() && <CheckIcon size={16} color={useAccentPalette().icon} />}
+                </View>
+              </MenuItem>
+              <MenuItem
+                class="px-3.5 py-3 rounded-[9px]"
                 onSelect={() =>
                   void updatePreferences({ autoDisconnectOnSwitch: !preferences().autoDisconnectOnSwitch })
                 }
@@ -359,6 +386,18 @@ export function GroupsPage() {
                 />
               }
               onPress={() => sortByDelay.update((v) => !v)}
+            />
+            <AppleIconButton
+              size="md"
+              active={hideUnavailable()}
+              accessibilityLabel={t("groupsHideUnavailable")}
+              icon={
+                <EyeOffIcon
+                  size={15}
+                  color={hideUnavailable() ? "#FFFFFF" : dark() ? "#E5E5EA" : "#1D1D1F"}
+                />
+              }
+              onPress={() => hideUnavailable.update((v) => !v)}
             />
             <AppleIconButton
               size="md"

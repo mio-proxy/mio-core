@@ -32,10 +32,12 @@ import {
   deleteOverrideItem,
   extractProfileGroupNames,
   fetchRemoteSubscription,
+  flushFakeIpCacheAction,
   getAppBrand,
   getDefaultOverrideTemplate,
   moveOverrideItem,
   overrides,
+  pendingOpenDns,
   preferences,
   privacyMode,
   profiles,
@@ -173,9 +175,20 @@ export function OverridesPanel(props?: {
   effect(() => {
     const incoming = props?.initialRuleProfileId;
     if (incoming) {
-      scopeTab.set("profile");
-      ruleProfileId.set(incoming);
-      props?.onConsumeInitialRuleProfile?.();
+      queueMicrotask(() => {
+        scopeTab.set("profile");
+        ruleProfileId.set(incoming);
+        props?.onConsumeInitialRuleProfile?.();
+      });
+    }
+  });
+
+  effect(() => {
+    if (pendingOpenDns()) {
+      queueMicrotask(() => {
+        scopeTab.set("global");
+        pendingOpenDns.set(false);
+      });
     }
   });
 
@@ -783,7 +796,17 @@ export function OverridesPanel(props?: {
           title={t("dnsOverrideTitle")}
           subtitle={t("dnsOverrideDesc")}
           icon={<ShieldIcon size={15} color={dark() ? "#F5F5F7" : "#1D1D1F"} />}
-          right={<ScopeBadge kind="global" />}
+          right={
+            <View class="flex-row items-center gap-2">
+              <AppleButton
+                size="sm"
+                variant="secondary"
+                label={t("dnsFlushFakeIp")}
+                onPress={() => void flushFakeIpCacheAction()}
+              />
+              <ScopeBadge kind="global" />
+            </View>
+          }
         >
           <View class="flex-col gap-3">
             <AppleSegmented<DnsOverrideMode>

@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -36,6 +37,9 @@ public final class MioVpnBridge {
     private static volatile String localState = "stopped";
     private static volatile long lastStartSeq = 0L;
     private static volatile long pendingStartSeq = 0L;
+    private static final Object QR_LOCK = new Object();
+    private static volatile CountDownLatch qrLatch = null;
+    private static final AtomicReference<String> qrResult = new AtomicReference<>("");
 
     static {
         try {
@@ -48,6 +52,8 @@ public final class MioVpnBridge {
     private MioVpnBridge() {}
 
     private static native void nativeInit(Context context);
+
+    public static native String nativeDecodeQr(byte[] luma, int width, int height);
 
     private static Uri ipcUri(Context context) {
         return Uri.parse("content://" + context.getPackageName() + ".vpn-ipc");
@@ -156,6 +162,88 @@ public final class MioVpnBridge {
             return "";
         } catch (Throwable t) {
             return t.getMessage() != null ? t.getMessage() : "failed writing per-app config";
+        }
+    }
+
+    public static String setNotificationSpeed(Context context, boolean enabled) {
+        if (context == null) {
+            return "missing Android context";
+        }
+        Context app = context.getApplicationContext();
+        try {
+            File file = new File(app.getFilesDir(), MioVpnService.NOTIFICATION_SPEED_FILE_NAME);
+            MioVpnService.writeFileAtomic(file, enabled ? "1" : "0");
+            if (isVpnProcessAlive(app)) {
+                Bundle extras = new Bundle();
+                extras.putBoolean(MioVpnProvider.KEY_ENABLED, enabled);
+                try {
+                    app.getContentResolver().call(
+                        ipcUri(app),
+                        MioVpnProvider.METHOD_SET_NOTIFICATION_SPEED,
+                        null,
+                        extras
+                    );
+                } catch (Throwable ignored) {
+                }
+            }
+            return "";
+        } catch (Throwable t) {
+            return t.getMessage() != null ? t.getMessage() : "failed updating notification speed";
+        }
+    }
+
+    static void deliverQrResult(String value) {
+        synchronized (QR_LOCK) {
+            qrResult.set(value != null ? value : "");
+            CountDownLatch latch = qrLatch;
+            if (latch != null) {
+                latch.countDown();
+            }
+        }
+    }
+
+    public static String scanQrCode(Context context) {
+        if (context == null) {
+            return "error: missing Android context";
+        }
+        Context app = context.getApplicationContext();
+        final CountDownLatch latch = new CountDownLatch(1);
+        synchronized (QR_LOCK) {
+            CountDownLatch prev = qrLatch;
+            if (prev != null) {
+                prev.countDown();
+            }
+            qrResult.set("");
+            qrLatch = latch;
+        }
+        try {
+            Intent intent = new Intent(app, MioQrScannerActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            app.startActivity(intent);
+        } catch (Throwable t) {
+            synchronized (QR_LOCK) {
+                if (qrLatch == latch) {
+                    qrLatch = null;
+                }
+            }
+            return "error: " + (t.getMessage() != null ? t.getMessage() : "failed to launch QR scanner");
+        }
+        try {
+            boolean done = latch.await(180, TimeUnit.SECONDS);
+            synchronized (QR_LOCK) {
+                if (qrLatch == latch) {
+                    qrLatch = null;
+                }
+                return done ? qrResult.get() : "";
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            synchronized (QR_LOCK) {
+                if (qrLatch == latch) {
+                    qrLatch = null;
+                }
+            }
+            return "";
         }
     }
 

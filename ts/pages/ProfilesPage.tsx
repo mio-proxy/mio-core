@@ -1,4 +1,4 @@
-import { Clipboard, Picker, Scroll, Text, View, createMotion, openUrl, platform, signal } from "nsh";
+import { Clipboard, Picker, Scroll, Text, View, createMotion, effect, openUrl, platform, signal } from "nsh";
 import { AlertDialog, Editor, Input, Menu, MenuItem, MenuSeparator, type EditorRef, type EditorSearchResult } from "nsh/base";
 import { BackHandler } from "nsh/mobile";
 import {
@@ -27,6 +27,7 @@ import {
   FolderIcon,
   MoreHorizontalIcon,
   PlusIcon,
+  QrCodeIcon,
   RefreshCwIcon,
   SearchIcon,
   TrashIcon,
@@ -34,6 +35,7 @@ import {
 } from "../components/Icons";
 import { OverridesPanel } from "../components/OverridesPanel";
 import { RuleTemplatesPanel } from "../components/RuleTemplatesPanel";
+import { RulesProvidersPanel } from "../components/RulesProvidersPanel";
 import { DEFAULT_PROFILE_UPDATE_INTERVAL_MINUTES } from "../config";
 import { formatBytes, formatDateTime } from "../format";
 import { DEFAULT_RULE_TEMPLATE_ID } from "../ruleTemplates";
@@ -49,6 +51,7 @@ import {
   inspectAndFormatDraft,
   openProfileInExternalEditor,
   overrides,
+  pendingProfilesSegment,
   preferences,
   prepareLocalProfileContent,
   previewRuntimeConfig,
@@ -57,6 +60,7 @@ import {
   readProfileContent,
   recordProfileSubscriptionMeta,
   saveProfile,
+  scanAndroidQrAndImport,
   selectedProfile,
   serviceStatus,
   setProfileOverrides,
@@ -352,7 +356,15 @@ export function ProfilesPage() {
   const isYaml = brand.configFormat === "yaml";
   const defaultPlaceholderName = isYaml ? "config.yaml" : "config.json";
 
-  const subTab = signal<"profiles" | "templates" | "overrides">("profiles");
+  const subTab = signal<"profiles" | "templates" | "overrides" | "liveRules">("profiles");
+  effect(() => {
+    const req = pendingProfilesSegment();
+    if (!req) return;
+    queueMicrotask(() => {
+      subTab.set(req);
+      pendingProfilesSegment.set(null);
+    });
+  });
   const previewOpen = signal(false);
   const previewError = signal("");
   const previewMeta = signal<{ overrides: number; rules: number }>({ overrides: 0, rules: 0 });
@@ -1429,18 +1441,29 @@ export function ProfilesPage() {
                 : "px-3.5 pt-2.5 pb-2 border-b border-black/[0.06] dark:border-white/[0.08] flex-row items-center justify-between gap-3 shrink-0 flex-wrap"
             }
           >
-            <AppleSegmented<"profiles" | "templates" | "overrides">
+            <AppleSegmented<"profiles" | "templates" | "overrides" | "liveRules">
               size="sm"
-              class={isMobile ? "w-full" : "w-[340px]"}
+              class={isMobile ? "w-full" : "w-[410px]"}
               value={subTab()}
               options={[
                 { value: "profiles", label: t("profilesSubTabList") },
                 { value: "templates", label: t("profilesSubTabTemplates") },
                 { value: "overrides", label: t("profilesSubTabOverrides") },
+                { value: "liveRules", label: t("profilesTabLiveRules") },
               ]}
               onChange={subTab.set}
             />
             <View class={isMobile ? "flex-row items-center gap-2" : "flex-row items-center gap-2 shrink-0 flex-wrap"}>
+              {platform.os === "android" && (
+                <AppleButton
+                  size="sm"
+                  variant="secondary"
+                  class={isMobile ? "flex-1" : undefined}
+                  label={t("quickImportScanQr")}
+                  icon={<QrCodeIcon size={13} color={dark() ? "#E5E5EA" : "#1D1D1F"} />}
+                  onPress={() => void scanAndroidQrAndImport()}
+                />
+              )}
               <AppleButton
                 size="sm"
                 variant="secondary"
@@ -1473,6 +1496,10 @@ export function ProfilesPage() {
               initialRuleProfileId={pendingRuleProfileId()}
               onConsumeInitialRuleProfile={() => pendingRuleProfileId.set(undefined)}
             />
+          ) : subTab() === "liveRules" ? (
+            <View class={isMobile ? "flex-1 min-h-0 px-3 pt-2 pb-3 flex-col" : "flex-1 min-h-0 p-3.5 flex-col"}>
+              <RulesProvidersPanel />
+            </View>
           ) : (
             renderMasterDetail()
           )}

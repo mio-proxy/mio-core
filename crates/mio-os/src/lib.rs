@@ -14,6 +14,7 @@ pub mod overrides;
 pub mod privilege;
 pub mod process;
 pub mod process_icon;
+pub mod qr;
 pub mod secret;
 pub mod startup;
 pub mod storage;

@@ -855,6 +855,17 @@ function ToastItemCard(props: { item: ToastItem }) {
 }
 
 export function ToastStack() {
+  if (!platform.desktop) {
+    return (
+      <View class="absolute inset-x-4 bottom-[86px] flex-col items-center gap-2 pointer-events-none">
+        {toasts().map((item) => (
+          <View class="w-full max-w-[360px]">
+            <ToastItemCard item={item} />
+          </View>
+        ))}
+      </View>
+    );
+  }
   return (
     <View class="absolute left-4 bottom-4 flex-col gap-2 max-w-[320px] pointer-events-none">
       {toasts().map((item) => (

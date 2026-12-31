@@ -8,7 +8,8 @@
 mod imp {
     use jni::{
         JNIEnv, JavaVM,
-        objects::{JClass, JObject, JString, JValue},
+        objects::{JByteArray, JClass, JObject, JString, JValue},
+        sys::{jint, jstring},
     };
     use std::ffi::{CString, c_char};
 
@@ -230,6 +231,84 @@ mod imp {
         })
     }
 
+    pub fn set_notification_speed(enabled: bool) -> Result<(), String> {
+        with_env(|env, context| {
+            let bridge = load_bridge_class(env, context)?;
+            let obj = env
+                .call_static_method(
+                    &bridge,
+                    "setNotificationSpeed",
+                    "(Landroid/content/Context;Z)Ljava/lang/String;",
+                    &[JValue::Object(context), JValue::Bool(enabled.into())],
+                )
+                .and_then(|v| v.l())
+                .map_err(jni_err)?;
+            if obj.is_null() {
+                return Ok(());
+            }
+            let jstr = JString::from(obj);
+            let err: String = env.get_string(&jstr).map_err(jni_err)?.into();
+            if err.trim().is_empty() {
+                Ok(())
+            } else {
+                Err(err)
+            }
+        })
+    }
+
+    pub fn scan_qr_code() -> Result<Option<String>, String> {
+        ensure_jni_linked();
+        with_env(|env, context| {
+            let bridge = load_bridge_class(env, context)?;
+            let obj = env
+                .call_static_method(
+                    &bridge,
+                    "scanQrCode",
+                    "(Landroid/content/Context;)Ljava/lang/String;",
+                    &[JValue::Object(context)],
+                )
+                .and_then(|v| v.l())
+                .map_err(jni_err)?;
+            if obj.is_null() {
+                return Ok(None);
+            }
+            let jstr = JString::from(obj);
+            let s: String = env.get_string(&jstr).map_err(jni_err)?.into();
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else if let Some(msg) = trimmed.strip_prefix("error:") {
+                Err(msg.trim().to_string())
+            } else {
+                Ok(Some(trimmed.to_string()))
+            }
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_mioproxy_android_MioVpnBridge_nativeDecodeQr<'local>(
+        env: JNIEnv<'local>,
+        _class: JClass<'local>,
+        luma: JByteArray<'local>,
+        width: jint,
+        height: jint,
+    ) -> jstring {
+        if luma.is_null() || width <= 0 || height <= 0 {
+            return std::ptr::null_mut();
+        }
+        let Ok(bytes) = env.convert_byte_array(&luma) else {
+            return std::ptr::null_mut();
+        };
+        let Some(decoded) = crate::qr::decode_qr_luma(&bytes, width as usize, height as usize)
+        else {
+            return std::ptr::null_mut();
+        };
+        match env.new_string(decoded) {
+            Ok(jstr) => jstr.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }
+
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_mioproxy_android_MioVpnBridge_nativeInit(
         _env: JNIEnv,
@@ -243,16 +322,19 @@ mod imp {
         }
     }
 
-    /// Reference the exported UI-process JNI entry point so the linker preserves it in `libnsh.so`.
+    /// Reference the exported UI-process JNI entry points so the linker preserves them in `libnsh.so`.
     pub fn ensure_jni_linked() {
         std::hint::black_box(Java_com_mioproxy_android_MioVpnBridge_nativeInit as *const () as usize);
+        std::hint::black_box(
+            Java_com_mioproxy_android_MioVpnBridge_nativeDecodeQr as *const () as usize,
+        );
     }
 }
 
 #[cfg(target_os = "android")]
 pub use imp::{
     check_config, core_version, ensure_jni_linked, list_installed_apps, request_vpn_start,
-    request_vpn_stop, set_per_app_config, vpn_status,
+    request_vpn_stop, scan_qr_code, set_notification_speed, set_per_app_config, vpn_status,
 };
 
 #[cfg(not(target_os = "android"))]
@@ -291,4 +373,14 @@ pub fn set_per_app_config(_config_json: &str) -> Result<(), String> {
 #[cfg(not(target_os = "android"))]
 pub fn list_installed_apps() -> Result<String, String> {
     Ok("[]".to_string())
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn set_notification_speed(_enabled: bool) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn scan_qr_code() -> Result<Option<String>, String> {
+    Err("QR scanner is only available on Android".to_string())
 }

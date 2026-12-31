@@ -958,3 +958,27 @@ export function TelegramIcon(props: IconProps) {
     />
   );
 }
+
+export function QrCodeIcon(props: IconProps) {
+  return (
+    <VectorIcon
+      {...props}
+      shapes={[
+        { kind: "path", d: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4z" },
+        { kind: "path", d: "M14 14h3v3h-3zM18 14h2v2M14 19h2v1M19 18h1v2h-2" },
+      ]}
+    />
+  );
+}
+
+export function BarChartIcon(props: IconProps) {
+  return (
+    <VectorIcon
+      {...props}
+      shapes={[
+        { kind: "path", d: "M4 20h16" },
+        { kind: "path", d: "M7 20v-7M12 20V6M17 20v-10" },
+      ]}
+    />
+  );
+}

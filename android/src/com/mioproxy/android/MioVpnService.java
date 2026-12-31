@@ -13,11 +13,13 @@ import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.net.TrafficStats;
 import android.net.VpnService;
 import android.os.Build;
 import android.os.Debug;
 import android.os.IBinder;
 import android.os.ParcelFileDescriptor;
+import android.os.PowerManager;
 import android.os.Process;
 import android.util.Log;
 import java.io.ByteArrayOutputStream;
@@ -29,10 +31,12 @@ import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -51,6 +55,7 @@ public class MioVpnService extends VpnService {
     public static final String WANTED_FILE_NAME = "vpn-wanted";
     public static final String STATE_FILE_NAME = "vpn-state.json";
     public static final String MEMORY_FILE_NAME = "vpn-memory";
+    public static final String NOTIFICATION_SPEED_FILE_NAME = "vpn-notif-speed";
 
     private static final String CHANNEL_ID = "mio-proxy-vpn";
     private static final int NOTIFICATION_ID = 1001;
@@ -60,6 +65,13 @@ public class MioVpnService extends VpnService {
     private static volatile long startedAtMs = 0L;
     private static volatile long handledStartSeq = 0L;
     private static volatile long lastMemSampleMs = 0L;
+    private static volatile boolean notificationSpeedEnabled = true;
+
+    private ScheduledExecutorService speedScheduler = null;
+    private volatile long lastRxBytes = -1L;
+    private volatile long lastTxBytes = -1L;
+    private volatile long lastSpeedTsMs = 0L;
+    private volatile String lastNotifText = "";
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "mio-vpn-worker");
@@ -344,6 +356,9 @@ public class MioVpnService extends VpnService {
             if (error == null || error.trim().isEmpty()) {
                 registerNetworkCallback();
                 writeState("running", System.currentTimeMillis());
+                if (notificationSpeedEnabled) {
+                    startSpeedTicker();
+                }
                 Log.i(TAG, "VPN core started in isolated :vpn process (pid=" + Process.myPid() + ")");
             } else {
                 Log.e(TAG, "Embedded VPN core failed to start: " + error);
@@ -397,6 +412,7 @@ public class MioVpnService extends VpnService {
     }
 
     private void shutdownCoreSync() {
+        stopSpeedTicker();
         closeTunnel();
         try {
             MioVpnCore.nativeStop();
@@ -611,7 +627,103 @@ public class MioVpnService extends VpnService {
         }
     }
 
-    private void startVpnForeground() {
+    private static boolean readNotificationSpeedFlag(Context context) {
+        try {
+            File f = new File(context.getFilesDir(), NOTIFICATION_SPEED_FILE_NAME);
+            if (!f.isFile()) {
+                return true;
+            }
+            String s = readFileUtf8(f).trim();
+            return !"0".equals(s) && !"false".equalsIgnoreCase(s);
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    static void setNotificationSpeedLive(Context context, boolean enabled) {
+        notificationSpeedEnabled = enabled;
+        try {
+            writeFileAtomic(new File(context.getFilesDir(), NOTIFICATION_SPEED_FILE_NAME), enabled ? "1" : "0");
+        } catch (Throwable ignored) {
+        }
+        MioVpnService svc = activeService;
+        if (svc == null || !"running".equals(liveState)) {
+            return;
+        }
+        if (enabled) {
+            svc.startSpeedTicker();
+        } else {
+            svc.stopSpeedTicker();
+            svc.updateNotificationText("VPN 已连接");
+        }
+    }
+
+    private static String formatRate(long bytesPerSec) {
+        if (bytesPerSec < 1024L) {
+            return bytesPerSec + " B/s";
+        }
+        if (bytesPerSec < 1024L * 1024L) {
+            return String.format(Locale.US, "%.1f KB/s", bytesPerSec / 1024.0);
+        }
+        return String.format(Locale.US, "%.2f MB/s", bytesPerSec / (1024.0 * 1024.0));
+    }
+
+    private synchronized void startSpeedTicker() {
+        if (speedScheduler != null || !notificationSpeedEnabled) {
+            return;
+        }
+        int uid = Process.myUid();
+        lastRxBytes = TrafficStats.getUidRxBytes(uid);
+        lastTxBytes = TrafficStats.getUidTxBytes(uid);
+        lastSpeedTsMs = System.currentTimeMillis();
+        ScheduledExecutorService sched = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "mio-vpn-speed");
+            t.setDaemon(true);
+            return t;
+        });
+        speedScheduler = sched;
+        sched.scheduleAtFixedRate(() -> {
+            try {
+                if (!notificationSpeedEnabled || activeService != this) {
+                    return;
+                }
+                PowerManager pm = getSystemService(PowerManager.class);
+                if (pm != null && !pm.isInteractive()) {
+                    return;
+                }
+                long now = System.currentTimeMillis();
+                long rx = TrafficStats.getUidRxBytes(uid);
+                long tx = TrafficStats.getUidTxBytes(uid);
+                if (rx < 0 || tx < 0) {
+                    return;
+                }
+                long prevRx = lastRxBytes;
+                long prevTx = lastTxBytes;
+                long prevTs = lastSpeedTsMs;
+                lastRxBytes = rx;
+                lastTxBytes = tx;
+                lastSpeedTsMs = now;
+                if (prevRx < 0 || prevTx < 0 || now <= prevTs) {
+                    return;
+                }
+                double sec = (now - prevTs) / 1000.0;
+                long downBps = Math.max(0L, Math.round((rx - prevRx) / sec));
+                long upBps = Math.max(0L, Math.round((tx - prevTx) / sec));
+                updateNotificationText("↑ " + formatRate(upBps) + "  ↓ " + formatRate(downBps));
+            } catch (Throwable ignored) {
+            }
+        }, 2000L, 2000L, TimeUnit.MILLISECONDS);
+    }
+
+    private synchronized void stopSpeedTicker() {
+        ScheduledExecutorService sched = speedScheduler;
+        speedScheduler = null;
+        if (sched != null) {
+            sched.shutdownNow();
+        }
+    }
+
+    private Notification buildVpnNotification(String contentText) {
         int smallIcon = getResources().getIdentifier("ic_mio_vpn", "drawable", getPackageName());
         if (smallIcon == 0) {
             smallIcon = getApplicationInfo().icon;
@@ -634,16 +746,37 @@ public class MioVpnService extends VpnService {
 
         Notification.Builder builder = new Notification.Builder(this, CHANNEL_ID)
             .setContentTitle(resolveAppLabel())
-            .setContentText("VPN 已连接")
+            .setContentText(contentText)
             .setSmallIcon(smallIcon)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .addAction(new Notification.Action.Builder(smallIcon, "停止", stopPi).build());
 
         if (contentIntent != null) {
             builder.setContentIntent(contentIntent);
         }
+        return builder.build();
+    }
 
-        Notification notification = builder.build();
+    private void updateNotificationText(String text) {
+        if (text == null || text.equals(lastNotifText)) {
+            return;
+        }
+        lastNotifText = text;
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager != null) {
+            try {
+                manager.notify(NOTIFICATION_ID, buildVpnNotification(text));
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private void startVpnForeground() {
+        notificationSpeedEnabled = readNotificationSpeedFlag(this);
+        String initialText = "VPN 已连接";
+        lastNotifText = initialText;
+        Notification notification = buildVpnNotification(initialText);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
                 NOTIFICATION_ID,

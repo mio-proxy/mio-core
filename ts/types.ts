@@ -222,6 +222,7 @@ export interface LocalPreferences {
   agentApiEnabled: boolean;
   androidPerAppMode: AndroidPerAppMode;
   androidPerAppPackages: string[];
+  androidNotificationSpeed: boolean;
   selectedProfileId: string | null;
   lastInstalledKernelType: KernelType | null;
   lastApiHost: string;
@@ -715,6 +716,36 @@ export interface LockedApiEndpoint {
   secret: string;
 }
 
+export interface RuntimeRuleItem {
+  index: number;
+  type: string;
+  payload: string;
+  proxy: string;
+  size?: number;
+}
+
+export interface ProxyProviderItem {
+  name: string;
+  vehicleType: string;
+  count: number;
+  updatedAt?: string;
+  subscriptionInfo?: {
+    upload?: number;
+    download?: number;
+    total?: number;
+    expire?: number;
+  };
+}
+
+export interface RuleProviderItem {
+  name: string;
+  behavior: string;
+  format?: string;
+  vehicleType: string;
+  ruleCount: number;
+  updatedAt?: string;
+}
+
 export interface ProxyCoreAdapter {
   capabilities: CoreCapabilities;
   sampleProfileContent(): string;
@@ -814,6 +845,14 @@ export interface ProxyCoreAdapter {
   buildWebUiUrl(host: string, port: number, secret: string): string;
   listAndroidApps?(): Promise<AndroidInstalledApp[]>;
   setAndroidPerAppConfig?(mode: AndroidPerAppMode, packages: string[]): Promise<void>;
+  setAndroidNotificationSpeed?(enabled: boolean): Promise<void>;
+  scanAndroidQrCode?(): Promise<string | null>;
+  fetchRules?(profileContent?: string): Promise<RuntimeRuleItem[]>;
+  fetchProxyProviders?(): Promise<ProxyProviderItem[]>;
+  updateProxyProvider?(name: string): Promise<void>;
+  fetchRuleProviders?(profileContent?: string): Promise<RuleProviderItem[]>;
+  updateRuleProvider?(name: string): Promise<void>;
+  flushFakeIpCache?(dataDir?: string): Promise<void>;
   configureWebUiBootstrap?(
     host: string,
     port: number,

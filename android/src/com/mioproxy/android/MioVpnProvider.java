@@ -17,6 +17,7 @@ public class MioVpnProvider extends ContentProvider {
     public static final String METHOD_STOP = "stop";
     public static final String METHOD_CORE_VERSION = "coreVersion";
     public static final String METHOD_CHECK_CONFIG = "checkConfig";
+    public static final String METHOD_SET_NOTIFICATION_SPEED = "set_notif_speed";
 
     public static final String KEY_STATE = "state";
     public static final String KEY_PID = "pid";
@@ -25,6 +26,7 @@ public class MioVpnProvider extends ContentProvider {
     public static final String KEY_VERSION = "version";
     public static final String KEY_ERROR = "error";
     public static final String KEY_DATA_DIR = "dataDir";
+    public static final String KEY_ENABLED = "enabled";
 
     public static final String VALIDATE_CONFIG_FILE = "vpn-validate-config";
 
@@ -84,6 +86,11 @@ public class MioVpnProvider extends ContentProvider {
                 } catch (Throwable t) {
                     out.putString(KEY_ERROR, t.getMessage() != null ? t.getMessage() : "checkConfig failed");
                 }
+                break;
+            }
+            case METHOD_SET_NOTIFICATION_SPEED: {
+                boolean enabled = extras == null || extras.getBoolean(KEY_ENABLED, true);
+                MioVpnService.setNotificationSpeedLive(ctx, enabled);
                 break;
             }
             default:
